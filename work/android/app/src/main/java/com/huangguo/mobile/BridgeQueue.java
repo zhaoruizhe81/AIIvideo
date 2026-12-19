@@ -1,0 +1,78 @@
+package com.huangguo.mobile;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+
+/** 内容池由主界面共享和关闭，其余线程池仅供桥请求使用。 */
+final class BridgeQueue {
+    private final Executor content;
+    private final ExecutorService local = Executors.newSingleThreadExecutor();
+    private final ExecutorService covers = Executors.newFixedThreadPool(2);
+    private final ExecutorService updates = Executors.newSingleThreadExecutor();
+    private final BooleanSupplier isDownloading;
+    private final AtomicBoolean downloadPending = new AtomicBoolean();
+
+    BridgeQueue(Executor content, BooleanSupplier isDownloading) {
+        this.content = content;
+        this.isDownloading = isDownloading;
+    }
+
+    void execute(String action, Runnable task) {
+        switch (action == null ? "" : action) {
+            case "cached":
+            case "library":
+            case "bookmark":
+            case "bookmark-state":
+            case "clear-history":
+            case "clear-bookmarks":
+            case "get-progress":
+            case "window-insets":
+            case "app-version":
+            case "cached-update": // 仅读快照，不等待下载完成。
+            case "hot-update-status":
+            case "cover-diag":
+                local.execute(task);
+                break;
+            case "cover":
+                covers.execute(task);
+                break;
+            case "check-update":
+                updates.execute(task);
+                break;
+            case "download-update":
+                enqueueDownload(task);
+                break;
+            default:
+                content.execute(task);
+        }
+    }
+
+    private void enqueueDownload(Runnable task) {
+        // 检查更新也可能占用更新线程，排队期间下载器还未置忙。
+        if (isDownloading.getAsBoolean() || !downloadPending.compareAndSet(false, true)) {
+            throw new IllegalStateException("已有更新在下载中");
+        }
+        try {
+            updates.execute(() -> {
+                try {
+                    task.run();
+                } finally {
+                    downloadPending.set(false);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            downloadPending.set(false);
+            throw error;
+        }
+    }
+
+    void shutdown() {
+        updates.shutdownNow();
+        local.shutdownNow();
+        covers.shutdownNow();
+    }
+}

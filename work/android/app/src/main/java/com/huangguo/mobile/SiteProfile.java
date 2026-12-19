@@ -55,9 +55,6 @@ final class SiteProfile {
      * <p>用户配置是一个可以直接编辑、也会被装源流程写坏的文件。它坏了的时候，
      * 正确行为是退回内置模板让应用能启动，而不是在 {@code onCreate} 里抛 ——
      * 那表现就是「点开图标闪一下就没了」，用户连设置页都进不去，也就没法自己修。
-     *
-     * <p>热更层拆掉之后这里是唯一的取配置入口（原来绕一圈走
-     * {@code HotUpdateManager.currentSite()}）。
      */
     static SiteProfile current(Context context) {
         try {

@@ -9,8 +9,7 @@ services:
   web:
     build: ./web
     restart: unless-stopped
-    # 和 Caddy 一样用 host 网络：账号库只绑在 127.0.0.1:5432，
-    # 走 bridge 网络是够不着的（也不该把数据库暴露到 compose 网络里）。
+    # 和 Caddy 一样用 host 网络，通过宿主机回环访问账号库。
     network_mode: host
     environment:
       ADMIN_USER: ${ADMIN_USER}
@@ -18,7 +17,7 @@ services:
       SECRET: ${SECRET}
       CFG_DIR: /srv/cfg
       DATA_DIR: /data
-      DATABASE_URL: postgresql://aii:${POSTGRES_PASSWORD}@127.0.0.1:5432/aii
+      DATABASE_URL: postgresql://aii:${POSTGRES_PASSWORD}@127.0.0.1:${ACCOUNT_DB_PORT:-5432}/aii
       PUBLIC_BASE: ${PUBLIC_BASE}
       # 埋点只读接口。/stats/* 走 track 的 8092（回环发布），口令两边用同一个。
       TRACK_URL: ${TRACK_URL:-http://127.0.0.1:8092}

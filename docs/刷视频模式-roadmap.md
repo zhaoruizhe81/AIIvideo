@@ -1,6 +1,6 @@
-# 刷视频模式（抖音式竖滑 feed）— 设计与任务拆分
+# 刷视频模式与跨视频续页
 
-> 分支：`feat/douyin-feed`（不动 main）。状态：规划中。
+实现入口为 `app-feed.js`、`feed-player.js`、`app.js` 和 `VlcPlayerActivity.java`。维护时先看[接口契约](#接口契约)，映射回归在 `work/android/` 运行 `node scripts/feed-map-check.js`。下文保留早期设计选项与分工，供追溯。
 
 ## 目标（已与产品确认）
 
@@ -46,7 +46,7 @@
 
 ---
 
-## 接口契约（已定稿 2026-11-07，T1/T2/T3 以此为准）
+## 接口契约
 
 零新桥指令，复用现有 `native?payload=` 与 `__hgNativeEpisode` 反射注入那套。
 

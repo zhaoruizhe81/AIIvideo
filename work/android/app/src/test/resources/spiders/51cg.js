@@ -117,13 +117,13 @@
   // 广告卡（id="ad-card-0"）夹在两张真卡之间，也落在同一个 blk 里，它的背景图
   // 是 .../uploads/default/other/xxx.gif 这种占位动图。所以逐条扫、跳过广告图；
   // 只剩广告图时返回空串 —— 宁可不给封面，也别把广告占位图当封面。
-  var RE_BANNER_URL = /z-bg-loader-url="([^"]+)"/g;
+  var RE_BANNER_URL = /z-bg-loader-url="([^"]+)"|loadBannerDirect\(\s*['"]([^'"]+)['"]/g;
 
   function coverInBlock(blk) {
     var re = new RegExp(RE_BANNER_URL.source, 'g');
     var m;
     while ((m = re.exec(blk)) !== null) {
-      var url = decodeEntities(m[1]);
+      var url = decodeEntities(m[1] || m[2]);
       if (url.indexOf('/uploads/default/other/') >= 0) continue;
       if (/^https?:\/\//.test(url)) return url;
     }
@@ -137,7 +137,7 @@
    * 一页 HTML → 卡片数组。
    *
    * 用 `post-card-<id>` 当锚点切；每段到下一个锚点为止就是这一张卡。
-   * 卡片里的 `<script>loadBannerDirect('…')</script>` 是封面唯一的来源。
+   * 同时兼容新版背景属性和旧版 loadBannerDirect 的首个参数。
    */
   function parseCards(html) {
     var out = [];

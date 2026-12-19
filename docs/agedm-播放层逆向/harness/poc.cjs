@@ -1,8 +1,8 @@
 // age_ token → 真 m3u8。用站点自己的 wasm 当加解密器。
 const fs = require('fs'), crypto = require('crypto'), https = require('https');
-require('/tmp/agedm/shim.cjs');
+require('./shim.cjs');
 global.window.Domain = 'jx.wuzhoupai.com';
-require('node:vm').runInThisContext(fs.readFileSync('/tmp/agedm/tinygo_exec.js', 'utf8'));
+require('node:vm').runInThisContext(fs.readFileSync(require.resolve('./tinygo_exec.js'), 'utf8'));
 
 const ORIG_TOKEN = 'age_9038q%2FPqdy6BkARi0qqhtFM9Y7k7quGi3AFvqEODuajL8DhiCQli9c7JHVd7R7DxnUYcduZjSleSnHL%2Ff3S9ZKQH';
 const KNOWN_URL_FIELD = 'F4E1A1EDD7C024331FC1A394C5D9D44489B4442BEC0779B2B85C6BFB6C0A39AFFC142D400482C8F3157358C9FD51FFBE';
@@ -20,7 +20,7 @@ function post(url, body, headers) {
 
 const go = new global.Go();
 (async () => {
-  const { instance } = await WebAssembly.instantiate(fs.readFileSync('jx.wuzhoupai.com.wasm'), go.importObject);
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(__dirname+'/jx.wuzhoupai.com.wasm'), go.importObject);
   go.run(instance).catch(() => {});
   await new Promise(r => setTimeout(r, 1000));
   const enc = globalThis.hxm_encrypt, dec = globalThis.hxm_decrypt;

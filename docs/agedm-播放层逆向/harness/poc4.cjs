@@ -1,7 +1,7 @@
 const fs = require('fs'), crypto = require('crypto'), https = require('https');
-require('/tmp/agedm/shim.cjs');
+require('./shim.cjs');
 global.window.Domain = 'jx.wuzhoupai.com';
-require('node:vm').runInThisContext(fs.readFileSync('/tmp/agedm/tinygo_exec.js', 'utf8'));
+require('node:vm').runInThisContext(fs.readFileSync(require.resolve('./tinygo_exec.js'), 'utf8'));
 
 const HOST = 'jx.wuzhoupai.com';
 const CAPTURED_URL = '48DFEC7E15BB93F5264C29B86644172DB7FBABC87FD30046C521C3A4BDF771B16A97D3D2C1FF718F48DA196A72DB059D';
@@ -23,7 +23,7 @@ function post(body, headers) {
 
 const go = new global.Go();
 (async () => {
-  const { instance } = await WebAssembly.instantiate(fs.readFileSync('jx.wuzhoupai.com.wasm'), go.importObject);
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(__dirname+'/jx.wuzhoupai.com.wasm'), go.importObject);
   go.run(instance).catch(() => {});
   await new Promise(r => setTimeout(r, 1000));
   const enc = globalThis.hxm_encrypt, dec = globalThis.hxm_decrypt;

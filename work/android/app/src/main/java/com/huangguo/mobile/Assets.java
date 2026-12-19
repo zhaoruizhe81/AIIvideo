@@ -4,13 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
-/**
- * assets 读取的小工具，带上限。
- *
- * <p>原来这个方法长在 {@code HotUpdateManager} 里，而热更层已经整块拆掉了
- * （2026-10-19）—— 它剩下的唯一通用职责就是「读完一个流，超过上限就报错」，
- * 所以搬到这儿，四个调用点（SiteProfile、NodesFeed）各改一行 import 都不用。
- */
+/** 按大小上限读取配置与节点资源。 */
 final class Assets {
 
     private Assets() {

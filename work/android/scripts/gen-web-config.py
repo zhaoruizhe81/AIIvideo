@@ -35,7 +35,7 @@ def main():
 
     header = (
         "/* 自动生成，不要手改 —— 改 site-default.json 然后重新打包。\n"
-        " * 生成器：work/shells/gen-web-config.py\n"
+        " * 生成器：work/android/scripts/gen-web-config.py\n"
         " * 浏览器读不了 JSON（页面 CSP 是 connect-src 'none'），所以包一层赋值。\n"
         " */\n"
     )

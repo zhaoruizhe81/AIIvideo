@@ -3,20 +3,15 @@ package com.huangguo.mobile;
 /**
  * 后端地址的唯一来源。
  *
- * 换域名只改这里，别在业务类里再写字符串。以前这些地址散在四个文件里
- * （HuangGuoApp、AccountService、UpdateManager 两处；热更那处随热更层一起删了），
- * 换一次要改五处，漏一处就是线上半瘫：可能热更拉得到、但账号登不上。
+ * 换域名只改这里，别在业务类里再写字符串。
  *
  * ── 两条路径，走向不一样 ──
  *
  * API_BASE   账号 / 片单 / 头像。走自己的服务器（149.104.21.177.sslip.io），
- *            那是唯一还依赖自己机器的业务 —— 它必须有服务端逻辑，跑不了静态托管。
  *            Parse SDK 的 server 参数，后端是自写的 Parse REST 子集
  *            （见 server/account/），Caddy 剥掉 /api 前缀转发。
  *
- * 更新这类**纯静态分发**（热更清单 + 热更包 + APK）2026-10-18 起全部搬出
- * 自己的机器，改走 GitHub + gh 镜像。理由很简单：内容是静态的，没有理由
- * 让它受某台机器的欠费、被封、磁盘满影响。见 UPDATE_MANIFEST。
+ * APK、更新清单和节点列表通过 GitHub 和镜像分发。前端随 APK 更新。
  *
  * ── 为什么 API 用 sslip.io ──
  * 便宜 VPS 没绑域名时，sslip.io 把 149.104.21.177.sslip.io 解析回 149.104.21.177，
@@ -37,43 +32,11 @@ final class Endpoints {
      * 什么都不会发生。上报是单向的、可丢的：本地攒够 600 条就不再收新的，
      * 发不出去就退避重试，用户路径上没有任何一处 await 它。
      *
-     * ── 为什么又加了一台机器的依赖 ────────────────────────────────
-     * 更新和热更都搬去 GitHub 了，就是为了不让「某台机器欠费」影响用户。
-     * 埋点是唯一没法静态托管的业务（要有库、要有聚合），所以只能落回自己
-     * 的机器 —— 但它只影响「我看不看得到数据」，不影响「用户能不能用」。
-     * 这个区别是它还能放这儿的唯一理由。
+     * 统计服务负责入库和聚合，上报失败不影响播放。
      */
     static final String TRACK_EVENTS = "https://149.104.21.177.sslip.io/t/events";
 
-    /**
-     * 前端热更的仓库目录。
-     *
-     * ── 为什么搬到 GitHub ──
-     * 以前热更（签名清单 + 热更包）挂在香港那台服务器上。那是一条只有一台
-     * 机器、只有一条链路的通道 —— 机器欠费、被封、磁盘满、甚至 Caddy 配置
-     * 写错，全世界的前端热更就断了，而且没有第二条路。而热更恰恰是「出问题
-     * 时唯一能救场的通道」，把它做成单点等于没有这个东西。
-     *
-     * 现在清单和包都在仓库的 hot/ 目录里（publish-hot.sh 发布），走 GitHub
-     * 的 CDN。香港那台不再参与。
-     *
-     * 代价要讲清楚：raw.githubusercontent.com 有大约 5 分钟的 CDN 缓存，
-     * 刚发布的一版可能要等几分钟才生效。热更本来就不是秒级需求（客户端
-     * 30 分钟才查一次，而且拿到之后下次启动才应用），这个延迟可以接受。
-     */
-    // ── 热更清单的地址已经删了（2026-10-19）──
-    //
-    // 前端热更整块停用：它会越级盖住 APK 里的新界面，而版本号看不出来。
-    // APK 自身的更新清单走 UPDATE_MANIFEST / manifestUrls()，那条没动。
-
-    /**
-     * 给一个 GitHub 上的地址派生镜像候选，第一个是最原始的。
-     *
-     * 热更包有 340KB，从 raw.githubusercontent 直接拉在国内基本要超时，
-     * 所以下载时也走镜像。派生而不是让服务端下发一份候选列表：包地址写在
-     * 签名信封里，改一次就要重签，而镜像随时会挂 —— 让客户端按固定规则
-     * 派生，换镜像只需要改代码里的 AKAMS_A/B，不用重新发签名包。
-     */
+    /** 从 GitHub 地址派生镜像候选，原始地址排在首位。 */
     static java.util.List<String> mirrorsOf(String url) {
         java.util.List<String> urls = new java.util.ArrayList<String>(3);
         if (url == null || url.isEmpty()) return urls;
@@ -116,7 +79,7 @@ final class Endpoints {
      * ── 2026-10-18 起不再有「自建服务器」那一条 ──
      * 以前第一条是 https://149.104.21.177.sslip.io/updates/android-update.json。
      * 那条挂了不代表全挂，但它意味着「更新这件事仍然有一台机器可以掐断」。
-     * 现在清单、APK、热更包全在 GitHub，一台自己的机器都不参与。
+     * 更新清单和 APK 均托管在 GitHub。
      *
      * 顺序：镜像 A → 镜像 B → raw。国内直连 raw 基本不通，所以放最后。
      * UpdateMirror.fetch() 拿到的是 JSON 数组字符串，逐个试到通为止。
@@ -155,8 +118,7 @@ final class Endpoints {
      * 还依赖自己（那是真的需要服务端逻辑）。
      *
      * 为什么文件放在仓库的 assets 目录：它就是 APK 里那份的原件。
-     * 维护者改节点 = 编辑 free-nodes.json + 提交 + 推送，发版和热更用的是同一份，
-     * 不存在「线上数据和包里数据不一致」这种要额外对账的问题。
+     * 编辑并推送 free-nodes.json 即可更新在线列表，下次打包也会使用这份文件。
      */
     private static final String RAW_NODES =
             "https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main"

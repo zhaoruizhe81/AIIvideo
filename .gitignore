@@ -1,125 +1,42 @@
-# ── APK 工作树（70MB+，14000 个文件）──────────────────────────────────
-# cz_repack/ = 原始样本 + patches/，是**推导出来的**，不是源码。
-# clean / verify 走的是 .build/clean-tree/，根本不读它。
-# fast（从工作树打包）要用，但那是本地开发路径。
-#
-# 我们改的每一个文件都在 patches/ 里（24 个文件，716KB），一个不少。
-work/shells/cz_repack/
-
-# ── 其它派生目录 ──────────────────────────────────────────────────────
-# .build 是基准树 + 干净树 + 比对基准，398MB
-work/shells/.build/
-# apktool d 的输出
-work/shells/cz_extract/
-# jadx 反编译产物，各 54MB，随时能重生成
-work/rev_cz/
-work/shells/cz_src/
-
-# ── 构建产物 ──────────────────────────────────────────────────────────
-# 仓库里只放源码，APK 走 GitHub Releases。
-#
-# 两个原因：① 二进制不进 git 历史（每发一版就多 8MB，永远删不掉）；
-# ② APK 里烧着账号服务器的实际地址和 appId，放 Releases 至少是个显式的动作，
-#    而不是「随便 clone 一下就有了」。
-AIIvideo.apk
-/work/shells/cz-final.apk.idsig
-work/shells/cz-aligned.apk
-work/shells/cz-mod.apk
-work/shells/cz-final.apk
-work/chengzi-noads.apk
-
-# ── 第三方原始样本 ────────────────────────────────────────────────────
-# 这是**别人的应用**，不是这个项目的代码，提交上来等于二次分发。
-#
-# 2026-10-18：这份样本和它产出的 cz-final.apk 一起删了（合计 72MB）。
-# apktool 链路退役之后它没有任何消费者 —— build.sh 没了，java-src 也没了，
-# 「从样本重建 cz_repack」这件事已经没有意义。
-# 规则留着：万一有人再往里放一份，至少不会被误提交。
-work/shells/chengzi-v0.3.15.apk
-work/shells/*.apk
-work/shells/*.keystore
-
-# 2026-10-20：水果派（pie）的原始安装包。逆向只读它，产物是 pie.js，
-# 26MB 的 APK 没有理由进仓库。要复现就自己下同版本。
-pie_*.apk
-
-# ── 过程中的截图（25MB）───────────────────────────────────────────────
-# README 用的三张在 docs/shots/ 里。
-work/shots/
-
-# ── 账号后端的密钥和数据库 ────────────────────────────────────────────
-# pgdata 里是所有人的口令哈希，.env 里是数据库口令和后端 appId。
-server/account/.env
-server/account/pgdata/
-server/account/backups/
-
-# ── 杂项 ──────────────────────────────────────────────────────────────
-.DS_Store
-__pycache__/
-*.pyc
-
-# 签名中间产物
+# 安装包、签名和本机凭据
+*.apk
 *.idsig
+*.keystore
+*.jks
+.secrets/
+.env
 
-# ── Hanime1 的页面快照 ────────────────────────────────────────────────
-# 1.3 MB 抓取的原始 HTML，**可再生**，不进 git 历史 —— 它们是被抓站点的真实
-# 页面，而那个站是成人内容站。
-# 要跑离线回归就现场抓一份：work/shells/fixtures/refresh.py
-# （缺快照时那几个用例会被 Assume 跳过并标成 skipped，不会红，但也就等于没测）。
-# 抓取脚本 refresh.py 照常进仓库 —— 挡的是快照本身。
-#
-# 2026-10-18：随 apktool 链路退役，这份快照从 java-test/fixtures/ 挪到了
-# fixtures/，所以规则也要跟着挪 —— 否则它们会从「被忽略」变成「待提交」。
-work/shells/fixtures/*.html
-work/shells/java-test/fixtures/*.html
+# 服务端运行数据
+/server/*/pgdata/
+/server/*/backups/
+/server/admin/data/
 
-# ── 帖子配图与导出稿（3MB+，纯素材）─────────────────────────────────
-# 发帖用的截图、导出的 PDF，代码和文档一处都不引用，没必要占历史。
-# 2026-10-18 从「帖子图片/」改名为「帖子/」，正文进仓库、图和外链材料不进。
+# 本机工具、样本及旧打包工作区
+/work/shells/
+/work/rev_cz/
+/work/shots/
+/work/tools/
+/work/re/pie/*.so
+/work/re/pie/*.strings.txt
+/work/re/pie/*.png
+/work/scripts/.drama_base
+/work/scripts/sources.json
+/docs/agedm-播放层逆向/harness/*.wasm
+
+# 发帖原图和导出稿
 帖子/images/
 帖子/*.pdf
 帖子图片/
+/docs/history/posts/images/
+/docs/history/posts/*.pdf
+promo/
 
-# ── nativetest 从设备上拉的系统 so ───────────────────────────────────
-# libEGL / libc++ / libjnigraphics / libz 是拼测试二进制时从手机 /system/lib64
-# 拿的链接依赖，换台机器重拉一遍就有。libtestprobe.so 是本项目自己的产物，照常提交。
-work/shells/nativetest/libEGL.so
-work/shells/nativetest/libc++.so
-work/shells/nativetest/libjnigraphics.so
-work/shells/nativetest/libz.so
-
-# ── pie 逆向的中间产物（2026-10-20）──────────────────────────────────
-# 别人的 so、strings 转储、截图，都能从原始 APK 重新生成。
-# 原始 APK 本身已经在上面忽略掉了，这几样更没理由进仓库。
-work/re/pie/*.so
-work/re/pie/*.strings.txt
-work/re/pie/*.png
-work/re/pie/__pycache__/
-
-# 发布件只走 GitHub Release，不进仓库（42MB）
-AIIvideo-v*.apk
-
-# ── 本机工具（2026-10-21）──────────────────────────────────────────────
-# 抓包/代理测试用的第三方 APK 和一份临时 clash 配置，都是「换台机器重新下一份」
-# 的东西，不该进仓库（那份 APK 47MB）。源码目录 work/android 里不带它们。
-work/tools/
-
-# ── 服务器凭据（2026-10-23）─────────────────────────────────────────────
-# 后台地址、root 口令、ssh 用法。仓库是公开的，这类东西只留本机。
-.secrets/
-
-# ── 本机会话工具产物（2026-10-31）──────────────────────────────────────
-# ZCode 等本地工具的工作目录与输出，换台机器不存在，不进仓库。
+# 编辑器、缓存及本地评审
+.DS_Store
+__pycache__/
+*.pyc
 .v2c/
 .video_agent/
 .zcode/
 out/
-work/out/
-work/android/.v2c/
-
-# 对外发帖素材（含 1080p 成片，129MB），只留本机，发帖时手动传平台。
-promo/
-
-# ── 内部评审/规划稿（2026-11-09）────────────────────────────────────────
-# 九模块深审的 review/（m1-m9.md、plan-frontend.md 等内部文档），只留本机，不进仓库。
 review/

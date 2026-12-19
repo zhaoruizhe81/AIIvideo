@@ -12,7 +12,7 @@
  *
  * 这段逻辑有两个消费者，**规则必须一字不差**：
  *
- *   app.js 的 spiderIdOf()      → 前端拿它去调 spider 桥（要 id，不是 url）
+ *   app-api.js 的 spiderIdOf()  → 前端拿它去调 spider 桥（要 id，不是 url）
  *   setup.js 的 addOneSource()  → 装源时判断「这是地址还是 id」
  *
  * 两边写岔了的表现很难查：装源时说装好了、点进去报「找不到 spider: undefined」。
@@ -30,13 +30,13 @@ const path = require('path');
 const vm = require('vm');
 
 const HERE = __dirname;
-const APP_JS = path.resolve(HERE, '../app/src/main/assets/app.js');
+const APP_JS = path.resolve(HERE, '../app/src/main/assets/app-api.js');
 
-/** 从 app.js 里把 spiderIdOf 抽出来跑 —— 不抄一份，抄的那份永远绿灯。 */
+/** 从 app-api.js 里把 spiderIdOf 抽出来跑。 */
 function loadFromAppJs() {
   const src = fs.readFileSync(APP_JS, 'utf8');
   const start = src.indexOf('function spiderIdOf()');
-  if (start < 0) throw new Error('app.js 里找不到 spiderIdOf()');
+  if (start < 0) throw new Error('app-api.js 里找不到 spiderIdOf()');
   // 找到函数体配平的右花括号
   let depth = 0;
   let i = src.indexOf('{', start);

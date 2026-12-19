@@ -61,6 +61,18 @@ crontab -e
 
 配置在 `.env`（`chmod 600`，**不要提交**）。改完要 `docker compose up -d` 才生效。
 
+后台通过宿主机 `127.0.0.1:5432` 访问账号库，API 仍走 `db:5432`。升级时保留原有
+`./pgdata` 和数据库口令。若已有手工端口映射，先核对并去掉重复映射。若 5432 已被
+其他服务占用，在 account 和 admin 两份 `.env` 中设置相同的 `ACCOUNT_DB_PORT`
+（例如 `15432`），先更新账号服务再更新后台。旧会话保留原到期时间，重新登录后按新逻辑签发。
+
+### 数据库回归
+
+在 `server/account` 下安装 `api/requirements.txt` 中的依赖后，运行
+`python -m unittest -v test_database` 检查两份 Compose。要同时验证签发时间，
+将 `TEST_PG_PORT` 设为本机临时 PostgreSQL 的端口，库名和用户名均为 `aii`，
+测试口令为 `test-only`。测试仅创建临时表。
+
 ## 接口
 
 标准 Parse REST 的一个子集。认证只看 `X-Parse-Session-Token`，

@@ -3874,57 +3874,6 @@ html[data-theme=dark] .hero-slide:not(.hero-campaign)::before {
     linear-gradient(90deg,rgba(8,11,13,.46) 0%,rgba(8,11,13,.14) 54%,transparent 76%),
     linear-gradient(0deg,rgba(8,11,13,.34),transparent 48%);
 }
-/* ── 前端热更新（设置页）────────────────────────────────────────────── */
-.hot-update-meta {
-    display:flex;
-    align-items:center;
-    gap:8px;
-    margin:0 0 13px;
-    color:var(--muted);
-    font-size:12px;
-    line-height:1.5;
-}
-.hot-update-meta i {
-    width:8px;
-    height:8px;
-    flex:none;
-    border-radius:50%;
-    background:var(--line);
-    transition:background-color .2s ease,box-shadow .2s ease;
-}
-.hot-update-meta i.is-ready {
-    background:#32a76e;
-    box-shadow:0 0 0 3px rgba(50,167,110,.14);
-}
-.hot-update-actions {
-    display:flex;
-    flex-wrap:wrap;
-    gap:9px;
-}
-.hot-update-actions button {
-    min-height:42px;
-    padding:0 15px;
-    border:1px solid var(--line);
-    border-radius:11px;
-    background:var(--panel);
-    color:var(--text);
-    font-size:12px;
-    font-weight:700;
-}
-.hot-update-actions button.hot-apply {
-    background:var(--accent);
-    color:#fff;
-    border-color:transparent;
-}
-.hot-update-actions button:disabled {
-    opacity:.55;
-}
-.hot-update-note {
-    margin:11px 0 0!important;
-    color:var(--muted);
-    font-size:11px;
-    line-height:1.5;
-}
 /* ── iOS 观感层（2026-10-17）──────────────────────────────────────────
    目标：苹果那种感觉。只换「材质和颜色」，不碰任何布局尺寸、滚动和手势：
    - 系统字体栈（-apple-system / PingFang SC）
@@ -5285,14 +5234,7 @@ html[data-theme=dark] .press-ripple {
     padding:0;
     border-top:1px solid var(--line);
 }
-/* ── 设置页 v2 · 第二轮收口（真机看过之后改的）─────────────────────
-   ① 「版本」那行的红点原本在「旧热更包被版本门槛挡下」时也亮 —— 那是正常
-      迁移，不是故障。现在红点只留给「需要装新版 APK」，代码侧改了，
-      这里把颜色的语义收窄到同一件事。
-   ② 应用更新那一行被 `.update-check-area button` 那条旧规则接住了，
-      「检查」被撑成一个 40px 高的灰色方块，跟右边的胶囊完全不是一套。
-      新结构里按钮一律 .settings-mini，所以这里把旧规则的生效范围限死在
-      真正的旧结构（.update-settings）里。 */
+/* 设置页行内按钮和错误提示 */
 .settings-row .settings-mini {
     min-height:30px;
     padding:0 11px;
@@ -5305,20 +5247,6 @@ html[data-theme=dark] .settings-row .settings-body small.is-bad {
 }
 .update-settings .update-check-area button {
     min-height:40px;
-}
-/* ── 设置页 v2 · 版本行 ─────────────────────────────────────────────
-   合并成一行之后，左边那个图标本身是「连点五下进隐藏页」的入口（data-secret-entry），
-   所以它得是个按钮 —— 但看起来必须还是一个图标，不能有边框、不能有 padding。 */
-button.settings-icon {
-    padding:0;
-    border:0;
-    font:inherit;
-    cursor:pointer;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease;
-}
-button.settings-icon:active {
-    transform:scale(.9);
-    background:rgba(118,118,128,.28);
 }
 .settings-row .settings-tail .update-progress {
     width:auto;

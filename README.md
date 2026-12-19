@@ -51,18 +51,11 @@
 内置一个代理核心。粘一条分享链接就能用，也可以存一个订阅地址；认 vmess / vless /
 trojan / shadowsocks / hysteria2 这几种。节点自己填，应用不预置任何一条。
 
-测速是真的。点一下它逐个真连一次，报出来的毫秒数是那条线路的往返；连不上的直接
-标红，不装作能用。这一条是 2.0.28 才成立的 —— 之前探针地址落进了分流表的直连规则，
-测的是手机到国内缓存的那一段，八个不同国家的节点会得到同一个数，而且节点全坏也全绿。
-
-分流由源自己声明：源写清楚「这些域要走代理」，其余的境内域名直连，别的一句话不用配。
-
-盾后站点单走一条路 —— 拿真浏览器内核过一遍挑战再取内容。这一层卡的是 TLS 指纹，
-不是 UA 字符串，换头骗不过去。
+测速会逐个连接节点，显示往返耗时，连接失败的节点标红。内容源可以指定需要代理的域名，其余域名直连。
 
 ## 安装
 
-前往 [Releases](https://github.com/zhaoruizhe81/AIIvideo/releases/latest) 下载 APK（2026-10-31 的 2.0.28，39.1 MB，Android 8.0 及以上）。装完填一个源配置地址就能用。
+在运行 Android 8.0 及以上的 arm64 设备上，从 [Releases](https://github.com/zhaoruizhe81/AIIvideo/releases/latest) 下载并安装 APK。首次打开时填入源配置地址。
 
 配置从哪来：自己写一份，或者用别人分享的。格式看 [站点配置参考](docs/站点配置参考.md) —— 完整字段表、响应形状、三道校验的报错对照，以及一份能直接抄的最小配置。
 
@@ -70,34 +63,12 @@ trojan / shadowsocks / hysteria2 这几种。节点自己填，应用不预置�
 
 设置里的「恢复出厂设置」会退出登录、清掉片单/缓存/内容源/代理，重启落回「设置源」那一屏。账号和云端片单不动，重新登录就回来。
 
-> **仓库里不放 APK。** 二进制不进 git 历史（每发一版多 40 多 MB，删不掉），而且安装包里带着账号服务器的实际地址 —— 放 Releases 至少是个显式动作，不是「clone 一下就有了」。
-
 ## 许可与致谢
 
 - 源码以 [GPL-3.0](LICENSE) 许可证开源。
 - 应用外壳基于一个已有的安卓应用改造。早期以补丁集形式维护，2026-10-17 起是独立的 Gradle 源码工程。
 - 「壳 + 自带源」这个交互范式来自 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC) 一系。
 
-## 构建
+## 开发
 
-源码在 [`work/android/`](work/android/)（Gradle 工程，不是 apktool 重打包）。
-
-```bash
-cd work/android
-./scripts/build.sh verify    # 清空重建 + 350 个单测 + 断言 APK
-./scripts/build.sh install   # 构建 → 装真机 → 冷启动 → 截图
-```
-
-需要 JDK 17 和 Android SDK 36。签名配置见
-[`keystore.properties.example`](work/android/keystore.properties.example)（密钥不入库）。
-
-架构说明、桥指令清单、测试与踩过的坑见 [`work/android/README.md`](work/android/README.md)；
-业务与协议层面（账号后端、播放器、热更通道、发版流程）见 [开发说明](docs/开发说明.md)；
-热更怎么发见 [热更新说明](docs/热更新说明.md)；
-源市场清单是什么、为什么它不算一个源，见 [源市场清单](docs/源市场清单.md)；
-真机上接 Chrome DevTools 调页面（能直接调桥，不用重新打包）见
-[真机 WebView 调试](docs/真机WebView调试.md)；新加出站请求（取流通道、字幕、密钥）之前
-先看 [出站请求的两条通道](docs/出站请求的两条通道.md)。
-
-文档怎么分现行与历史、哪篇已经过时、删掉的七篇原来讲什么，见
-[文档索引](docs/README.md)。
+[Android 构建与测试](work/android/README.md) · [维护与发版](docs/开发说明.md) · [全部文档](docs/README.md)

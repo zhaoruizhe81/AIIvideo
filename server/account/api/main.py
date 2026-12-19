@@ -270,7 +270,7 @@ def issue_session(conn, user_id: str) -> str:
     with conn.cursor() as cur:
         cur.execute(
             "insert into sessions(token, user_id, expires_at) "
-            "values (%s, %s, now() + interval '%s days')",
+            "values (%s, %s, now() + make_interval(days => %s))",
             (token, user_id, SESSION_DAYS),
         )
     return token

@@ -344,8 +344,7 @@ final class VlcRelay {
             } catch (Throwable e) {
                 if (closed) return;
                 // 单条连接出错不该把整个中继带走。但 accept 本身持续失败（fd 耗尽、
-                // 套接字坏了）会在这里空转 —— 不许静默（热更通道当年就是静默失败
-                // 断的没人发现），打一行日志，歇一小会儿再继续，别忙转。
+                // 套接字坏了）会在这里空转。记录错误并短暂退避。
                 closeQuietly(client);
                 log("accept 失败：" + e.getClass().getName()
                         + (e.getMessage() == null ? "" : " " + e.getMessage()));

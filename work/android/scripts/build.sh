@@ -6,7 +6,7 @@
 #   ./scripts/build.sh debug      出 debug APK
 #   ./scripts/build.sh check      只验编译 + 资源 + assets，秒级
 #   ./scripts/build.sh test       跑单元测试 + 前端降级自检 + JS 钩子，秒级
-#   ./scripts/build.sh jscheck    前端钩子的离线回归（js-errors-check.js）
+#   ./scripts/build.sh jscheck    转译后检查错误钩子、收藏和更新状态
 #   ./scripts/build.sh install    构建 → 装真机 → 冷启动 → 截图
 #   ./scripts/build.sh verify     清空后从零构建，并断言 APK 内容
 #
@@ -97,11 +97,13 @@ PYEOF
 # **必须对着生成目录跑。** 包里那份是 Babel 降级后的输出，不是 src/main/assets
 # 里这份；验源码等于没验。
 cmd_jscheck() {
-  say "JS 钩子离线回归"
+  say "前端离线回归"
   command -v node >/dev/null || die "缺 node（js-errors-check.js 要用）"
   [ -f "$WEB_DIR/js-errors.js" ] || cmd_webassets
   node scripts/js-errors-check.js --file "$WEB_DIR/js-errors.js" --html "$WEB_DIR/app.html"
-  ok "JS 钩子通过"
+  node scripts/bookmark-check.js "$WEB_DIR"
+  node scripts/app-update-check.js "$WEB_DIR/app-update.js"
+  ok "错误钩子、收藏和更新回归通过"
 }
 
 cmd_install() {

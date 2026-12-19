@@ -816,6 +816,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     @Override protected void onDestroy() {
+        bookmarkRequest++;
         // 报在 persist 之前：persist 有 1.5 秒节流，会被提前 return 掉，
         // 而 play_end 是一次性的，不能跟着被吞。
         if (playStartedAt > 0) {
@@ -873,6 +874,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             String raw = intent.getStringExtra(EXTRA_PAYLOAD);
             if (raw == null) return;
             JSONObject parsed = new JSONObject(raw);
+            bookmarkRequest++;
             // payload 是 final 字段，「整体替换」= 先清空旧键再装入新 payload。
             // 以前是 merge：上一部戏的 alts/start/referer 会残留进新会话，
             // 表现是新集拿着旧集的备选线路表、从旧集的位置起播。
@@ -2044,9 +2046,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     /**
      * 找页面要播放地址。解密、wasm、多线路全在页面那头，这里只发一个问题。
      *
-     * 链路：反射拿 MainActivity.host 的 webView（同一个进程，字段没混淆），
-     * evaluateJavascript 调 window.__hgNativeEpisode(id, ep)，拿回一个 URL 字符串。
-     * 主线程才能调 evaluateJavascript，所以在主线程发、用闩锁等结果。
+     * 主线程通过 MainActivity 调用 window.__hgNativeEpisode(id, ep)，后台线程等待结果。
      *
      * @param videoId 这一页的视频 id。SERIES 恒为 payload.id；FEED_LIST 取 feedList[pos].id。
      *                缓存 key 是 {@code id:ep}（前端 __hgNativeEps 表同口径），跨 id 天然不串。
@@ -2060,7 +2060,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         // 这段包装脚本是关键：页面那个 hook 有两种历史实现 —— 同步的（直接给字符串）
         // 和 async 的（evaluateJavascript 收到的是 "{}"）。这里两种都认：
         // 同步的直接用，Promise 的挂一个 then 把结果写进 __hgNativeEps 表，
-        // 下一轮从这里读。热更新还没下发到位的机器也能正常取地址。
+        // 下一轮从这里读。
         final String idLit = JSONObject.quote(videoId == null ? "" : videoId);
         final String script =
                 "(function(){"
@@ -2085,40 +2085,23 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     /** 在页面里跑一段同步脚本，拿回字符串（没有/失败都是空串）。 */
     private String askPageOnce(final String script) {
         try {
-            Object host = MainActivity.host;
+            MainActivity host = MainActivity.host;
             if (host == null) return "";
-            // 字段是 private，getField 拿不到 —— 得 getDeclaredField + setAccessible，
-            // 而且要沿父类链找。
-            java.lang.reflect.Field field = null;
-            for (Class<?> type = host.getClass(); type != null && field == null; type = type.getSuperclass()) {
-                try { field = type.getDeclaredField("webView"); } catch (NoSuchFieldException ignored) {}
-            }
-            if (field == null) return "";
-            field.setAccessible(true);
-            final Object webView = field.get(host);
-            if (!(webView instanceof android.webkit.WebView)) return "";
-            final java.util.concurrent.SynchronousQueue<String> lane =
-                    new java.util.concurrent.SynchronousQueue<String>();
-            ui.post(new Runnable() {
-                @Override public void run() {
-                    try {
-                        ((android.webkit.WebView) webView).evaluateJavascript(script,
-                                new android.webkit.ValueCallback<String>() {
-                                    @Override public void onReceiveValue(String value) {
-                                        try { lane.put(value == null ? "" : value); } catch (Throwable ignored) {}
-                                    }
-                                });
-                    } catch (Throwable e) {
-                        try { lane.put(""); } catch (Throwable ignored) {}
-                    }
+            // 等待方可能已超时。迟到的回调也必须立即释放主线程。
+            java.util.concurrent.CompletableFuture<String> reply = new java.util.concurrent.CompletableFuture<>();
+            ui.post(() -> {
+                try {
+                    host.evaluatePlayerScript(script, reply::complete);
+                } catch (RuntimeException e) {
+                    reply.completeExceptionally(e);
                 }
             });
-            String raw = lane.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            String raw = reply.get(5, java.util.concurrent.TimeUnit.SECONDS);
             if (raw == null || raw.length() < 2) return "";
             Object value = new org.json.JSONTokener(raw.trim()).nextValue();
             return value instanceof String ? (String) value : "";
         } catch (Throwable e) {
-            android.util.Log.w("HG.Vlc", "问页面要地址失败：" + e);
+            android.util.Log.w("HG.Vlc", "读取页面数据失败", e);
             return "";
         }
     }
@@ -2128,7 +2111,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      *
      * <p>触发时机：{@link #activate} 与 EndReached 末条两条路都调。去重靠
      * {@link #feedMorePending} + {@link #listToken} 校验。真正的拉页在前端：
-     * 原生先反射调 {@code window.__hgNativeFeedMore(listToken, fromIndex)} 通知前端，
+     * 原生先调用 {@code window.__hgNativeFeedMore(listToken, fromIndex)} 通知前端，
      * 前端拉完把结果写进 {@code window.__hgNativeFeedQueue[listToken]}（前端用
      * {@code __hgNativeFeedAppend} 完成写入），原生这边轮询把队列读走。
      *
@@ -2225,15 +2208,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         }
     }
 
-    // ── 右侧两入口（刷视频）：进详情 / 收藏★（反射前端钩子）──────────
-    //
-    // 与 rev-m6m8 约定：__hgFeedBookmarkState/__hgFeedToggleBookmark 均**同步返回布尔**
-    // （前端返回原生 true/false，这里用 parseBool 兜 'true'/'false'/true/false）。
-    // 取不到函数/抛错一律兜 false，绝不崩、绝不阻塞。
-
-    /** 反射调 window.hgFeedOpenDetail(id) 进该视频详情/主页（H-4，前端已有）。 */
     /**
-     * 反射调 window.hgFeedOpenDetail(id) 进该视频详情/主页（H-4，前端已有）。
+     * 调用 window.hgFeedOpenDetail(id) 打开视频详情。
      *
      * <p>前端钩子只在 WebView 里切页面，**不会**让原生 Activity 退出 —— 必须这里自己
      * 收尾：等前端同步回执（askPageOnce 闩锁拿到 'ok'）后，先落进度、停播、再 finish()，
@@ -2294,68 +2270,47 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         return !finishing && !destroyed;
     }
 
-    /**
-     * 点收藏★：反射调 window.__hgFeedToggleBookmark(id)，用其同步返回的新状态刷新星标。
-     *
-     * <p>前端做乐观翻转并同步返回新值（详见与 rev-m6m8 的约定）；失败它会回滚缓存，
-     * 下次 {@link #refreshBookmarkState} 复读会纠正。
-     */
+    // 只在主线程递增。同一条视频上的新点击也要淘汰旧读请求。
+    private long bookmarkRequest;
+
     private void toggleFeedBookmark() {
-        final String id = pageVideoId(curPos);
-        if (id == null || id.length() == 0) return;
-        final int pos = curPos;
-        new Thread(new Runnable() {
-            @Override public void run() {
-                final String raw = askPageOnce("(function(){try{var f=window.__hgFeedToggleBookmark;"
-                        + "return (typeof f==='function')?String(!!f(" + JSONObject.quote(id) + ")):'false';"
-                        + "}catch(e){return 'false';}})()");
-                final boolean on = parseBool(raw, false);
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        // 只在还是同一页时才回填，防串台（滑走了就别改别人星标）。
-                        if (pos == curPos && id.equals(pageVideoId(curPos)) && controls != null) {
-                            controls.setBookmarked(on);
-                        }
-                    }
-                });
-            }
-        }).start();
+        requestBookmark(true, ++bookmarkRequest, pageVideoId(curPos), 0);
     }
 
-    /**
-     * 进入某条时刷新收藏星标：先读 state；若前端说缓存未就绪，约 250ms 后复读一次。
-     *
-     * <p>竞态防护：回填前校验仍是同一页（pos/id），滑走/换列表的旧回包丢弃。
-     */
     private void refreshBookmarkState() {
-        if (!feedListMode || controls == null) return;
-        final String id = pageVideoId(curPos);
-        if (id == null || id.length() == 0) return;
-        final int pos = curPos;
-        new Thread(new Runnable() {
-            @Override public void run() {
-                boolean on = readBookmarkState(id);
-                // 缓存未热（前端首次可能返回 false）：约 250ms 后复读一次兜底。
-                String ready = askPageOnce("(function(){try{var f=window.__hgFeedBookmarkReady;"
-                        + "return (typeof f==='function')?String(!!f(" + JSONObject.quote(id) + ")):'true';"
-                        + "}catch(e){return 'true';}})()");
-                if (!parseBool(ready, true)) {
-                    try { Thread.sleep(250); } catch (InterruptedException e) { return; }
-                    if (pos == curPos) on = readBookmarkState(id);
-                }
-                final boolean result = on;
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (pos == curPos && id.equals(pageVideoId(curPos)) && controls != null) {
-                            controls.setBookmarked(result);
-                        }
-                    }
-                });
-            }
-        }).start();
+        bookmarkRequest++;
+        if (feedListMode) requestBookmark(false, bookmarkRequest, pageVideoId(curPos), 0);
     }
 
-    // ── 右侧圆形封面头像：反射取解密后的封面 data URL，解码显示 ─────────
+    private boolean currentBookmark(long request, String id) {
+        return request == bookmarkRequest && feedListMode && controls != null && !isDestroyed()
+                && id != null && !id.isEmpty() && id.equals(pageVideoId(curPos));
+    }
+
+    private void requestBookmark(boolean toggle, long request, String id, int attempt) {
+        MainActivity host = MainActivity.host;
+        if (host == null || !currentBookmark(request, id)) return;
+        // 在同一次 JS 执行中取星标和就绪标记，避免两次调用间写入恰好完成。
+        String action = toggle ? "__hgFeedToggleBookmark" : "__hgFeedBookmarkState";
+        String script = "(function(id){var on=window." + action + "(id);"
+                + "return [!!on,!!window.__hgFeedBookmarkReady(id)];})(" + JSONObject.quote(id) + ")";
+        host.evaluatePlayerScript(script, raw -> {
+            if (!currentBookmark(request, id) || raw == null || "null".equals(raw)) return;
+            try {
+                org.json.JSONArray result = new org.json.JSONArray(raw);
+                controls.setBookmarked(result.getBoolean(0));
+                if (bookmarkNeedsReread(result.getBoolean(1), attempt)) {
+                    // 仅复读，绝不重复触发写入。等待覆盖默认的 45 秒桥超时。
+                    ui.postDelayed(() -> requestBookmark(false, request, id, attempt + 1),
+                            Math.min(2000, 100 << Math.min(attempt, 5)));
+                }
+            } catch (org.json.JSONException e) {
+                android.util.Log.w("HG.Vlc", "收藏回调格式错误", e);
+            }
+        });
+    }
+
+    // ── 右侧圆形封面头像：取解密后的封面 data URL，解码显示 ─────────
     //
     // 封面是 AES 加密的，原生拿不到明文；经前端 __hgFeedCoverData(id) 同步返回
     // 'data:image/jpeg;base64,...'（未就绪/失败返回 ''），这里 Base64 解码成 Bitmap
@@ -2413,7 +2368,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         }).start();
     }
 
-    /** 反射读一次 window.__hgFeedCoverData(id)；缺函数/错→'' 空串。 */
+    /** 读取 window.__hgFeedCoverData(id)，失败时返回空字符串。 */
     private String readCoverData(String id) {
         return askPageOnce("(function(){try{var f=window.__hgFeedCoverData;"
                 + "return (typeof f==='function')?(String(f(" + JSONObject.quote(id) + ")||'')):'';"
@@ -2453,13 +2408,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         return s;   // 裸 base64
     }
 
-    /** 读一次 window.__hgFeedBookmarkState(id)，解析布尔（缺函数/错→false）。 */
-    private boolean readBookmarkState(String id) {
-        String raw = askPageOnce("(function(){try{var f=window.__hgFeedBookmarkState;"                + "return (typeof f==='function')?String(!!f(" + JSONObject.quote(id) + ")):'false';"
-                + "}catch(e){return 'false';}})()");
-        return parseBool(raw, false);
-    }
-
     /**
      * 解析前端返回的布尔字符串：'true'/'false'（原始 true/false 也行），其余取 fallback。
      * 纯函数，单测直接钉。
@@ -2472,12 +2420,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         return fallback;
     }
 
-    /**
-     * 收藏状态「要不要延时复读一次」的判据：前端说缓存未就绪（ready=false）时复读一次兜底。
-     * 纯函数，单测钉住「未就绪才复读」这条决策，避免首帧恒灭或无限轮询。
-     */
-    static boolean bookmarkNeedsReread(boolean ready) {
-        return !ready;
+    static boolean bookmarkNeedsReread(boolean ready, int attempt) {
+        return !ready && attempt < 27;
     }
 
     private long resumeOf(int pos) {

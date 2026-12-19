@@ -4,7 +4,12 @@ import android.util.Log;
 import org.json.JSONArray;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -15,48 +20,45 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-/**
- * 更新包的取源。
- *
- * ── 为什么不在代码里写死一个服务器 ──────────────────────────────────
- * 1.0.19 之前清单和 APK 都放在自己的 VPS 上（149.104.21.177，香港）。问题是
- * 那一台一挂、一欠费、一被封，所有人的更新就断了，而且没有第二条路。
- *
- * 现在包发在 GitHub Releases 上，国内直连 github.com 是件碰运气的事，所以清单里
- * 带的是**一组** url：GitHub 原始地址 + 几个 gh 镜像 + 我们自己的 VPS 兜底。
- *
- * ── 两个入口，用途不同 ──────────────────────────────────────────────
- *   fetch()  清单就几十 KB，按顺序试，第一个成功的就用 —— 不用测速，
- *            因为重试一次也就几百毫秒。
- *   pick()   APK 有 60MB，谁都怕下到一半发现这条路最慢。所以并发探一遍
- *            HEAD，谁先回谁上。全部不通就返回第一个，让下载端自己报错。
- */
+/** 并发查清单，下载时探测镜像吞吐量并校验 APK。 */
 public final class UpdateMirror {
 
     private static final String UA = "AIIvideo-Updater";
 
     private UpdateMirror() {}
 
-    /**
-     * 把清单的所有候选都拉一遍，返回 **versionCode 最大**的那份。
-     *
-     * ── 为什么不「第一个成功就用」──
-     * 2026-10-18 实测：发完 1.0.24，gh.dpik.top 那条还在吐 1.0.22（服务端缓存，
-     * **加时间戳查询串也绕不过**），另外两条已经是新版。按顺序取第一个的结果是
-     * 「发布了，但走这条镜像的用户永远看不到」—— 而且下个周期可能又读到同一份。
-     *
-     * 清单不到 1KB，全拉一遍挑最新的，代价可以忽略。
-     *
-     * 全部失败返回 null；任何一份不是合法 JSON 的直接跳过。
-     */
     public static String fetch(String urlsJson, int timeoutSeconds) {
+        return fetch(urlsJson, timeoutSeconds, url -> read(url, timeoutSeconds));
+    }
+
+    interface Reader {
+        String read(String url) throws Exception;
+    }
+
+    /** 所有镜像共用一个截止时间。同版本按配置顺序选择，避免受返回顺序影响。 */
+    static String fetch(String urlsJson, int timeoutSeconds, Reader reader) {
         List<String> urls = parse(urlsJson);
-        List<String> bodies = new ArrayList<String>(urls.size());
-        for (int i = 0; i < urls.size(); i++) {
-            String body = read(urls.get(i), timeoutSeconds);
-            if (body != null) bodies.add(body);
+        if (urls.isEmpty()) return null;
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, urls.size()));
+        try {
+            List<Callable<String>> tasks = new ArrayList<>();
+            for (String url : urls) tasks.add(() -> reader.read(url));
+            List<String> bodies = new ArrayList<>();
+            for (Future<String> result : pool.invokeAll(tasks, timeoutSeconds, TimeUnit.SECONDS)) {
+                if (result.isCancelled()) continue;
+                try {
+                    bodies.add(result.get());
+                } catch (java.util.concurrent.ExecutionException error) {
+                    Log.d("AIIvideo", "[update] 清单读取失败：" + brief(error));
+                }
+            }
+            return newestOf(bodies);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            pool.shutdownNow();
         }
-        return newestOf(bodies);
     }
 
     /**
@@ -67,31 +69,18 @@ public final class UpdateMirror {
      */
     static String newestOf(List<String> bodies) {
         String best = null;
-        long bestCode = -1;
-        for (int i = 0; i < bodies.size(); i++) {
-            String body = bodies.get(i);
-            if (body == null) continue;
-            String trimmed = body.trim();
-            if (trimmed.length() <= 2 || !trimmed.startsWith("{")) continue;
-            long code;
-            try {
-                code = new org.json.JSONObject(trimmed).optLong("versionCode", 0L);
-            } catch (Throwable th) {
-                continue;
-            }
-            // versionCode 缺失或 <=0 的不参选：有的镜像在 200 状态下吐 JSON 错误页
-            // （限流、上游故障），让它当选会把「没有新版本」坐实，还会顺着 check()
-            // 的 clearCandidate() 把本地待更新的清单抹掉。
-            if (code <= 0) continue;
-            if (code > bestCode) {
-                bestCode = code;
+        long bestCode = 0;
+        for (String body : bodies) {
+            UpdateManager.Candidate candidate = UpdateManager.parseCandidate(body);
+            if (candidate != null && candidate.code > bestCode) {
+                bestCode = candidate.code;
                 best = body;
             }
         }
         return best;
     }
 
-    /** 一行人的异常摘要：类名 + message（可空），给 [update] 日志用。 */
+    /** 单行异常摘要。 */
     private static String brief(Throwable e) {
         String message = e.getMessage();
         return e.getClass().getSimpleName() + (message == null ? "" : (": " + message));
@@ -164,17 +153,11 @@ public final class UpdateMirror {
         }
     }
 
-    /**
-     * 打开连接，**手动跟重定向**。
-     *
-     * HttpURLConnection 的 setInstanceFollowRedirects(true) 只跟同主机、同协议的
-     * 跳转。GitHub 的 release 附件会 302 到 objects.githubusercontent.com（换主机），
-     * 它当场罢工 —— 拿到的是 302，被当成「拉不到」。这就是「清单明明在，App 却说
-     * 服务器上没有发布信息」的原因，也是 pick 永远选中慢源的原因。
-     */
+    /** 手动处理镜像和 GitHub 附件的重定向，限制跳转次数。 */
     static HttpURLConnection open(String url, int timeoutSeconds, String range) throws Exception {
         String current = url;
         for (int hop = 0; hop < 6; hop++) {
+            if (Thread.currentThread().isInterrupted()) return null;
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutSeconds * 1000);
@@ -194,7 +177,7 @@ public final class UpdateMirror {
         return null;
     }
 
-    /** 拉一段文本。清单用，超过 1MB 直接截断（正常只有 1~2KB）。 */
+    /** 忽略超过 1 MiB 的清单。 */
     public static String read(String url, int timeoutSeconds) {
         HttpURLConnection conn = null;
         try {
@@ -210,11 +193,10 @@ public final class UpdateMirror {
             while ((read = in.read(buf)) > 0) {
                 out.write(buf, 0, read);
                 total += read;
-                if (total > 1048576) break;
+                if (total > 1048576 || Thread.currentThread().isInterrupted()) return null;
             }
             return new String(out.toByteArray(), "UTF-8");
         } catch (Throwable e) {
-            // 静默失败是这条通道的历史事故根源（见 docs/热更新说明.md），至少留个痕迹。
             Log.d("AIIvideo", "[update] 清单地址拉取失败 " + url + "：" + brief(e));
             return null;
         } finally {
@@ -222,27 +204,24 @@ public final class UpdateMirror {
         }
     }
 
-    /**
-     * 把 APK 下到 dest，边下边算 sha256，最后校验。进度通过**反射**回调：
-     * 传进来的是 UpdateManager$Progress（smali 里的接口，Java 编译期看不到它）。
-     *
-     * @param sink 有 onPercent(int) 的对象，可以为 null
-     * @return dest（校验通过时）
-     */
-    public static java.io.File download(String url, java.io.File dest, Object sink, String digest)
+    public static File download(String url, File dest, Object sink, String digest)
             throws Exception {
         HttpURLConnection conn = open(url, 30, null);
-        if (conn == null) throw new java.io.IOException("连不上下载地址");
-        java.io.FileOutputStream out = null;
-        java.io.InputStream in = null;
+        if (conn == null) throw new IOException("连不上下载地址");
         try {
             int code = conn.getResponseCode();
-            if (code != 200 && code != 206) throw new java.io.IOException("HTTP " + code);
-            long total = conn.getContentLengthLong();
-            if (total <= 0) total = conn.getContentLength();
-            in = conn.getInputStream();
-            out = new java.io.FileOutputStream(dest);
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            if (code != 200 && code != 206) throw new IOException("HTTP " + code);
+            return copyVerified(conn.getInputStream(), conn.getContentLengthLong(), dest,
+                    pct -> emit(sink, pct), digest);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    static File copyVerified(InputStream source, long total, File dest, UpdateManager.Progress sink,
+                             String digest) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = source; FileOutputStream out = new FileOutputStream(dest)) {
             byte[] buf = new byte[65536];
             long done = 0;
             int lastPct = -1;
@@ -252,53 +231,43 @@ public final class UpdateMirror {
                 md.update(buf, 0, read);
                 done += read;
                 if (total > 0) {
-                    int pct = (int) (done * 100 / total);
+                    int pct = (int) Math.min(99, done * 100 / total);
                     if (pct != lastPct) {
                         lastPct = pct;
-                        emit(sink, pct);
+                        sink.onPercent(pct);
                     }
                 }
             }
-            out.flush();
-            out.close();
-            out = null;
-            in.close();
-            in = null;
-
-            String want = null;
-            if (digest != null && digest.startsWith("sha256:")) want = digest.substring(7).toLowerCase();
-            if (want != null) {
-                StringBuilder hex = new StringBuilder();
-                byte[] sum = md.digest();
-                for (int i = 0; i < sum.length; i++) {
-                    String piece = Integer.toHexString(sum[i] & 0xff);
-                    if (piece.length() == 1) hex.append('0');
-                    hex.append(piece);
-                }
-                // 常量时间比较，不给逐字节猜哈希留计时侧信道。
-                if (!java.security.MessageDigest.isEqual(
-                        want.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        hex.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
-                    dest.delete();
-                    throw new java.io.IOException("下载包的 sha256 不对，可能被截断了");
-                }
-            }
-            emit(sink, 100);
-            return dest;
-        } finally {
-            if (out != null) try { out.close(); } catch (Throwable ignored) {}
-            if (in != null) try { in.close(); } catch (Throwable ignored) {}
-            try { conn.disconnect(); } catch (Throwable ignored) {}
+        } catch (IOException failure) {
+            dest.delete();
+            throw failure;
         }
+        StringBuilder hex = new StringBuilder("sha256:");
+        for (byte b : md.digest()) {
+            hex.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        }
+        if (digest == null || !MessageDigest.isEqual(
+                digest.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8),
+                hex.toString().getBytes(StandardCharsets.UTF_8))) {
+            dest.delete();
+            throw new IOException("下载包的 sha256 不对，可能被截断了");
+        }
+        sink.onPercent(100);
+        return dest;
     }
 
-    /** 反射调 onPercent(int)。拿不到就当没有进度条，不影响下载。 */
     private static void emit(Object sink, int pct) {
         if (sink == null) return;
         try {
+            if (sink instanceof UpdateManager.Progress) {
+                ((UpdateManager.Progress) sink).onPercent(pct);
+                return;
+            }
             java.lang.reflect.Method method = sink.getClass().getMethod("onPercent", int.class);
             method.invoke(sink, Integer.valueOf(pct));
-        } catch (Throwable ignored) {}
+        } catch (Exception error) {
+            Log.d("AIIvideo", "[update] 进度通知失败：" + brief(error));
+        }
     }
 
     /** JSON 数组 → 只留 https 的。也容忍传单个 url 字符串。 */

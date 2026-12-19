@@ -143,11 +143,8 @@ async function goHome() {
   // 没有 handler 就会打一条 Uncaught (in promise)，把控制台刷红。
   // 错误本身由下面的 await 处理，这里只挡噪音。
   refreshing.catch(() => {});
-  const library = await api('library').catch(() => null);
+  await loadLibrary().catch(() => false);
   if (token !== routeToken) return;
-  // 拉取失败（null）不能清掉手上已有的片单 —— 那会把「我的」和继续观看
-  // 从有数据退化成空态/错误页。只认成功的结果（refreshHomeHistory 同一口径）。
-  if (library) state.library = library;
   let fresh;
   try {
     fresh = await refreshing;
@@ -452,12 +449,10 @@ async function goLibrary(tab = 'history') {
   if (state.library) renderLibrary(); else renderSkeleton();
   setNav('library', true);
   try {
-    const library = await api('library');
-    if (token !== routeToken) return;
-    state.library = library;
+    if (!await loadLibrary() || token !== routeToken || state.route !== 'library') return;
     renderLibrary();
   } catch (error) {
-    if (token === routeToken && !state.library) renderError(error, 'library');
+    if (token === routeToken && state.route === 'library' && !state.library) renderError(error, 'library');
   }
 }
 
@@ -548,7 +543,9 @@ async function goDetail(id, trigger) {
   // 同 sourceItem：dataset 来的 id 是字符串，state.sourceItem.id 可能是数值，
   // 严格相等会让「详情页原位重试」对数值 id 永远不命中。
   if (state.route === 'detail' && String(state.sourceItem?.id ?? '') === String(id)) {
-    // Retry in place; preserve the original source card and return destination.
+    // 原位重试，保留来源卡片和返回目标。
+    state.bookmarked = bookmarkState(id);
+    readBookmark(id);
     state.detailLoading = true; renderDetail();
     const token = ++routeToken;
     try { const fresh = await fetchDetail(id); if (token === routeToken) { state.detail = fresh; state.detailLoading = false; renderDetail(); } }
@@ -591,7 +588,7 @@ async function goDetail(id, trigger) {
   const candidates = state.route === 'category' ? asArray(state.category?.items) : state.route === 'search' ? asArray(state.search?.items) : state.route === 'listing' ? asArray(state.listing?.items) :
     [...asArray(state.home?.recommend?.items), ...asArray(state.home?.newest?.items)];
   state.sourceQueue = aiGroup ? candidates.filter(item => item.category === state.sourceGroup) : [];
-  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
+  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = bookmarkState(id);
   scroll.scrollTop = 0;
   updateCompact();
   renderDetail();
@@ -621,7 +618,7 @@ async function goDetail(id, trigger) {
   // 缓存渲染顶掉的只是首屏那一份列表数据，数据回来后「内容没变就不重建」
   // 的判断会挡住第二次白做（见下面 changed）。
   if (hasDetailData) { state.detail = cached.data; state.detailLoading = false; queueDetailRender(() => renderDetail()); }
-  api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) queueDetailRender(() => renderDetail()); } }).catch(() => {});
+  readBookmark(id, queueDetailRender);
   try {
     const fresh = await refreshing;
     if (token === routeToken) {
@@ -655,6 +652,7 @@ function returnFromDetail() {
   state.compactHeld = previous.compactHeld;
   while (content.firstChild) content.removeChild(content.firstChild);
   content.appendChild(previous.pageNode);
+  if (previous.route === 'library') renderLibrary();
   state.previous = null;
   content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = previous.horizontalScroll?.[index] || 0;

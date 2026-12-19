@@ -4,10 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
-import androidx.core.app.NotificationCompat;
-
-import com.parse.ParseObject;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -24,34 +20,36 @@ import java.util.function.ToLongFunction;
  * AIIvideo —— 本地存储层：收藏、观看历史、页面缓存，以及云同步用的快照。
  *
  * ── 数据放哪 ────────────────────────────────────────────────────────
- * 全在 SharedPreferences 里，按源分两个文件："huangguo" 走 huangguo-data，
- * 其它走 dual-data-hongguo。每个键存一坨 JSON 字符串，键名是
+ * 全在 SharedPreferences 的 dual-data-hongguo 文件里。每个键存一份 JSON 字符串，键名是
  * bookmarks / progress / bookmarkDeleted / historyDeleted / cache:&lt;key&gt;。
  * 没上数据库：量级就几十条记录，键值够用，也省得上来就碰 SQLite 迁移。
  *
  * ── 登录前后的键空间 ────────────────────────────────────────────────
  * 未登录时键是裸名（bookmarks、progress）；login 写进 activeUserId 之后，
  * 所有读写都过 scoped()，变成 user:&lt;objectId&gt;:bookmarks。
- * 匿名时期攒下的东西在 activateUser() 里按 addedAt / updated_at 合并到用户名下，
+ * 匿名时期攒下的东西在 activateUser() 里按 addedAt / updatedAt 合并到用户名下，
  * 同一个 id 谁新用谁 —— 「先看后登」的进度和收藏不该凭空消失。
  *
  * ── 删除墓碑 ────────────────────────────────────────────────────────
  * 删收藏、删历史都不真删：id 连同时刻写进 bookmarkDeleted / historyDeleted。
  * 云同步是双向的，没有墓碑的话，本地删掉的条目会被服务端那份原样推回来。
- * 合并时只比墓碑时间和记录自身的 updated_at，谁晚听谁的。
+ * 合并时只比墓碑时间和记录自身的 updatedAt，谁晚听谁的。
  *
  * ── 容量 ────────────────────────────────────────────────────────────
  * 首页缓存留 80 条，其它类别留 79 条（算上刚写进来的这条正好 80）；
  * 观看历史按剧集去重后留 50 条，被裁掉的剧集同样进墓碑，否则下次同步又回来。
  *
  * 调用方：MainActivity 的 api 桥（读写缓存和库）、AccountService（Parse 云同步）、
- * UserSource（播放器回写进度）。方法都 synchronized 在实例上，内部直接改
+ * UserSource（播放器回写进度）。多个 Activity 实例共享片单锁，内部直接改
  * SharedPreferences，返回的 JSONObject 是新对象，改它不会反向污染存储。
  */
 final class AppStore {
+    private static final String PROGRESS = "progress";
+    private static final String UPDATED_AT = "updatedAt";
     /** 首页缓存的条数上限。其它类别是 79，加上当前这条凑成同一个 80。 */
     private static final int CONTENT_CACHE_LIMIT = 80;
-    /** 单剧观看历史的条数上限。trimProgress 里目前写死 50，这个常量还没接上。 */
+    private static final Object LIBRARY_LOCK = new Object();
+    /** 按剧去重后的历史上限。 */
     private static final int HISTORY_LIMIT = 50;
 
     private final SharedPreferences preferences;
@@ -66,8 +64,12 @@ final class AppStore {
      * —— 私密态那个文件里的记录对应的是已经不存在的内容 id。
      */
     AppStore(Context context) {
+        this(context.getSharedPreferences("dual-data-hongguo", 0));
+    }
+
+    AppStore(SharedPreferences preferences) {
         this.source = "hongguo";
-        this.preferences = context.getSharedPreferences("dual-data-hongguo", 0);
+        this.preferences = preferences;
     }
 
     /** 登录后把键名加上 user:&lt;objectId&gt;: 前缀，未登录原样返回。 */
@@ -90,24 +92,38 @@ final class AppStore {
         }
     }
 
-    synchronized void activateUser(String userId) throws Exception {
-        String currentUserId = this.preferences.getString("activeUserId", "");
-        if (currentUserId.equals(userId)) {
-            return;
+    String libraryOwner() {
+        return preferences.getString("activeUserId", "");
+    }
+
+    // 入队和执行之间可能切号。校验与本地写入共用切号锁，网络同步留在锁外。
+    <T> T writeForUser(String owner, java.util.concurrent.Callable<T> write) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            if (!libraryOwner().equals(owner)) throw new IllegalStateException("账号已切换，请重试");
+            return write.call();
         }
-        SharedPreferences.Editor editor = this.preferences.edit();
-        if (currentUserId.isEmpty() && !userId.isEmpty()) {
-            // 匿名期 -> 登录：把裸键下的收藏和进度按时间戳并进用户键空间，然后清掉裸键。
-            String userPrefix = "user:" + userId + ":";
-            editor.putString(userPrefix + "bookmarks", mergeRecords(readObject("bookmarks"), readObject(userPrefix + "bookmarks"), "addedAt").toString());
-            editor.putString(userPrefix + NotificationCompat.CATEGORY_PROGRESS, mergeRecords(readObject(NotificationCompat.CATEGORY_PROGRESS), readObject(userPrefix + NotificationCompat.CATEGORY_PROGRESS), ParseObject.KEY_UPDATED_AT).toString());
-            // 匿名期的墓碑必须一并带走：不带走的话云同步查不到「删过」的记录，
-            // 匿名期删掉的收藏/历史会被云端那份原样复活。
-            editor.putString(userPrefix + "bookmarkDeleted", mergeTombstones(readObject("bookmarkDeleted"), readObject(userPrefix + "bookmarkDeleted")).toString());
-            editor.putString(userPrefix + "historyDeleted", mergeTombstones(readObject("historyDeleted"), readObject(userPrefix + "historyDeleted")).toString());
-            editor.remove("bookmarks").remove(NotificationCompat.CATEGORY_PROGRESS).remove("bookmarkDeleted").remove("historyDeleted");
+    }
+
+    void activateUser(String userId) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            String currentUserId = this.preferences.getString("activeUserId", "");
+            if (currentUserId.equals(userId)) {
+                return;
+            }
+            SharedPreferences.Editor editor = this.preferences.edit();
+            if (currentUserId.isEmpty() && !userId.isEmpty()) {
+                // 匿名期 -> 登录：把裸键下的收藏和进度按时间戳并进用户键空间，然后清掉裸键。
+                String userPrefix = "user:" + userId + ":";
+                editor.putString(userPrefix + "bookmarks", mergeRecords(readObject("bookmarks"), readObject(userPrefix + "bookmarks"), "addedAt").toString());
+                editor.putString(userPrefix + PROGRESS, mergeRecords(readObject(PROGRESS), readObject(userPrefix + PROGRESS), UPDATED_AT).toString());
+                // 匿名期的墓碑必须一并带走：不带走的话云同步查不到「删过」的记录，
+                // 匿名期删掉的收藏/历史会被云端那份原样复活。
+                editor.putString(userPrefix + "bookmarkDeleted", mergeTombstones(readObject("bookmarkDeleted"), readObject(userPrefix + "bookmarkDeleted")).toString());
+                editor.putString(userPrefix + "historyDeleted", mergeTombstones(readObject("historyDeleted"), readObject(userPrefix + "historyDeleted")).toString());
+                editor.remove("bookmarks").remove(PROGRESS).remove("bookmarkDeleted").remove("historyDeleted");
+            }
+            editor.putString("activeUserId", userId).apply();
         }
-        editor.putString("activeUserId", userId).apply();
     }
 
     /**
@@ -204,297 +220,220 @@ final class AppStore {
     }
 
     private JSONObject object(String name) {
-        return readObject(scoped(name));
+        synchronized (LIBRARY_LOCK) {
+            return readObject(scoped(name));
+        }
     }
 
-    synchronized boolean toggleBookmark(JSONObject item) throws Exception {
-        String id = item.optString(Text.ATTR_ID);
-        if (!id.matches("\\d+")) {
-            throw new IllegalArgumentException("无效剧集");
-        }
-        JSONObject bookmarks = object("bookmarks");
-        JSONObject deleted = object("bookmarkDeleted");
-        if (bookmarks.has(id)) {
-            bookmarks.remove(id);
-            deleted.put(id, System.currentTimeMillis());
+    boolean toggleBookmark(JSONObject item) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            String id = item.optString(Text.ATTR_ID);
+            if (!id.matches("\\d+")) {
+                throw new IllegalArgumentException("无效剧集");
+            }
+            JSONObject bookmarks = object("bookmarks");
+            JSONObject deleted = object("bookmarkDeleted");
+            if (bookmarks.has(id)) {
+                long itemTime = bookmarks.getJSONObject(id).optLong("addedAt");
+                bookmarks.remove(id);
+                deleted.put(id, Math.max(deleted.optLong(id), Math.max(System.currentTimeMillis(), itemTime)));
+                this.preferences.edit().putString(scoped("bookmarks"), bookmarks.toString()).putString(scoped("bookmarkDeleted"), deleted.toString()).apply();
+                return false;
+            }
+            JSONObject record = new JSONObject();
+            record.put(Text.ATTR_ID, id);
+            record.put(Json.TITLE, item.optString(Json.TITLE));
+            record.put("cover", item.optString("cover"));
+            record.put("addedAt", nextTime(deleted.optLong(id)));
+            bookmarks.put(id, record);
+            deleted.remove(id);
             this.preferences.edit().putString(scoped("bookmarks"), bookmarks.toString()).putString(scoped("bookmarkDeleted"), deleted.toString()).apply();
-            return false;
+            return true;
         }
-        JSONObject record = new JSONObject();
-        record.put(Text.ATTR_ID, id);
-        record.put(Json.TITLE, item.optString(Json.TITLE));
-        record.put("cover", item.optString("cover"));
-        record.put("addedAt", System.currentTimeMillis());
-        bookmarks.put(id, record);
-        deleted.remove(id);
-        this.preferences.edit().putString(scoped("bookmarks"), bookmarks.toString()).putString(scoped("bookmarkDeleted"), deleted.toString()).apply();
-        return true;
     }
 
-    synchronized boolean hasBookmark(String id) {
+    boolean hasBookmark(String id) {
         return object("bookmarks").has(id);
     }
 
-    synchronized JSONObject getProgress(String id, int episode) {
-        return object(NotificationCompat.CATEGORY_PROGRESS).optJSONObject(id + ":" + episode);
+    JSONObject getProgress(String id, int episode) {
+        return object(PROGRESS).optJSONObject(id + ":" + episode);
     }
 
-    /** 取某部剧最新的一条进度：同一部剧每集各一条记录，按 updated_at 比。 */
-    synchronized JSONObject latestProgress(String seriesId) {
+    /** 取某部剧最新的一条进度：同一部剧每集各一条记录，按 updatedAt 比。 */
+    JSONObject latestProgress(String seriesId) {
         JSONObject latest = null;
-        JSONObject progress = object(NotificationCompat.CATEGORY_PROGRESS);
+        JSONObject progress = object(PROGRESS);
         Iterator<String> keys = progress.keys();
         while (keys.hasNext()) {
             JSONObject entry = progress.optJSONObject(keys.next());
-            if (entry != null && seriesId.equals(entry.optString(Text.ATTR_ID)) && (latest == null || entry.optLong(ParseObject.KEY_UPDATED_AT) > latest.optLong(ParseObject.KEY_UPDATED_AT))) {
+            if (entry != null && seriesId.equals(entry.optString(Text.ATTR_ID)) && (latest == null || entry.optLong(UPDATED_AT) > latest.optLong(UPDATED_AT))) {
                 latest = entry;
             }
         }
         return latest;
     }
 
-    synchronized void recordProgress(JSONObject input) throws Exception {
-        String id = input.optString(Text.ATTR_ID);
-        int episode = input.optInt("episode", 1);
-        long position = input.optLong("position");
-        long duration = input.optLong("duration");
-        if (id.matches("\\d+") && episode >= 1 && duration > 0) {
-            JSONObject progress = object(NotificationCompat.CATEGORY_PROGRESS);
-            JSONObject entry = new JSONObject();
-            entry.put(Text.ATTR_ID, id);
-            entry.put("episode", episode);
-            entry.put("episodeCount", input.optInt("episodeCount"));
-            entry.put(Json.TITLE, input.optString(Json.TITLE));
-            entry.put("cover", input.optString("cover"));
-            entry.put("source", input.optString("source"));
-            // 进度超出片长（换集、切源、时长取错）会把播放器卡在结尾，这里夹一下。
-            entry.put("position", Math.max(0L, Math.min(position, duration)));
-            entry.put("duration", duration);
-            entry.put("completed", input.optBoolean("completed"));
-            entry.put(ParseObject.KEY_UPDATED_AT, System.currentTimeMillis());
-            progress.put(id + ":" + episode, entry);
-            JSONObject deleted = object("historyDeleted");
-            // 重新看了就撤销墓碑，否则这条记录下次同步会被当成「已删」。
-            deleted.remove(id);
-            Iterator<String> trimmed = trimProgress(progress).iterator();
-            while (trimmed.hasNext()) {
-                deleted.put(trimmed.next(), System.currentTimeMillis());
+    void recordProgress(JSONObject input) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            String id = input.optString(Text.ATTR_ID);
+            int episode = input.optInt("episode", 1);
+            long position = input.optLong("position");
+            long duration = input.optLong("duration");
+            if (id.matches("\\d+") && episode >= 1 && duration > 0) {
+                JSONObject progress = object(PROGRESS);
+                JSONObject entry = new JSONObject();
+                entry.put(Text.ATTR_ID, id);
+                entry.put("episode", episode);
+                entry.put("episodeCount", input.optInt("episodeCount"));
+                entry.put(Json.TITLE, input.optString(Json.TITLE));
+                entry.put("cover", input.optString("cover"));
+                entry.put("source", input.optString("source"));
+                // 进度超出片长（换集、切源、时长取错）会把播放器卡在结尾，这里夹一下。
+                entry.put("position", Math.max(0L, Math.min(position, duration)));
+                entry.put("duration", duration);
+                entry.put("completed", input.optBoolean("completed"));
+                JSONObject deleted = object("historyDeleted");
+                entry.put(UPDATED_AT, nextTime(deleted.optLong(id)));
+                progress.put(id + ":" + episode, entry);
+                // 重新看了就撤销墓碑，否则这条记录下次同步会被当成「已删」。
+                deleted.remove(id);
+                deleted = trimProgress(progress, deleted);
+                this.preferences.edit().putString(scoped(PROGRESS), progress.toString()).putString(scoped("historyDeleted"), deleted.toString()).apply();
             }
-            this.preferences.edit().putString(scoped(NotificationCompat.CATEGORY_PROGRESS), progress.toString()).putString(scoped("historyDeleted"), deleted.toString()).apply();
         }
     }
 
-    /**
-     * 按剧集去重后只留 50 条：同一部剧保留它最新那集的时间做排序依据。
-     * 返回被裁掉的剧集 id，调用方负责把它们写进墓碑。
-     */
-    private static Set<String> trimProgress(JSONObject progress) {
-        final HashMap latestAt = new HashMap();
+    private static long nextTime(long previous) {
+        return previous == Long.MAX_VALUE ? previous : Math.max(System.currentTimeMillis(), previous + 1);
+    }
+
+    /** 按每部剧最新一集排序，裁掉整部剧并保留足以压过旧进度的墓碑。 */
+    private static JSONObject trimProgress(JSONObject progress, JSONObject deleted) throws Exception {
+        Map<String, Long> latest = new HashMap<>();
         Iterator<String> keys = progress.keys();
         while (keys.hasNext()) {
             JSONObject entry = progress.optJSONObject(keys.next());
-            if (entry != null) {
-                String id = entry.optString(Text.ATTR_ID);
-                latestAt.put(id, Long.valueOf(Math.max(((Long) latestAt.getOrDefault(id, 0L)).longValue(), entry.optLong(ParseObject.KEY_UPDATED_AT))));
-            }
+            if (entry != null) latest.merge(entry.optString(Text.ATTR_ID), entry.optLong(UPDATED_AT), Math::max);
         }
-        if (latestAt.size() <= 50) {
-            return new HashSet();
-        }
-        ArrayList idsOldestFirst = new ArrayList(latestAt.keySet());
-        idsOldestFirst.sort(new Comparator() {
-            @Override
-            public final int compare(Object left, Object right) {
-                return Long.compare(((Long) latestAt.get((String) right)).longValue(), ((Long) latestAt.get((String) left)).longValue());
-            }
-        });
-        HashSet keepIds = new HashSet(idsOldestFirst.subList(0, 50));
-        ArrayList removeKeys = new ArrayList();
-        HashSet trimmedIds = new HashSet();
-        Iterator<String> remaining = progress.keys();
-        while (remaining.hasNext()) {
-            String key = remaining.next();
-            JSONObject entry = progress.optJSONObject(key);
-            if (entry == null || !keepIds.contains(entry.optString(Text.ATTR_ID))) {
-                removeKeys.add(key);
-                if (entry != null) {
-                    trimmedIds.add(entry.optString(Text.ATTR_ID));
-                }
-            }
-        }
-        Iterator it = removeKeys.iterator();
-        while (it.hasNext()) {
-            progress.remove((String) it.next());
-        }
-        return trimmedIds;
-    }
-
-    /** 「我的」页要的库：收藏按 addedAt 倒序，历史按 updated_at 倒序，各取一份。 */
-    synchronized JSONObject library() throws Exception {
-        JSONObject result = new JSONObject();
-        JSONObject bookmarks = object("bookmarks");
-        JSONObject progress = object(NotificationCompat.CATEGORY_PROGRESS);
-        Set<String> trimmedIds = trimProgress(progress);
-        if (!trimmedIds.isEmpty()) {
-            JSONObject deleted = object("historyDeleted");
-            Iterator<String> trimmed = trimmedIds.iterator();
-            while (trimmed.hasNext()) {
-                deleted.put(trimmed.next(), System.currentTimeMillis());
-            }
-            this.preferences.edit().putString(scoped(NotificationCompat.CATEGORY_PROGRESS), progress.toString()).putString(scoped("historyDeleted"), deleted.toString()).apply();
-        }
-        ArrayList bookmarkList = new ArrayList();
-        HashMap latestBySeries = new HashMap();
-        Iterator<String> keys = bookmarks.keys();
+        if (latest.size() <= HISTORY_LIMIT) return deleted;
+        ArrayList<String> ids = new ArrayList<>(latest.keySet());
+        ids.sort(Comparator.<String>comparingLong(latest::get).reversed().thenComparing(id -> id));
+        Set<String> trimmed = new HashSet<>(ids.subList(HISTORY_LIMIT, ids.size()));
+        JSONObject result = mergeTrimmedIntoDeleted(deleted, trimmed, System.currentTimeMillis());
+        for (String id : trimmed) result.put(id, Math.max(result.optLong(id), nextTime(latest.get(id))));
+        keys = progress.keys();
         while (keys.hasNext()) {
-            JSONObject entry = bookmarks.optJSONObject(keys.next());
-            if (entry != null) {
-                bookmarkList.add(entry);
-            }
+            JSONObject entry = progress.optJSONObject(keys.next());
+            if (entry != null && trimmed.contains(entry.optString(Text.ATTR_ID))) keys.remove();
         }
-        Iterator<String> progressKeys = progress.keys();
-        while (progressKeys.hasNext()) {
-            JSONObject entry = progress.optJSONObject(progressKeys.next());
-            // 只有看得差不多（追完，或过了 5 秒）才进历史，点开就退的别污染列表。
-            if (entry != null && (entry.optBoolean("completed") || entry.optLong("position") > 5000)) {
-                String id = entry.optString(Text.ATTR_ID);
-                JSONObject existing = (JSONObject) latestBySeries.get(id);
-                if (existing == null || entry.optLong(ParseObject.KEY_UPDATED_AT) > existing.optLong(ParseObject.KEY_UPDATED_AT)) {
-                    latestBySeries.put(id, entry);
-                }
-            }
-        }
-        ArrayList historyList = new ArrayList(latestBySeries.values());
-        bookmarkList.sort(Comparator.comparingLong(new ToLongFunction() {
-            @Override
-            public final long applyAsLong(Object record) {
-                return ((JSONObject) record).optLong("addedAt");
-            }
-        }).reversed());
-        historyList.sort(Comparator.comparingLong(new ToLongFunction() {
-            @Override
-            public final long applyAsLong(Object record) {
-                return ((JSONObject) record).optLong(ParseObject.KEY_UPDATED_AT);
-            }
-        }).reversed());
-        JSONArray bookmarkArray = new JSONArray();
-        JSONArray historyArray = new JSONArray();
-        Iterator bookmarkIt = bookmarkList.iterator();
-        while (bookmarkIt.hasNext()) {
-            bookmarkArray.put((JSONObject) bookmarkIt.next());
-        }
-        Iterator historyIt = historyList.iterator();
-        while (historyIt.hasNext()) {
-            historyArray.put((JSONObject) historyIt.next());
-        }
-        result.put("bookmarks", bookmarkArray);
-        result.put(NotificationCompat.CATEGORY_PROGRESS, historyArray);
         return result;
     }
 
-    /**
-     * 上传给云端的形状：收藏和进度都按 id 摊成 map（服务端按 id 合并），
-     * 外加两份墓碑。注意这里用 history，本地那侧叫 progress，
-     * 是 Parse 那侧的历史遗留，改不得。
-     */
-    synchronized JSONObject cloudSnapshot() throws Exception {
-        JSONObject bookmarkMap = new JSONObject();
-        JSONObject historyMap = new JSONObject();
-        JSONObject library = library();
-        JSONArray bookmarks = library.getJSONArray("bookmarks");
-        JSONArray history = library.getJSONArray(NotificationCompat.CATEGORY_PROGRESS);
-        for (int index = 0; index < bookmarks.length(); index++) {
-            JSONObject entry = bookmarks.optJSONObject(index);
-            if (entry != null) {
-                bookmarkMap.put(entry.optString(Text.ATTR_ID), entry);
-            }
-        }
-        for (int index = 0; index < history.length(); index++) {
-            JSONObject entry = history.optJSONObject(index);
-            if (entry != null) {
-                historyMap.put(entry.optString(Text.ATTR_ID), entry);
-            }
-        }
-        return new JSONObject().put("bookmarks", bookmarkMap).put("history", historyMap).put("bookmarkDeleted", object("bookmarkDeleted")).put("historyDeleted", object("historyDeleted"));
+    /** 「我的」页要的库：收藏按 addedAt 倒序，历史按 updatedAt 倒序，各取一份。 */
+    JSONObject library() throws Exception {
+        JSONObject snapshot = cloudSnapshot();
+        return new JSONObject().put("bookmarks", newestFirst(snapshot.getJSONObject("bookmarks"), "addedAt"))
+                .put(PROGRESS, newestFirst(snapshot.getJSONObject("history"), UPDATED_AT));
     }
 
-    /** 云端拉回来的快照并到本地：墓碑优先删，同 key 比时间戳，最后整体落盘。 */
-    synchronized void applyCloudSnapshot(JSONObject snapshot) throws Exception {
-        JSONObject cloudBookmarks = snapshot.optJSONObject("bookmarks");
-        JSONObject cloudHistory = snapshot.optJSONObject("history");
-        JSONObject cloudBookmarkDeleted = snapshot.optJSONObject("bookmarkDeleted");
-        JSONObject cloudHistoryDeleted = snapshot.optJSONObject("historyDeleted");
-        // 收藏那半和进度走同一套墓碑合并：本地有、云端无、且没被云端墓碑标记的
-        // 键保留，否则多设备场景下本地还没上过云的收藏会被整份覆盖掉。
-        JSONObject bookmarks = object("bookmarks");
-        if (cloudBookmarkDeleted != null) {
-            ArrayList expired = new ArrayList();
-            Iterator<String> keys = bookmarks.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                JSONObject entry = bookmarks.optJSONObject(key);
-                if (entry != null && cloudBookmarkDeleted.optLong(entry.optString(Text.ATTR_ID)) >= entry.optLong("addedAt")) {
-                    expired.add(key);
+    JSONObject cloudSnapshot() throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            JSONObject progress = object(PROGRESS);
+            int before = progress.length();
+            JSONObject deleted = trimProgress(progress, object("historyDeleted"));
+            if (before != progress.length()) {
+                this.preferences.edit().putString(scoped(PROGRESS), progress.toString()).putString(scoped("historyDeleted"), deleted.toString()).apply();
+            }
+            return snapshot(object("bookmarks"), progress, object("bookmarkDeleted"), deleted);
+        }
+    }
+
+    private static JSONObject snapshot(JSONObject bookmarks, JSONObject progress,
+                                       JSONObject bookmarkDeleted, JSONObject historyDeleted) throws Exception {
+        return new JSONObject().put("bookmarks", bookmarks).put("history", visibleHistory(progress))
+                .put("bookmarkDeleted", bookmarkDeleted).put("historyDeleted", historyDeleted);
+    }
+
+    private static JSONArray newestFirst(JSONObject records, String timeKey) {
+        ArrayList<JSONObject> list = new ArrayList<>();
+        Iterator<String> keys = records.keys();
+        while (keys.hasNext()) {
+            JSONObject entry = records.optJSONObject(keys.next());
+            if (entry != null) list.add(entry);
+        }
+        list.sort(Comparator.comparingLong((JSONObject entry) -> entry.optLong(timeKey)).reversed());
+        return new JSONArray(list);
+    }
+
+    /** 界面和云端只展示每部剧已看完或超过 5 秒的最新一集，本地保留逐集进度。 */
+    private static JSONObject visibleHistory(JSONObject progress) throws Exception {
+        JSONObject history = new JSONObject();
+        Iterator<String> keys = progress.keys();
+        while (keys.hasNext()) {
+            JSONObject entry = progress.optJSONObject(keys.next());
+            if (entry == null || (!entry.optBoolean("completed") && entry.optLong("position") <= 5000)) continue;
+            String id = entry.optString(Text.ATTR_ID);
+            JSONObject previous = history.optJSONObject(id);
+            if (previous == null || entry.optLong(UPDATED_AT) > previous.optLong(UPDATED_AT)) history.put(id, entry);
+        }
+        return history;
+    }
+
+    private static JSONObject group(JSONObject snapshot, String key) {
+        JSONObject value = snapshot.optJSONObject(key);
+        return value == null ? new JSONObject() : value;
+    }
+
+    /** 同一部剧可能有多集本地进度。全部判完再移除已被新记录取代的墓碑。 */
+    private static void applyDeletions(JSONObject records, JSONObject deleted, String timeKey) {
+        Set<String> restored = new HashSet<>();
+        Iterator<String> keys = records.keys();
+        while (keys.hasNext()) {
+            JSONObject entry = records.optJSONObject(keys.next());
+            if (entry == null) continue;
+            String id = entry.optString(Text.ATTR_ID);
+            long at = deleted.optLong(id);
+            if (at <= 0) continue;
+            if (at >= entry.optLong(timeKey)) keys.remove();
+            else restored.add(id);
+        }
+        for (String id : restored) deleted.remove(id);
+    }
+
+    /** 查询完成后才读取本地片单。账号检查、合并、落盘和生成上传内容共用一次锁。 */
+    JSONObject applyCloudSnapshot(String userId, JSONObject remote) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            if (userId == null || userId.isEmpty() || !userId.equals(preferences.getString("activeUserId", ""))) {
+                throw new IllegalStateException("账号已切换，请重新同步");
+            }
+            JSONObject bookmarks = mergeRecords(object("bookmarks"), group(remote, "bookmarks"), "addedAt");
+            JSONObject bookmarkDeleted = mergeTombstones(object("bookmarkDeleted"), group(remote, "bookmarkDeleted"));
+            applyDeletions(bookmarks, bookmarkDeleted, "addedAt");
+
+            JSONObject history = group(remote, "history");
+            JSONObject localProgress = object(PROGRESS);
+            JSONObject localHistory = visibleHistory(localProgress);
+            JSONObject episodes = new JSONObject();
+            Iterator<String> ids = history.keys();
+            while (ids.hasNext()) {
+                String id = ids.next();
+                JSONObject entry = history.optJSONObject(id);
+                JSONObject local = localHistory.optJSONObject(id);
+                if (entry != null && (local == null || entry.optLong(UPDATED_AT) >= local.optLong(UPDATED_AT))) {
+                    episodes.put(id + ":" + entry.optInt("episode", 1), entry);
                 }
             }
-            Iterator it = expired.iterator();
-            while (it.hasNext()) {
-                bookmarks.remove((String) it.next());
-            }
+            JSONObject progress = mergeRecords(localProgress, episodes, UPDATED_AT);
+            JSONObject historyDeleted = mergeTombstones(object("historyDeleted"), group(remote, "historyDeleted"));
+            applyDeletions(progress, historyDeleted, UPDATED_AT);
+            historyDeleted = trimProgress(progress, historyDeleted);
+            preferences.edit().putString(scoped("bookmarks"), bookmarks.toString())
+                    .putString(scoped(PROGRESS), progress.toString())
+                    .putString(scoped("bookmarkDeleted"), bookmarkDeleted.toString())
+                    .putString(scoped("historyDeleted"), historyDeleted.toString()).apply();
+            return snapshot(bookmarks, progress, bookmarkDeleted, historyDeleted);
         }
-        if (cloudBookmarks != null) {
-            Iterator<String> cloudIds = cloudBookmarks.keys();
-            while (cloudIds.hasNext()) {
-                String bookmarkId = cloudIds.next();
-                JSONObject cloudEntry = cloudBookmarks.optJSONObject(bookmarkId);
-                if (cloudEntry != null) {
-                    JSONObject localEntry = bookmarks.optJSONObject(bookmarkId);
-                    if (localEntry == null || cloudEntry.optLong("addedAt") >= localEntry.optLong("addedAt")) {
-                        bookmarks.put(bookmarkId, cloudEntry);
-                    }
-                }
-            }
-        }
-        JSONObject progress = object(NotificationCompat.CATEGORY_PROGRESS);
-        if (cloudHistoryDeleted != null) {
-            ArrayList expired = new ArrayList();
-            Iterator<String> keys = progress.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                JSONObject entry = progress.optJSONObject(key);
-                if (entry != null && cloudHistoryDeleted.optLong(entry.optString(Text.ATTR_ID)) >= entry.optLong(ParseObject.KEY_UPDATED_AT)) {
-                    expired.add(key);
-                }
-            }
-            Iterator it = expired.iterator();
-            while (it.hasNext()) {
-                progress.remove((String) it.next());
-            }
-        }
-        if (cloudHistory != null) {
-            Iterator<String> cloudIds = cloudHistory.keys();
-            while (cloudIds.hasNext()) {
-                String seriesId = cloudIds.next();
-                JSONObject cloudEntry = cloudHistory.optJSONObject(seriesId);
-                if (cloudEntry != null) {
-                    String progressKey = seriesId + ":" + cloudEntry.optInt("episode", 1);
-                    JSONObject localEntry = progress.optJSONObject(progressKey);
-                    if (localEntry == null || cloudEntry.optLong(ParseObject.KEY_UPDATED_AT) >= localEntry.optLong(ParseObject.KEY_UPDATED_AT)) {
-                        progress.put(progressKey, cloudEntry);
-                    }
-                }
-            }
-        }
-        // 裁剪后超出 50 部的那几部，id 必须进 historyDeleted 墓碑 —— 否则本地裁掉了、
-        // 云端那份还在，下次同步又把它们合并回来（library() 一直这么做，这里原来
-        // 裸调丢弃了返回值，就漏了这一步）。口径与 library() :337-345 一致。
-        Set<String> trimmedIds = trimProgress(progress);
-        JSONObject historyDeleted = mergeTrimmedIntoDeleted(cloudHistoryDeleted, trimmedIds, System.currentTimeMillis());
-        // ⚠ 本行改动者注意：applyCloudSnapshot 到此为止，下面一行之上属于本方法、
-        // 之下紧接 clearHistory()。改动时别在两者之间误留多余的右花括号（会提前
-        // 结束类体，报「需要class/interface/enum」）。
-        // bookmarks/bookmarkDeleted 落盘的是合并结果，不再整份照抄云端。
-        this.preferences.edit().putString(scoped("bookmarks"), bookmarks.toString()).putString(scoped(NotificationCompat.CATEGORY_PROGRESS), progress.toString()).putString(scoped("bookmarkDeleted"), cloudBookmarkDeleted == null ? "{}" : cloudBookmarkDeleted.toString()).putString(scoped("historyDeleted"), historyDeleted.toString()).apply();
     }
 
     /**
@@ -510,40 +449,34 @@ final class AppStore {
         if (trimmedIds != null) {
             Iterator<String> trimmed = trimmedIds.iterator();
             while (trimmed.hasNext()) {
-                merged.put(trimmed.next(), now);
+                String id = trimmed.next();
+                merged.put(id, Math.max(now, merged.optLong(id)));
             }
         }
         return merged;
     }
 
-    synchronized void clearHistory() {
-        JSONObject progress = object(NotificationCompat.CATEGORY_PROGRESS);
-        JSONObject deleted = object("historyDeleted");
-        long now = System.currentTimeMillis();
-        Iterator<String> keys = progress.keys();
-        while (keys.hasNext()) {
-            JSONObject entry = progress.optJSONObject(keys.next());
-            if (entry != null) {
-                try {
-                    deleted.put(entry.optString(Text.ATTR_ID), now);
-                } catch (Exception unused) {
-                }
-            }
-        }
-        this.preferences.edit().remove(scoped(NotificationCompat.CATEGORY_PROGRESS)).putString(scoped("historyDeleted"), deleted.toString()).apply();
+    void clearHistory() throws Exception {
+        clearRecords(PROGRESS, "historyDeleted", UPDATED_AT);
     }
 
-    synchronized void clearBookmarks() {
-        JSONObject bookmarks = object("bookmarks");
-        JSONObject deleted = object("bookmarkDeleted");
-        long now = System.currentTimeMillis();
-        Iterator<String> keys = bookmarks.keys();
-        while (keys.hasNext()) {
-            try {
-                deleted.put(keys.next(), now);
-            } catch (Exception unused) {
+    void clearBookmarks() throws Exception {
+        clearRecords("bookmarks", "bookmarkDeleted", "addedAt");
+    }
+
+    private void clearRecords(String name, String deletedKey, String timeKey) throws Exception {
+        synchronized (LIBRARY_LOCK) {
+            JSONObject records = object(name);
+            JSONObject deleted = object(deletedKey);
+            long now = System.currentTimeMillis();
+            Iterator<String> keys = records.keys();
+            while (keys.hasNext()) {
+                JSONObject entry = records.optJSONObject(keys.next());
+                if (entry == null) continue;
+                String id = entry.optString(Text.ATTR_ID);
+                deleted.put(id, Math.max(deleted.optLong(id), Math.max(now, entry.optLong(timeKey))));
             }
+            preferences.edit().remove(scoped(name)).putString(scoped(deletedKey), deleted.toString()).apply();
         }
-        this.preferences.edit().remove(scoped("bookmarks")).putString(scoped("bookmarkDeleted"), deleted.toString()).apply();
     }
 }

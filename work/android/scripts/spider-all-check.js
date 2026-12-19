@@ -166,7 +166,7 @@ function noteOf(result) {
   }
 
   if (!result.hasFixtures && result.configured) {
-    parts.push('缺夹具目录 ' + fixtureDirName(result.fixtureDir));
+    parts.push('缺少夹具');
   }
   if (result.missed && result.missed.length) {
     parts.push('缺 ' + result.missed.length + ' 份夹具');
@@ -267,7 +267,8 @@ function fixtureDirName(dir) {
       if (countsAsFailure(result.caps[cap])) anyFailure = true;
     }
     if (anyFailure || !result.ok) failing++;
-    if (result.ok && result.configured && !anyFailure) readySources++;
+    const ran = Object.values(result.caps).some(entry => entry.status === 'pass' && entry.checks.length);
+    if (result.ok && result.configured && !anyFailure && ran) readySources++;
   }
 
   console.log(rule);
@@ -293,7 +294,7 @@ function fixtureDirName(dir) {
       continue;
     }
     if (!result.hasFixtures) {
-      console.log('  ' + pad(result.id, 10) + '缺整个夹具目录 ' + fixtureDirName(result.fixtureDir));
+      console.log('  ' + pad(result.id, 10) + '缺少夹具 ' + fixtureDirName(result.fixtureDir));
       continue;
     }
     const files = result.fixtureFiles || [];
@@ -343,7 +344,8 @@ function fixtureDirName(dir) {
 
   // ── 结论 ────────────────────────────────────────────────────────────────
   console.log('共 ' + results.length + ' 个源，' + configuredSources + ' 个配了回归，'
-    + readySources + ' 个全过，' + failing + ' 个失败');
+    + readySources + ' 个已执行的断言全过，' + failing + ' 个失败，'
+    + (results.length - readySources - failing) + ' 个未执行断言');
 
   process.exit(failing ? 1 : 0);
 })();

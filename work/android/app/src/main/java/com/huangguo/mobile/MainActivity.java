@@ -2,24 +2,17 @@ package com.huangguo.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
-
-import java.io.IOException;
 import android.view.RoundedCorner;
 import android.view.View;
 import android.view.WindowInsets;
@@ -31,7 +24,6 @@ import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -40,50 +32,18 @@ import android.widget.FrameLayout;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedCallback;
-import androidx.core.content.FileProvider;
-import com.huangguo.mobile.Text;
-import com.huangguo.mobile.Text;
 import androidx.webkit.WebViewAssetLoader;
 import com.parse.ParseUser;
-import java.io.File;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-/**
- * 主界面。整个应用就这一个 Activity（播放器另有 VlcPlayerActivity，从原生播放器起）。
- *
- * ── 结构 ──
- * 一个撑满的 WebView 加载 assets/app.html，页面本身是纯粹的 HTML/CSS/JS。
- * 原生侧只做四件 WebView 做不到的事：
- *   1. 资源供给   通过 WebViewAssetLoader 把 assets/ 挂到
- *                 https://appassets.androidplatform.net/assets/
- *                 （热更层 2026-10-19 已整块拆除，界面只有 APK 里这一份）
- *   2. 桥接指令   @JavascriptInterface 的 Bridge，前端调 AndroidHost.request()
- *   3. 外观       状态栏/导航栏配色、边到边、返回手势
- *   4. 系统能力   选头像、装 APK、拉起播放器、通知
- *
- * ── 桥指令 ──
- * 40 条，全在 registerCommands() 里注册成 Map<String, Command>。
- * 加一条指令 = 加一行 commands.put(...)，不用碰 dispatch()。
- * 另有 content-status 一条留在 dispatch() 里，因为必须在内容源门禁之前执行（双态的其余 content-* 已于 2026-10-19 拆除）。
- *
- * ── origin 迁移 ──
- * 老版本用 file:///android_asset/app.html 加载，file:// 的 origin 是 null，
- * 很多 Web API 受限。首次启动时会先加载 file:// 读一次 localStorage
- * （把老数据带过来），然后切到 https://appassets.androidplatform.net 并记
- * originMigrated=true，之后不再走这条路。迁移逻辑在 AnonymousClass1.onPageFinished。
- */
+/** 托管本地页面、AndroidHost 接口及窗口生命周期。命令注册见 BridgeCommands。 */
 public final class MainActivity extends Activity {
     private static final int AVATAR_PICKER = 7101;
     private static final String TAG = "AIIvideo";
 
-    /** 撞盾后最多外包过盾几次（见 spider/call 的 __shieldPages 循环）。 */
-    private static final int SHIELD_RETRY_MAX = 3;
     public static volatile MainActivity host;
     private AccountService account;
     private OnBackInvokedCallback backCallback;
@@ -95,40 +55,19 @@ public final class MainActivity extends Activity {
     private int backViewWidth;
     private boolean detailSystemBars;
     private boolean migratingOrigin;
-    private File pendingUpdateApk;
-    private DualContentRepository repository;
+    private BridgeCommands commands;
+    private BridgeQueue queue;
+    private final UpdateInstaller installer = new UpdateInstaller(this);
     private FrameLayout root;
     private volatile float statusBarInsetDp;
     private AppStore store;
-    private UpdateManager updates;
-    private WebView webView;
+    private volatile WebView webView;
     private final ExecutorService requests = Executors.newFixedThreadPool(4);
-    private final ExecutorService localRequests = Executors.newSingleThreadExecutor();
-    private final ExecutorService coverRequests = Executors.newFixedThreadPool(2);
-    /**
-     * JS 异常上报专用。**不蹭上面那三个池子**：
-     *
-     * <p>{@code requests} 是网络（4 线程），{@code localRequests} 是单线程且用户在等
-     * 结果，{@code coverRequests} 是封面解码。一个坏掉的渲染循环能在一秒内灌几十条
-     * 异常，塞进任何一条既有池子都会把它顶住 —— 用户看到的是「点什么都没反应」，
-     * 而那个症状和真实故障完全分不开。
-     *
-     * <p>单线程而不是多线程：入队这条路上真正的开销是写 jsonl，ReportQueue 自己
-     * 有 synchronized，给多线程只是多一层锁竞争，没有收益。
-     */
+    // 异常上报独占一个线程，避免错误风暴阻塞页面请求。
     private final ExecutorService reports = Executors.newSingleThreadExecutor();
-    private final Handler hotHandler = new Handler(Looper.getMainLooper());
     private float pendingBackProgress = -1.0f;
-    private final Map<String, Command> commands = new HashMap<>();
 
-    /**
-     * 只放行「我们自己的 assets 域」。
-     *
-     * <p>从 HotUpdateManager 搬过来的，逻辑没变：WebView 只该在
-     * {@code https://appassets.androidplatform.net/assets/} 底下导航，
-     * 任何别的主机（含 userInfo、非 443 端口、非 /assets/ 路径）都要拦住。
-     * 热更层拆掉之后这条判断仍然需要 —— 它挡的是外部导航，不是热更包。
-     */
+    /** 只允许本地 assets 域下的页面导航。 */
     static boolean trusted(Uri uri) {
         if (uri == null) return false;
         if ("https".equals(uri.getScheme())
@@ -152,44 +91,38 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
-        registerCommands();
         host = this;
-        // 站点配置只有两个来源：APK 里的 site-default.json 打底，用户自己配的
-        // user-source.json 覆盖上去。热更层那条「拿包里的 site.json 顶掉内置」的
-        // 路已经整块拆掉了（2026-10-19）—— 它带来的问题是越级覆盖：装一版带新界面
-        // 的 APK 之后，设备上跑的还是旧热更包里的前端，而版本号完全看不出来。
         SiteProfile site = SiteProfile.current(this);
-        this.repository = new DualContentRepository(this, site);
+        DualContentRepository repository = new DualContentRepository(this, site);
         this.store = new AppStore(this);
         SharedPreferences sharedPreferences = getSharedPreferences("hot-updates", 0);
         String objectId = "";
-        String string = sharedPreferences.getString("siteFingerprint", "");
-        if (!string.isEmpty() && !string.equals(site.fingerprint)) {
+        String previousFingerprint = sharedPreferences.getString("siteFingerprint", "");
+        if (!previousFingerprint.isEmpty() && !previousFingerprint.equals(site.fingerprint)) {
             this.store.clearCache();
             // 指纹变了 = 换了源（或同源改了配置）。旧指纹名下的封面观测集和
             // 参数记忆一起作废 —— CoverTrustStore/CoverParamMemory 是静态内存层，
             // 跨 recreate 存活，不在这里定点清就一直是旧源的记录。
-            CoverTrustStore.reset(this, string);
-            CoverParamMemory.reset(this, string);
+            CoverTrustStore.reset(this, previousFingerprint);
+            CoverParamMemory.reset(this, previousFingerprint);
         }
         sharedPreferences.edit().putString("siteFingerprint", site.fingerprint).apply();
         this.migratingOrigin = !sharedPreferences.getBoolean("originMigrated", false);
         this.account = new AccountService(this, this.store);
         try {
             ParseUser currentUser = ParseUser.getCurrentUser();
-            AppStore appStore = this.store;
+
             if (currentUser != null) {
                 objectId = currentUser.getObjectId();
             }
-            appStore.activateUser(objectId);
+            store.activateUser(objectId);
         } catch (Exception e) {
             Log.w(TAG, "无法恢复账号数据", e);
         }
-        this.updates = new UpdateManager(this);
-        int i = getApplicationInfo().flags & 2;
-        // 只有 debuggable 构建（FLAG_DEBUGGABLE）才开 WebView 远程调试，
-        // release 包里无条件开等于给任何一台 USB 连着的机器留检查器。
-        if (i != 0) {
+        UpdateManager updates = new UpdateManager(this);
+        queue = new BridgeQueue(requests, updates::isDownloading);
+        commands = new BridgeCommands(this, repository, store, account, requests, updates, installer);
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
         this.root = new FrameLayout(this);
@@ -207,12 +140,7 @@ public final class MainActivity extends Activity {
             attributes.layoutInDisplayCutoutMode = 1;
             getWindow().setAttributes(attributes);
         }
-        this.root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public final WindowInsets onApplyWindowInsets(View view, WindowInsets windowInsets) {
-                return MainActivity.this.lambda$onCreate$0(view, windowInsets);
-            }
-        });
+        root.setOnApplyWindowInsetsListener(this::applyInsets);
         applyTheme();
         this.webView.getSettings().setJavaScriptEnabled(true);
         this.webView.getSettings().setDomStorageEnabled(true);
@@ -220,20 +148,15 @@ public final class MainActivity extends Activity {
         this.webView.getSettings().setAllowFileAccessFromFileURLs(false);
         this.webView.getSettings().setAllowUniversalAccessFromFileURLs(false);
         this.webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        this.webView.setWebViewClient(new AnonymousClass1(this, new WebViewAssetLoader.Builder().addPathHandler("/assets/",
+        this.webView.setWebViewClient(new PageClient(new WebViewAssetLoader.Builder().addPathHandler("/assets/",
                 new WebViewAssetLoader.AssetsPathHandler(this)).build()));
-        this.webView.setWebChromeClient(new AnonymousClass2());
+        this.webView.setWebChromeClient(new PageChromeClient());
         this.webView.addJavascriptInterface(new Bridge(), "AndroidHost");
         this.webView.loadUrl(this.migratingOrigin ? "file:///android_asset/app.html" : "https://appassets.androidplatform.net/assets/app.html");
-        // 命令行自检入口（阶段 0 专用，没有界面入口）：
-        //   adb shell am start -n com.huangguo.mobile/.MainActivity --es spider_demo 1
-        // 它只把「宿主页 + bridge + 超时 + 回收」这条链在真机上跑一遍。
-        // 阶段 1 接上热更、设置页有真入口之后，这段可以删。
         if (getIntent() != null && getIntent().hasExtra("spider_demo")) {
             // 命令行自检：只跑**已安装**的源（SpiderStore 现在只有这一个来源）。
             //   adb shell am start -n com.huangguo.mobile/.MainActivity \
             //       --es spider_demo 1 --es spider_id yhdm --es spider_cap home
-            // 阶段 0 那套「读 assets 自检样本 + 超时后重建」的分支随 assets 一起删了。
             final String spiderId = getIntent().getStringExtra("spider_id");
             final String cap = getIntent().getStringExtra("spider_cap");
             final String spiderArgs = getIntent().getStringExtra("spider_args");
@@ -257,7 +180,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    public WindowInsets lambda$onCreate$0(View view, WindowInsets windowInsets) {
+    private WindowInsets applyInsets(View view, WindowInsets windowInsets) {
         if (Build.VERSION.SDK_INT >= 30) {
             Insets insets = windowInsets.getInsets(WindowInsets.Type.systemBars());
             this.statusBarInsetDp = insets.top / getResources().getDisplayMetrics().density;
@@ -270,56 +193,44 @@ public final class MainActivity extends Activity {
         return windowInsets;
     }
 
-    class AnonymousClass1 extends WebViewClient {
-        final MainActivity this$0;
-        final WebViewAssetLoader val$loader;
+    private final class PageClient extends WebViewClient {
+        private final WebViewAssetLoader loader;
 
-        @Override
-        public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest webResourceRequest) {
-            WebResourceResponse webResourceResponseFetch;
-            return (!MediaProxy.handles(webResourceRequest.getUrl().toString()) || (webResourceResponseFetch = MediaProxy.fetch(webResourceRequest)) == null) ? this.val$loader.shouldInterceptRequest(webResourceRequest.getUrl()) : webResourceResponseFetch;
-        }
-
-        AnonymousClass1(MainActivity mainActivity, WebViewAssetLoader webViewAssetLoader) {
-            this.val$loader = webViewAssetLoader;
-            this.this$0 = mainActivity;
+        PageClient(WebViewAssetLoader loader) {
+            this.loader = loader;
         }
 
         @Override
-        public void onPageStarted(WebView webView, String str, Bitmap bitmap) {
-            // 页面开始加载。热更 trial 的超时回退随热更层一起删掉了 ——
-            // 现在界面只有 assets 这一个来源，加载不出来就是 APK 本身的问题。
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            if (MediaProxy.handles(request.getUrl().toString())) {
+                WebResourceResponse response = MediaProxy.fetch(request);
+                if (response != null) return response;
+            }
+            return loader.shouldInterceptRequest(request.getUrl());
         }
 
         @Override
-        public void onPageFinished(final WebView webView, String str) {
-            if (this.this$0.migratingOrigin && "file:///android_asset/app.html".equals(str)) {
-                webView.evaluateJavascript("localStorage.getItem('adult-confirmed')", new ValueCallback() {
-                    @Override
-                    public final void onReceiveValue(Object obj) {
-                        AnonymousClass1.this.lambda$onPageFinished$0(webView, (String) obj);
-                    }
-                });
+        public void onPageFinished(WebView view, String url) {
+            if (migratingOrigin && "file:///android_asset/app.html".equals(url)) {
+                view.evaluateJavascript("localStorage.getItem('adult-confirmed')", value -> migrateOrigin(view, value));
             } else {
-                this.this$0.publishWindowInsets();
+                publishWindowInsets();
             }
         }
 
-        public void lambda$onPageFinished$0(WebView webView, String str) {
-            if (this.this$0.isDestroyed()) {
-                return;
-            }
+        private void migrateOrigin(WebView view, String value) {
+            if (isDestroyed() || webView != view) return;
             // originMigrated 先落盘：解析 localStorage 失败只该丢成年确认态，
             // 不能拖住迁移标记 —— 否则每次冷启动都重走一遍 file:// 迁移。
-            this.this$0.getSharedPreferences("hot-updates", 0).edit().putBoolean("originMigrated", true).apply();
+            getSharedPreferences("hot-updates", 0).edit().putBoolean("originMigrated", true).apply();
             try {
-                this.this$0.getSharedPreferences("hot-updates", 0).edit().putBoolean("adultConfirmed", Text.REQUEST_HEADER_ENABLE_METADATA_VALUE.equals(new JSONTokener(str).nextValue())).apply();
+                getSharedPreferences("hot-updates", 0).edit().putBoolean("adultConfirmed", Text.REQUEST_HEADER_ENABLE_METADATA_VALUE.equals(new JSONTokener(value).nextValue())).apply();
             } catch (Exception error) {
                 Log.w(TAG, "迁移读取 localStorage 失败，成年确认态没搬过来", error);
             }
-            this.this$0.migratingOrigin = false;
-            webView.getSettings().setAllowFileAccess(false);
-            webView.loadUrl("https://appassets.androidplatform.net/assets/app.html");
+            migratingOrigin = false;
+            view.getSettings().setAllowFileAccess(false);
+            view.loadUrl("https://appassets.androidplatform.net/assets/app.html");
         }
 
         @Override
@@ -329,18 +240,15 @@ public final class MainActivity extends Activity {
 
         @Override
         public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail renderProcessGoneDetail) {
-            this.this$0.root.removeView(webView);
+            MainActivity.this.root.removeView(webView);
             webView.destroy();
-            this.this$0.webView = null;
-            this.this$0.recreate();
+            MainActivity.this.webView = null;
+            MainActivity.this.recreate();
             return true;
         }
     }
 
-    class AnonymousClass2 extends WebChromeClient {
-        AnonymousClass2() {
-        }
-
+    private final class PageChromeClient extends WebChromeClient {
         @Override
         public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
             Log.d(MainActivity.TAG, consoleMessage.message() + " @" + consoleMessage.lineNumber());
@@ -348,35 +256,24 @@ public final class MainActivity extends Activity {
         }
 
         @Override
-        public boolean onJsConfirm(WebView webView, String str, String str2, final JsResult jsResult) {
-            new AlertDialog.Builder(MainActivity.this).setMessage(str2).setPositiveButton("清空", new DialogInterface.OnClickListener() {
-                @Override
-                public final void onClick(DialogInterface dialogInterface, int i) {
-                    jsResult.confirm();
-                }
-            }).setNegativeButton("取消", new DialogInterface.OnClickListener() {
-                @Override
-                public final void onClick(DialogInterface dialogInterface, int i) {
-                    jsResult.cancel();
-                }
-            }).setOnCancelListener(new DialogInterface.OnCancelListener() {
-                @Override
-                public final void onCancel(DialogInterface dialogInterface) {
-                    jsResult.cancel();
-                }
-            }).show();
+        public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+            new AlertDialog.Builder(MainActivity.this).setMessage(message)
+                    .setPositiveButton("清空", (dialog, which) -> result.confirm())
+                    .setNegativeButton("取消", (dialog, which) -> result.cancel())
+                    .setOnCancelListener(dialog -> result.cancel()).show();
             return true;
         }
     }
 
-    private boolean dark() {
-        int iOverride = ThemeBridge.override();
-        // 修复反编译错位：-1 是「跟随系统」，显式选择（0 浅 / 1 深）要直接生效。
-        // 原来的 iOverride == -1 恒为真，用户选浅色也永远按深色画。
-        if (iOverride != -1) {
-            return iOverride != 0;
-        }
-        return (getResources().getConfiguration().uiMode & 48) == 32;
+    boolean dark() {
+        int mode = ThemeBridge.override();
+        if (mode != -1) return mode != 0;
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    float statusBarInsetDp() {
+        return statusBarInsetDp;
     }
 
     private float screenCornerRadius(int i) {
@@ -390,17 +287,17 @@ public final class MainActivity extends Activity {
         return roundedCorner.getRadius() / getResources().getDisplayMetrics().density;
     }
 
-    private JSONObject screenCorners() throws Exception {
+    JSONObject screenCorners() throws Exception {
         return new JSONObject().put("topLeft", screenCornerRadius(0)).put("topRight", screenCornerRadius(1)).put("bottomRight", screenCornerRadius(2)).put("bottomLeft", screenCornerRadius(3));
     }
 
     private void applyTheme() {
-        boolean zDark = dark();
-        this.root.setBackgroundColor(Color.parseColor(zDark ? "#171B1D" : "#F5F2E9"));
+        boolean darkMode = dark();
+        this.root.setBackgroundColor(Color.parseColor(darkMode ? "#171B1D" : "#F5F2E9"));
         applySystemBars();
         WebView webView = this.webView;
         if (webView != null) {
-            webView.evaluateJavascript("window.hgTheme && window.hgTheme(" + zDark + ")", null);
+            webView.evaluateJavascript("window.hgTheme && window.hgTheme(" + darkMode + ")", null);
         }
     }
 
@@ -412,20 +309,16 @@ public final class MainActivity extends Activity {
     }
 
     public void applySystemBars() {
-        boolean zDark = dark();
+        boolean darkMode = dark();
         getWindow().setStatusBarColor(0);
-        getWindow().setNavigationBarColor(Color.parseColor(zDark ? "#171B1D" : "#F5F2E9"));
+        getWindow().setNavigationBarColor(Color.parseColor(darkMode ? "#171B1D" : "#F5F2E9"));
         if (Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
         }
-        // 修复反编译错位：原深色分支被错位成 MediaDiscoverer.Event.Started。
-        // 0x510 布局旗标 = LAYOUT_STABLE | LAYOUT_FULLSCREEN | LIGHT_NAVIGATION_BAR，
-        // 浅色挂着、深色清空；下面 |= 8192（LIGHT_STATUS_BAR）的分支不动。
-        int i = zDark ? 0 : 0x510;
-        if (!zDark && !this.detailSystemBars) {
-            i |= 8192;
-        }
-        getWindow().getDecorView().setSystemUiVisibility(i);
+        int flags = darkMode ? 0 : View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        if (!darkMode && !detailSystemBars) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
     @Override
@@ -448,146 +341,55 @@ public final class MainActivity extends Activity {
         WebView webView = this.webView;
         if (webView != null) {
             UiRefreshRate.apply(this, webView);
+            evaluateScript("window.hgResume && window.hgResume()");
         }
-        WebView webView2 = this.webView;
-        if (webView2 != null) {
-            webView2.evaluateJavascript("window.hgResume && window.hgResume()", null);
+        if (account != null && ParseUser.getCurrentUser() != null) {
+            requests.execute(() -> syncAccount("云端同步稍后重试"));
         }
-        if (this.account != null && ParseUser.getCurrentUser() != null) {
-            this.requests.execute(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.lambda$onResume$0();
-                }
-            });
-        }
-        File file = this.pendingUpdateApk;
-        if (file != null) {
-            this.pendingUpdateApk = null;
-            if (getPackageManager().canRequestPackageInstalls()) {
-                openUpdateInstaller(file);
-            } else if (this.webView != null) {
-                // 渲染进程崩掉后 webView 已置 null（onRenderProcessGone），recreate
-                // 前插进来的一次 resume 不能再往它上发 JavaScript。
-                this.webView.evaluateJavascript("window.hgUpdateInstallPermissionDenied && window.hgUpdateInstallPermissionDenied()", null);
-            }
-        }
+        installer.onResume();
     }
 
-    public void lambda$onResume$0() {
+    private void syncAccount(String failure) {
         try {
-            this.account.sync();
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.lambda$onResume$1();
-                }
-            });
-        } catch (Exception e) {
-            Log.w(TAG, "云端同步稍后重试", e);
+            account.sync();
+            postScript("window.hgCloudSynced && window.hgCloudSynced()");
+        } catch (Exception error) {
+            Log.w(TAG, failure, error);
         }
-    }
-
-    public void lambda$onResume$1() {
-        // 渲染进程崩掉（onRenderProcessGone 置 null）或重建后，sync 回包不能再往旧 WebView 上发。
-        if (isDestroyed() || this.webView == null) {
-            return;
-        }
-        this.webView.evaluateJavascript("window.hgCloudSynced && window.hgCloudSynced()", null);
     }
 
     @Override
-    public void onWindowFocusChanged(boolean z) {
+    public void onWindowFocusChanged(boolean hasFocus) {
         WebView webView;
-        super.onWindowFocusChanged(z);
-        if (!z || (webView = this.webView) == null) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || (webView = this.webView) == null) {
             return;
         }
         UiRefreshRate.apply(this, webView);
     }
 
     @Override
-    protected void onActivityResult(int i, int i2, Intent intent) {
-        super.onActivityResult(i, i2, intent);
-        if (i != AVATAR_PICKER || i2 != -1 || intent == null || intent.getData() == null) {
-            return;
-        }
-        final Uri data = intent.getData();
-        this.requests.execute(new Runnable() {
-            @Override
-            public final void run() {
-                MainActivity.this.lambda$onActivityResult$0(data);
+    protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
+        super.onActivityResult(requestCode, resultCode, intent);
+        if (installer.onActivityResult(requestCode, resultCode)) return;
+        if (requestCode != AVATAR_PICKER || resultCode != RESULT_OK || intent == null || intent.getData() == null) return;
+        Uri data = intent.getData();
+        requests.execute(() -> {
+            try {
+                JSONObject avatar = account.setAvatar(data);
+                postScript("window.hgAvatarUpdated && window.hgAvatarUpdated(" + avatar + ")");
+            } catch (Exception error) {
+                String message = error.getMessage() == null ? "头像保存失败" : error.getMessage();
+                postScript("window.hgAvatarError && window.hgAvatarError(" + JSONObject.quote(message) + ")");
             }
         });
     }
 
-    public void lambda$onActivityResult$0(Uri uri) {
-        try {
-            final JSONObject avatar = this.account.setAvatar(uri);
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.lambda$onActivityResult$1(avatar);
-                }
-            });
-        } catch (Exception e) {
-            StringBuilder sb = new StringBuilder("window.hgAvatarError && window.hgAvatarError(");
-            sb.append(JSONObject.quote(e.getMessage() == null ? "头像保存失败" : e.getMessage()));
-            sb.append(")");
-            final String string = sb.toString();
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.lambda$onActivityResult$2(string);
-                }
-            });
-        }
-    }
-
-    public void lambda$onActivityResult$1(JSONObject jSONObject) {
-        if (isDestroyed() || this.webView == null) {
+    public void updateBackRegistration(boolean enabled) {
+        if (Build.VERSION.SDK_INT < 33 || enabled == this.backRegistered) {
             return;
         }
-        this.webView.evaluateJavascript("window.hgAvatarUpdated && window.hgAvatarUpdated(" + jSONObject + ")", null);
-    }
-
-    public void lambda$onActivityResult$2(String str) {
-        if (isDestroyed() || this.webView == null) {
-            return;
-        }
-        this.webView.evaluateJavascript(str, null);
-    }
-
-    private void installUpdate(File file) {
-        if (!getPackageManager().canRequestPackageInstalls()) {
-            this.pendingUpdateApk = file;
-            startActivity(new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:" + getPackageName())));
-            return;
-        }
-        openUpdateInstaller(file);
-    }
-
-    private void openUpdateInstaller(File file) {
-        try {
-            Uri uriForFile = FileProvider.getUriForFile(this, getPackageName() + ".updates", file);
-            Intent intent = new Intent("android.intent.action.INSTALL_PACKAGE");
-            intent.setData(uriForFile);
-            intent.addFlags(1);
-            startActivity(intent);
-        } catch (ActivityNotFoundException | IllegalArgumentException e) {
-            Log.e(TAG, "无法打开系统安装程序", e);
-            if (isDestroyed() || this.webView == null) {
-                return;
-            }
-            this.webView.evaluateJavascript("window.hgUpdateInstallError && window.hgUpdateInstallError()", null);
-        }
-    }
-
-    public void updateBackRegistration(boolean z) {
-        if (Build.VERSION.SDK_INT < 33 || z == this.backRegistered) {
-            return;
-        }
-        if (z) {
+        if (enabled) {
             if (Build.VERSION.SDK_INT >= 34) {
                 this.backCallback = new OnBackAnimationCallback() {
                     public void onBackStarted(BackEvent backEvent) {
@@ -624,22 +426,14 @@ public final class MainActivity extends Activity {
                     }
                 };
             } else {
-                this.backCallback = new OnBackInvokedCallback() {
-                    public final void onBackInvoked() {
-                        MainActivity.this.lambda$updateBackRegistration$0();
-                    }
-                };
+                backCallback = () -> handleBack(false);
             }
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this.backCallback);
         } else {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(this.backCallback);
             this.backCallback = null;
         }
-        this.backRegistered = z;
-    }
-
-    public void lambda$updateBackRegistration$0() {
-        handleBack(false);
+        this.backRegistered = enabled;
     }
 
     public void resetBackProgress() {
@@ -653,9 +447,9 @@ public final class MainActivity extends Activity {
         if (isDestroyed() || this.webView == null) {
             return;
         }
-        int[] iArr = new int[2];
-        this.webView.getLocationOnScreen(iArr);
-        this.backViewLeft = iArr[0];
+        int[] location = new int[2];
+        this.webView.getLocationOnScreen(location);
+        this.backViewLeft = location[0];
         this.backViewWidth = this.webView.getWidth();
         this.backLeadPx = getResources().getDisplayMetrics().density * 18.0f;
     }
@@ -670,27 +464,18 @@ public final class MainActivity extends Activity {
         if (this.backProgressInFlight) {
             return;
         }
-        float f = this.pendingBackProgress;
-        if (f < 0.0f || (webView = this.webView) == null) {
+        float progress = this.pendingBackProgress;
+        if (progress < 0.0f || (webView = this.webView) == null) {
             return;
         }
         this.pendingBackProgress = -1.0f;
         this.backProgressInFlight = true;
-        final int i = this.backProgressGeneration;
-        webView.evaluateJavascript("window.hgPredictiveBackProgress && window.hgPredictiveBackProgress(" + f + ")", new ValueCallback() {
-            @Override
-            public final void onReceiveValue(Object obj) {
-                MainActivity.this.lambda$sendLatestBackProgress$0(i, (String) obj);
-            }
+        int generation = backProgressGeneration;
+        webView.evaluateJavascript("window.hgPredictiveBackProgress && window.hgPredictiveBackProgress(" + progress + ")", ignored -> {
+            if (!pageReady() || generation != backProgressGeneration) return;
+            backProgressInFlight = false;
+            sendLatestBackProgress();
         });
-    }
-
-    public void lambda$sendLatestBackProgress$0(int i, String str) {
-        if (i != this.backProgressGeneration) {
-            return;
-        }
-        this.backProgressInFlight = false;
-        sendLatestBackProgress();
     }
 
     /**
@@ -724,35 +509,25 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    public void handleBack(boolean z) {
+    public void handleBack(boolean predictive) {
         if (hideImeIfShown()) {
             resetBackProgress();
             return;
         }
-        String str;
+        String script;
         WebView webView = this.webView;
         if (webView == null) {
             finish();
             return;
         }
-        if (z) {
-            str = "window.hgPredictiveBackCommit ? window.hgPredictiveBackCommit() : (window.hgBack ? window.hgBack() : false)";
+        if (predictive) {
+            script = "window.hgPredictiveBackCommit ? window.hgPredictiveBackCommit() : (window.hgBack ? window.hgBack() : false)";
         } else {
-            str = "window.hgBack ? window.hgBack() : false";
+            script = "window.hgBack ? window.hgBack() : false";
         }
-        webView.evaluateJavascript(str, new ValueCallback() {
-            @Override
-            public final void onReceiveValue(Object obj) {
-                MainActivity.this.lambda$handleBack$0((String) obj);
-            }
+        webView.evaluateJavascript(script, handled -> {
+            if (pageReady() && !"true".equals(handled) && !moveTaskToBack(true)) finish();
         });
-    }
-
-    public void lambda$handleBack$0(String str) {
-        if ("true".equals(str) || moveTaskToBack(true)) {
-            return;
-        }
-        finish();
     }
 
     @Override
@@ -799,14 +574,8 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && this.backRegistered) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(this.backCallback);
         }
-        this.hotHandler.removeCallbacksAndMessages(null);
-        this.requests.shutdownNow();
-        this.localRequests.shutdownNow();
-        this.coverRequests.shutdownNow();
-        // JS 异常那个池子也要关。**不写这一句的代价不是崩溃，是泄漏**：
-        // Activity 重建（换源、改配置都会）时旧的池子留着跑，每条都握着
-        // 已经被系统回收的 WebView 上下文；而且这个池子是 2.0.23 才加的，
-        // 前三个都关了、只有它没关，属于最容易被忘掉的那一类。
+        queue.shutdown();
+        requests.shutdownNow();
         this.reports.shutdownNow();
         // 站点侧那个隐藏 WebView（见 SiteFetchWebView）。它挂在 decor 上，
         // 不销毁的话渲染进程会一直留着，定时器和视频缓冲都不退。
@@ -818,393 +587,13 @@ public final class MainActivity extends Activity {
         WebView webView = this.webView;
         if (webView != null) {
             webView.removeJavascriptInterface("AndroidHost");
-            this.webView.destroy();
+            webView.destroy();
+            this.webView = null;
         }
         if (host == this) {
             host = null;
         }
         super.onDestroy();
-    }
-
-
-    public Object dispatch(String str, JSONObject jSONObject) throws Exception {
-        // 内容状态：双态（公开 / 私密）2026-10-19 整块拆掉了。
-        //
-        // 那个「私密库」是个内置源，而它早就没有接口（site-default.json 的 origin
-        // 是空串）—— 剩下的只有一套解锁流程和一份界面默认值，却把用户装的每个
-        // spider 源都判成了「私密模式」。命令留着是因为老前端还会问一句，
-        // 应答固定成公开态，不让它启动时卡在解锁上。
-        if ("content-status".equals(str)) {
-            return new JSONObject()
-                    .put("source", "hongguo")
-                    .put("unlocked", true)
-                    .put("needsAgeConfirmation", false);
-        }
-        Command command = this.commands.get(str);
-        if (command == null) {
-            throw new IllegalArgumentException("未知请求");
-        }
-        long startedAt = System.currentTimeMillis();
-        try {
-            return command.run(jSONObject);
-        } catch (Exception error) {
-            // 桥指令失败的统一出口。以前这些异常要么被前端的 catch 吞掉、要么
-            // 变成一句「播放失败」；现在至少知道是哪个 stage、什么异常、花了多久。
-            // 少数常态失败的指令不报，见 QUIET_COMMANDS。
-            // 已经报过一次的（封面重试那条路）不再报，否则一次故障能刷出几百条。
-            if (!QUIET_COMMANDS.contains(str) && !Report.isOnce(error)) {
-                Report.bridgeFailure(str, error, System.currentTimeMillis() - startedAt);
-            }
-            throw error;
-        }
-    }
-
-    /**
-     * 这些指令失败是常态：没缓存、老前端瞎问一句、内容状态固定应答。
-     * 上报它们只会把真正的问题淹掉。
-     */
-    private static final java.util.Set<String> QUIET_COMMANDS =
-            new java.util.HashSet<String>(java.util.Arrays.asList(
-                    "app-version", "content-status", "hot-ready", "cached"));
-
-    /** 一条桥指令：拿到 JSON 参数，返回 JSONObject / String / boolean / Number，或者抛异常。 */
-    private interface Command {
-        Object run(JSONObject jSONObject) throws Exception;
-    }
-
-    /**
-     * dispatch 里原来的 synchronized(this) 快照：repository / store / account 会被
-     * rebindContent() 整体换掉，每条指令必须在自己的入口处取一次快照再往下用。
-     */
-    private static final class Services {
-        final DualContentRepository repository;
-        final AppStore store;
-        final AccountService account;
-
-        Services(DualContentRepository dualContentRepository, AppStore appStore, AccountService accountService) {
-            this.repository = dualContentRepository;
-            this.store = appStore;
-            this.account = accountService;
-        }
-    }
-
-    private Services services() {
-        synchronized (this) {
-            return new Services(this.repository, this.store, this.account);
-        }
-    }
-
-    /**
-     * 桥指令注册表。加一条指令 = 在这里加一行 put，dispatch 不用动。
-     * 名字与前端 AndroidHost.request(id, action, ...) 的 action 一一对应。
-     */
-    private void registerCommands() {
-        this.commands.put("app-version", jSONObject -> new JSONObject()
-                .put("version", getPackageManager().getPackageInfo(getPackageName(), 0).versionName)
-                // debug 标志给前端做「封面诊断」入口的显隐（仅 debug 构建可见）。
-                .put("debug", (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0));
-        // 热更已经停用（2026-10-19）。这条命令留着只为「老前端还发得出来时不至于抛异常」，
-        // 直接应答即可 —— 前端那边整块 UI 也一起删了。
-        this.commands.put("hot-ready", jSONObject -> true);
-        this.commands.put("open-player", jSONObject -> {
-            jSONObject.put("source", "hongguo");
-            return true;
-        });
-        this.commands.put("cached", jSONObject -> services().store.cached(jSONObject.optString("key")));
-        // 前端上报：播放阶段（取详情 / 取播放地址 / 解密 / 起播 / 首帧）和 JS 异常。
-        // 参数就是一条事件 {kind,name,source,props}，见 Report.fromFrontend。
-        this.commands.put("report", jSONObject -> {
-            Report.fromFrontend(jSONObject);
-            return true;
-        });
-        // 自检口子：和崩溃那条一样的用途，只是换成验证另外两条链路。
-        // 不这么留入口，「JS 异常上报」就只能靠等真用户踩一次才能验。
-        this.commands.put("diag", jSONObject -> {
-            String mode = jSONObject.optString("mode");
-            if ("crash".equals(mode)) {
-                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                    throw new IllegalStateException("diag: 手动触发的崩溃（验证上报链路，不是 bug）");
-                });
-                return new JSONObject().put("ok", true).put("note", "主线程即将崩溃");
-            }
-            // 另外两条走 WebView：必须回主线程 evaluateJavascript，diag 本身在后台池里。
-            // 抛在 setTimeout 里而不是当场抛 —— 当场抛会被 evaluateJavascript 那层
-            // 吞成一句 "Uncaught Error"，拿不到完整的 ErrorEvent（也就没有 filename/lineno）。
-            if ("js".equals(mode) || "rejection".equals(mode)) {
-                final String script = "js".equals(mode)
-                        ? "setTimeout(function(){throw new Error('diag: 手动触发的 JS 异常（验证上报链路，不是 bug）')},0)"
-                        : "Promise.reject(new Error('diag: 手动造一个未处理 rejection（不是 bug）'))";
-                final WebView view = this.webView;
-                if (view == null) {
-                    return new JSONObject().put("ok", false).put("note", "webView 还没起来");
-                }
-                view.post(() -> view.evaluateJavascript(script, null));
-                return new JSONObject().put("ok", true).put("note",
-                        "js".equals(mode) ? "主线程 setTimeout 里抛一个" : "一个没人 catch 的 Promise");
-            }
-            return Report.state();
-        });
-        this.commands.put("detail", jSONObject -> {
-            Services s = services();
-            String strOptString = jSONObject.optString(Text.ATTR_ID);
-            JSONObject jSONObjectDetail = s.repository.detail(strOptString);
-            s.store.saveCache("detail:" + strOptString, jSONObjectDetail);
-            return jSONObjectDetail;
-        });
-
-        // ── 控制面：五个子系统各占一条 action ────────────────────────────
-        //
-        // 2026-10-18 之前这些全挤在 detail 桥里，靠 "__source:xxx" 这种前缀
-        // 字符串分流 —— 一条 action 同时承载「取详情页」和「六个子系统的控制面」，
-        // 加一个功能要在 app.js 包一层、再在 UserSource 的 startsWith 链上插一段。
-        //
-        // 现在按前缀拆成独立 action：detail 只留详情，控制面各回各家。
-        // 前端的调用也从 bridgeCall('detail', {id:'__xxx:'+cmd}) 改成
-        // bridgeCall('source', {id:cmd})，语义直接写在 action 名上。
-        //
-        // SiteRepository.detail 里那段 "__ 开头就转控制面" 的兼容分支**保留**：
-        // 热更新的旧版 JS 还在用旧写法，删了就是「升级完页面全废」。
-        this.commands.put("source", jSONObject ->
-                control(UserSource.PREFIX, jSONObject));
-        this.commands.put("player", jSONObject ->
-                control(UserSource.PLAYER_PREFIX, jSONObject));
-        this.commands.put("proxy", jSONObject ->
-                control(UserSource.PROXY_PREFIX, jSONObject));
-        this.commands.put("progress", jSONObject ->
-                control(UserSource.PROGRESS_PREFIX, jSONObject));
-        this.commands.put("http", jSONObject ->
-                control(UserSource.HTTP_PREFIX, jSONObject));
-        this.commands.put("check-update", jSONObject -> this.updates.check(jSONObject.optBoolean("manual")));
-        this.commands.put("account", jSONObject -> services().account.profile());
-        this.commands.put("apply-hot-update", jSONObject -> true);
-        this.commands.put("logout", jSONObject -> {
-            Services s = services();
-            s.account.logout();
-            return s.account.profile();
-        });
-        this.commands.put("clear-bookmarks", jSONObject -> {
-            final Services s = services();
-            s.store.clearBookmarks();
-            if (ParseUser.getCurrentUser() != null) {
-                this.requests.execute(new Runnable() {
-                    @Override
-                    public final void run() {
-                        try {
-                            s.account.sync();
-                        } catch (Exception e) {
-                            // 会话过期（Parse 209）或网络抖动都不该让「清空收藏」把 App 崩掉：
-                            // 本地已经清完了，云端同步是顺带的事（logout() 里同样是「失败就放弃」）。
-                            // 原来这行是 throw new RuntimeException(e)，线上 2026-10-28 18:45
-                            // 那条唯一的真崩溃就是它 —— 用户点了个清空，被 session 过期崩掉。
-                            UserSource.log("clear-bookmarks 后同步失败：" + AiiHttp.describe(e));
-                        }
-                    }
-                });
-            }
-            return true;
-        });
-        this.commands.put("download-update", jSONObject -> {
-            // 更新下载是长任务（占通用池线程、进度回调一直往 UI 线程灌）。
-            // 防重入：连点两次「下载更新」时第二条直接报错，不排队。
-            if (this.updates.isDownloading()) {
-                throw new IllegalStateException("已有更新在下载中");
-            }
-            final File fileDownload = this.updates.download(new UpdateManager.Progress() {
-                @Override
-                public final void onPercent(int i) {
-                    MainActivity.this.postUpdateProgress(i);
-                }
-            });
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.onUpdateDownloaded(fileDownload);
-                }
-            });
-            return true;
-        });
-        this.commands.put("change-password", jSONObject -> services().account.changePassword(jSONObject.optString("oldPassword"), jSONObject.optString("newPassword")));
-        this.commands.put("register", jSONObject -> services().account.register(jSONObject.optString("username"), jSONObject.optString("password")));
-        this.commands.put("quit", jSONObject -> {
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.finish();
-                }
-            });
-            return true;
-        });
-        this.commands.put("sync", jSONObject -> services().account.sync());
-        this.commands.put("cover", jSONObject -> services().repository.coverData(jSONObject.optString("url")));
-        // 封面诊断（方案 §4.5，仅 debug 构建的设置页有入口）：观测集 + 最近失败
-        // + 冻结中主机，回答「此刻为什么没封面」。纯本地读，走本地单线程池。
-        this.commands.put("cover-diag", jSONObject -> {
-            Services s = services();
-            JSONObject out = new JSONObject();
-            out.put("observations", CoverTrustStore.dump(this, s.repository.profileForControl().fingerprint));
-            out.put("recentFailures", SiteRepository.recentCoverFailureDump());
-            out.put("frozenHosts", SiteRepository.frozenCoverHostDump());
-            return out;
-        });
-        this.commands.put("login", jSONObject -> services().account.login(jSONObject.optString("username"), jSONObject.optString("password")));
-        // ── spider 运行时（阶段 0）────────────────────────────────────────
-        //
-        // op 决定动作：list（源清单）/ install（贴地址装一个）/ remove / call（跑能力）。
-        // 源的唯一来源是用户自己装的（files/spiders/），所以这里没有「内置源」那种分支。
-        this.commands.put("spider", jSONObject -> {
-            String op = jSONObject.optString("op", "list");
-            if ("list".equals(op)) {
-                // 源清单：热更 ui/spiders/ 优先，APK assets 兜底。每项都带 ok/reason，
-                // 被 ABI 门禁拒掉的那些也在里面 —— 让页面能说清「为什么这个源用不了」。
-                JSONObject out = new JSONObject();
-                JSONArray arr = new JSONArray();
-                for (JSONObject one : SpiderStore.list(this)) arr.put(one);
-                out.put("spiders", arr);
-                out.put("abi", SpiderRuntime.ABI);
-                return out;
-            }
-            if ("install".equals(op)) {
-                // 贴一个 https 地址就装一个源 —— 这条路走完，「加源不发版」才算真的闭环：
-                // 之前源只能靠热更包下发，而热更包要自己签名发布，普通用户加不了源。
-                return SpiderStore.install(this, jSONObject.optString("url"));
-            }
-            if ("remove".equals(op)) {
-                JSONObject out = new JSONObject();
-                out.put("removed", SpiderStore.remove(this, jSONObject.optString("id")));
-                return out;
-            }
-            if ("call".equals(op)) {
-                final String id = jSONObject.optString("id");
-                final String cap = jSONObject.optString("cap", "home");
-                final JSONObject callArgs = jSONObject.optJSONObject("args") == null
-                        ? new JSONObject() : jSONObject.optJSONObject("args");
-                final int timeoutMs = jSONObject.optInt("timeoutMs", 15000);
-                // 盾后站点 :spider 进程的 headless WebView 过不去（挑战要真窗口）。
-                // 主进程的 SiteFetchWebView 有窗口有 decor，挑战 1~2 秒就过 ——
-                // 在这里过盾取 HTML，回填给 spider JS（方案 1 兜底）。
-                //
-                // 回填是「url → html」一张表（__shieldPages），不是单条：一次调用里
-                // home 和详情页可能先后撞盾，只带最新一张就会把前一张挤掉，下一轮
-                // 又撞回去，重试永远追不上。表跨轮累积，命中的请求直接吃正文不发网络。
-                //
-                // 最多 3 轮：每轮都是一次完整的 spider 调用（含 15 秒 headless 预算），
-                // 再多了前端早就把这次调用丢了。同一个地址被回填过仍然再次被挡，
-                // 说明回填没被采纳，继续轮下去只会空转 —— 当场停。
-                final JSONObject shieldPages = new JSONObject();
-                for (int round = 0; ; round++) {
-                    try {
-                        return SpiderStore.call(this, id, cap, callArgs, timeoutMs);
-                    } catch (ShieldSignal e) {
-                        if (round >= SHIELD_RETRY_MAX) throw e;
-                        if (shieldPages.has(e.url)) {
-                            // describe 而不是裸 getMessage：异常没有 message 时后者会
-                            // 拼出字面量 "null"，线上 props.msg 恰好等于 "null" 的
-                            // 369 条里，有一批就是这么来的。
-                            // 原始异常同时挂成 cause —— 拼进字符串的话，isCancellation
-                            // 和事后排查都够不着它。
-                            throw new IOException("盾后回填无效（同一地址再次被挡）：" + e.url
-                                    + "；原始失败：" + AiiHttp.describe(e), e);
-                        }
-                        Log.w("HG.Spider", "cap=" + cap + " 撞盾（" + e.url + "），主进程过盾后重试，第 "
-                                + (round + 1) + " 轮");
-                        final String html;
-                        try {
-                            html = SiteFetchWebView.fetchPage(e.url);
-                        } catch (Throwable fetchError) {
-                            // 这条以前会报出「盾后过盾失败（主进程）：null」——
-                            // 线上 2.0.23 里 16 台设备 19 条。取不到 message 的异常
-                            // （超时、被取消这类）本来就没有 message，裸拼只能拼出
-                            // 一个字面量 null，看着像有信息，实际什么都没说。
-                            throw new IOException("盾后过盾失败（主进程）：" + AiiHttp.describe(fetchError)
-                                    + "；原始失败：" + AiiHttp.describe(e), e);
-                        }
-                        shieldPages.put(e.url, html);
-                        callArgs.put(SpiderRuntime.ARG_SHIELD_PAGES, shieldPages);
-                    }
-                }
-            }
-            throw new IllegalArgumentException("spider 运行时的 op 还不支持：" + op);
-        });
-        this.commands.put("theme", jSONObject -> {
-            String strOptString4 = jSONObject.optString("mode");
-            if (strOptString4.isEmpty()) {
-                return Boolean.valueOf(dark());
-            }
-            ThemeBridge.applyMode(this, strOptString4);
-            return true;
-        });
-        this.commands.put("window-insets", jSONObject -> Float.valueOf(this.statusBarInsetDp));
-        this.commands.put("library", jSONObject -> services().store.library());
-        this.commands.put("clear-content-cache", jSONObject -> {
-            Services s = services();
-            s.store.clearCache();
-            s.repository.clearCovers();
-            return true;
-        });
-        this.commands.put("cached-update", jSONObject -> this.updates.cached());
-        this.commands.put("check-hot-update", jSONObject -> new JSONObject().put("enabled", false));
-        this.commands.put("clear-history", jSONObject -> {
-            final Services s = services();
-            s.store.clearHistory();
-            if (ParseUser.getCurrentUser() != null) {
-                this.requests.execute(new Runnable() {
-                    @Override
-                    public final void run() {
-                        try {
-                            s.account.sync();
-                        } catch (Exception e) {
-                            // 同上：清本地历史不该因为云端会话过期而抛到未捕获处理器。
-                            UserSource.log("clear-history 后同步失败：" + AiiHttp.describe(e));
-                        }
-                    }
-                });
-            }
-            return true;
-        });
-        this.commands.put("bookmark-state", jSONObject -> Boolean.valueOf(services().store.hasBookmark(jSONObject.optString(Text.ATTR_ID))));
-        this.commands.put("hot-update-status", jSONObject -> new JSONObject().put("enabled", false));
-        this.commands.put("get-progress", jSONObject -> services().store.getProgress(jSONObject.optString(Text.ATTR_ID), jSONObject.optInt("episode", 1)));
-        this.commands.put("choose-avatar", jSONObject -> {
-            if (ParseUser.getCurrentUser() == null) {
-                throw new IllegalStateException("请先登录");
-            }
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.pickAvatar();
-                }
-            });
-            return true;
-        });
-        this.commands.put("screen-corners", jSONObject -> screenCorners());
-        this.commands.put("bookmark", jSONObject -> {
-            Services s = services();
-            boolean z = s.store.toggleBookmark(jSONObject);
-            if (ParseUser.getCurrentUser() != null) {
-                final AccountService accountService = s.account;
-                this.requests.execute(new Runnable() {
-                    @Override
-                    public final void run() {
-                        MainActivity.syncBookmarksQuietly(accountService);
-                    }
-                });
-            }
-            return Boolean.valueOf(z);
-        });
-    }
-
-    /**
-     * 控制面统一入口。前缀由这里补上，前端只传裸指令。
-     *
-     * <p>五个子系统仍然共用 {@link UserSource#handle} 那一条链（它们的实现本来
-     * 就在一起：源配置、代理核心、播放器、进度，互相都要读同一份状态）。
-     * 拆的是**桥上的入口**，不是实现 —— 实现拆不拆是下一个问题，
-     * 而入口不拆的话，加一个功能永远要动两个文件。
-     */
-    private Object control(String prefix, JSONObject args) throws Exception {
-        Services s = services();
-        String command = prefix + (args == null ? "" : args.optString(Text.ATTR_ID));
-        return UserSource.handle(this, s.repository.profileForControl(), command);
     }
 
     public void pickAvatar() {
@@ -1214,78 +603,46 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, AVATAR_PICKER);
     }
 
-    public void postUpdateProgress(final int i) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public final void run() {
-                MainActivity.this.showUpdateProgress(i);
-            }
-        });
+    boolean pageReady() {
+        return !isDestroyed() && webView != null;
     }
 
-    public void showUpdateProgress(int i) {
-        // 下载进度回点可能晚于渲染进程崩溃 / 重建（onRenderProcessGone 置 null）。
-        if (isDestroyed() || this.webView == null) {
+    /** 播放器在主线程调用。页面失效时也要结束等待结果的请求。 */
+    void evaluatePlayerScript(String script, ValueCallback<String> callback) {
+        if (!pageReady()) {
+            callback.onReceiveValue(null);
             return;
         }
-        this.webView.evaluateJavascript("window.hgUpdateProgress && window.hgUpdateProgress(" + i + ")", null);
+        webView.evaluateJavascript(script, callback);
     }
 
-    public void onUpdateDownloaded(File file) {
-        if (isDestroyed() || this.webView == null) {
-            return;
-        }
-        if (file == null) {
-            this.webView.evaluateJavascript("window.hgUpdateFailed && window.hgUpdateFailed()", null);
-        } else {
-            installUpdate(file);
-        }
+    void evaluateScript(String script) {
+        if (pageReady()) webView.evaluateJavascript(script, null);
     }
 
-    static void syncBookmarksQuietly(AccountService accountService) {
-        try {
-            accountService.sync();
-        } catch (Exception e) {
-            Log.w(TAG, "收藏稍后同步", e);
-        }
+    boolean postScript(String script) {
+        if (!pageReady()) return false;
+        runOnUiThread(() -> evaluateScript(script));
+        return true;
     }
 
     final class Bridge {
         /** 上一次触感的时间戳，用来压掉同一帧里叠上来的重复震动。 */
         private volatile long hapticLastAt;
 
-        private Bridge() {
-        }
-
         @JavascriptInterface
-        public void setDetailMode(final boolean z) {
-            MainActivity.this.runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    Bridge.this.lambda$setDetailMode$0(z);
-                }
+        public void setDetailMode(boolean enabled) {
+            runOnUiThread(() -> {
+                if (!pageReady() || detailSystemBars == enabled) return;
+                detailSystemBars = enabled;
+                applySystemBars();
             });
         }
 
-        public void lambda$setDetailMode$0(boolean z) {
-            if (MainActivity.this.detailSystemBars == z) {
-                return;
-            }
-            MainActivity.this.detailSystemBars = z;
-            MainActivity.this.applySystemBars();
-        }
-
-        public void lambda$setBackEnabled$0(boolean z) {
-            MainActivity.this.updateBackRegistration(z);
-        }
-
         @JavascriptInterface
-        public void setBackEnabled(final boolean z) {
-            MainActivity.this.runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    Bridge.this.lambda$setBackEnabled$0(z);
-                }
+        public void setBackEnabled(boolean enabled) {
+            runOnUiThread(() -> {
+                if (pageReady()) updateBackRegistration(enabled);
             });
         }
 
@@ -1376,270 +733,60 @@ public final class MainActivity extends Activity {
             });
         }
 
-        /**
-         * 按指令挑线程池。
-         *
-         * <p>三档，分的依据是「这条指令会不会被别人的慢请求拖住」：
-         *
-         * <ul>
-         *   <li>{@link #localRequests}（单线程）：纯本地读写 —— 缓存、观看记录、
-         *       收藏状态。它们不联网，几十毫秒就回来，但**用户按下去就在等**。</li>
-         *   <li>{@link #coverRequests}（2 线程）：封面解密。一屏二十张是常态，
-         *       混进通用池会把别的请求挤到队尾。</li>
-         *   <li>{@link #requests}（4 线程）：其余全部，内容动作都在这里。</li>
-         * </ul>
-         *
-         * <p>{@code library} 原来走通用池。spider 化之后一个内容动作要 2~5 秒
-         * （建页 + 网络 + 解析），而 {@code SpiderRuntime} 内部还是全局串行的，
-         * 于是四五个内容请求一起发出去时，池子里会有线程卡在等锁上；用户这时点
-         * 「我的」，一条纯本地请求排在它们后面 —— 表现就是「点我的卡几秒」。
-         * 本地指令落到单线程池就不会再被内容流量连坐。
-         */
         @JavascriptInterface
-        public void request(final String str, final String str2, final String str3) {
-            ExecutorService executorService;
-            if (isLocalCommand(str2)) {
-                executorService = MainActivity.this.localRequests;
-            } else {
-                boolean zEquals = "cover".equals(str2);
-                MainActivity mainActivity = MainActivity.this;
-                executorService = zEquals ? mainActivity.coverRequests : mainActivity.requests;
-            }
-            executorService.execute(new Runnable() {
-                @Override
-                public final void run() {
-                    Bridge.this.requestDone(str3, str2, str);
-                }
-            });
-        }
-
-        /**
-         * 不联网、只读本机状态的指令。
-         *
-         * <p>漏一个进去不会错，只会慢；多一个进来会占住单线程池，所以宁可少列 ——
-         * 只收「用户点一下立刻要看结果」的那几个。
-         */
-        private boolean isLocalCommand(String command) {
-            if (command == null) return false;
-            switch (command) {
-                case "cached":
-                case "library":
-                case "bookmark-state":
-                case "get-progress":
-                case "window-insets":
-                case "app-version":
-                case "cached-update":
-                case "hot-update-status":
-                case "cover-diag":
-                    return true;
-                default:
-                    return false;
-            }
-        }
-
-        /*
-         * 反编译提示：原字节码里三个 catch handler 全部跳到同一处
-         * （Log.e + 构造 reject 回调 + runOnUiThread），jadx 把它展开成了多份
-         * 内联副本。所以下面几段 catch 看起来重复，是编译器产物，不是手写冗余。
-         * 合并它们要先把 reject 构造抽成方法，动之前务必对着 smali 的
-         * MainActivity$Bridge.smali :goto_4 核一遍。
-         */
-        public void requestDone(String str, String str2, String str3) {
-            Exception exc;
-            String message;
-            String string;
+        public void request(String id, String action, String json) {
             try {
-                Object objDispatch = MainActivity.this.dispatch(str2, new JSONObject(str));
-                try {
-                    if (objDispatch == null) {
-                        string = "null";
-                    } else {
-                        string = ((objDispatch instanceof JSONObject) || (objDispatch instanceof Boolean) || (objDispatch instanceof Number)) ? objDispatch.toString() : JSONObject.quote(String.valueOf(objDispatch));
-                    }
-                    final String str4 = "window.NativeCallbacks.resolve(" + JSONObject.quote(str3) + "," + string + ")";
-                    String strOptString = "";
-                    final String strOptString2 = (("login".equals(str2) || "register".equals(str2)) && (objDispatch instanceof JSONObject)) ? ((JSONObject) objDispatch).optString("userId") : "";
-                    final AccountService accountService = "account".equals(str2) ? MainActivity.this.account : null;
-                    if (accountService != null && (objDispatch instanceof JSONObject)) {
-                        strOptString = ((JSONObject) objDispatch).optString("userId");
-                    }
-                    final String str5 = strOptString;
-                    try {
-                        MainActivity.this.runOnUiThread(new Runnable() {
-                            @Override
-                            public final void run() {
-                                Bridge.this.lambda$request$1(str4, strOptString2, str5, accountService);
-                            }
+                String owner = commands.pendingWriteOwner(action);
+                queue.execute(action, () -> runRequest(id, action, json, owner));
+            } catch (RuntimeException error) {
+                reject(id, action, error);
+            }
+        }
+
+        private void runRequest(String id, String action, String json, String owner) {
+            try {
+                Object result = commands.dispatchQueued(action, new JSONObject(json), owner);
+                String value = result == null || result instanceof JSONObject || result instanceof Boolean || result instanceof Number
+                        ? String.valueOf(result) : JSONObject.quote(String.valueOf(result));
+                String script = "window.NativeCallbacks.resolve(" + JSONObject.quote(id) + "," + value + ")";
+                String userId = result instanceof JSONObject ? ((JSONObject) result).optString("userId") : "";
+                runOnUiThread(() -> {
+                    if (!pageReady()) return;
+                    evaluateScript(script);
+                    if (userId.isEmpty()) return;
+                    if ("login".equals(action) || "register".equals(action)) {
+                        requests.execute(() -> {
+                            syncAccount("登录后片单稍后同步");
+                            refreshAccount(userId, false);
                         });
-                    } catch (Exception e) {
-                        exc = e;
-                        Log.e(MainActivity.TAG, str2 + " failed", exc);
-                        StringBuilder sb = new StringBuilder("window.NativeCallbacks.reject(");
-                        sb.append(JSONObject.quote(str3));
-                        sb.append(",");
-                        if (exc.getMessage() == null) {
-                            message = "请求失败";
-                        } else {
-                            message = exc.getMessage();
-                        }
-                        sb.append(JSONObject.quote(message));
-                        sb.append(")");
-                        final String string2 = sb.toString();
-                        MainActivity.this.runOnUiThread(new Runnable() {
-                            @Override
-                            public final void run() {
-                                Bridge.this.lambda$request$2(string2);
-                            }
-                        });
-                    }
-                } catch (Exception e2) {
-                    exc = e2;
-                    Log.e(MainActivity.TAG, str2 + " failed", exc);
-                    StringBuilder sb2 = new StringBuilder("window.NativeCallbacks.reject(");
-                    sb2.append(JSONObject.quote(str3));
-                    sb2.append(",");
-                    if (exc.getMessage() == null) {
-                        message = "请求失败";
-                    } else {
-                        message = exc.getMessage();
-                    }
-                    sb2.append(JSONObject.quote(message));
-                    sb2.append(")");
-                    final String string3 = sb2.toString();
-                    MainActivity.this.runOnUiThread(new Runnable() {
-                        @Override
-                        public final void run() {
-                            Bridge.this.lambda$request$2(string3);
-                        }
-                    });
-                }
-            } catch (Exception e3) {
-                exc = e3;
-                Log.e(MainActivity.TAG, str2 + " failed", exc);
-                StringBuilder sb3 = new StringBuilder("window.NativeCallbacks.reject(");
-                sb3.append(JSONObject.quote(str3));
-                sb3.append(",");
-                if (exc.getMessage() == null) {
-                    message = "请求失败";
-                } else {
-                    message = exc.getMessage();
-                }
-                sb3.append(JSONObject.quote(message));
-                sb3.append(")");
-                final String string4 = sb3.toString();
-                MainActivity.this.runOnUiThread(new Runnable() {
-                    @Override
-                    public final void run() {
-                        Bridge.this.lambda$request$2(string4);
+                    } else if ("account".equals(action)) {
+                        requests.execute(() -> refreshAccount(userId, true));
                     }
                 });
+            } catch (Exception error) {
+                reject(id, action, error);
             }
         }
 
-        public void lambda$request$1(String str, String str2, String str3, AccountService accountService) {
-            if (MainActivity.this.isDestroyed() || MainActivity.this.webView == null) {
-                return;
-            }
-            MainActivity.this.webView.evaluateJavascript(str, null);
-            if (!str2.isEmpty()) {
-                MainActivity.this.refreshAccountAfterAuth(str2);
-            }
-            if (str3.isEmpty()) {
-                return;
-            }
-            MainActivity.this.refreshAccountSilently(accountService, str3);
-        }
-
-        public void lambda$request$2(String str) {
-            if (MainActivity.this.isDestroyed() || MainActivity.this.webView == null) {
-                return;
-            }
-            MainActivity.this.webView.evaluateJavascript(str, null);
+        private void reject(String id, String action, Exception error) {
+            Log.e(TAG, action + " failed", error);
+            String message = error.getMessage() == null ? "请求失败" : error.getMessage();
+            postScript("window.NativeCallbacks.reject(" + JSONObject.quote(id) + "," + JSONObject.quote(message) + ")");
         }
     }
 
-    public void refreshAccountAfterAuth(final String str) {
-        this.requests.execute(new Runnable() {
-            @Override
-            public final void run() {
-                MainActivity.this.lambda$refreshAccountAfterAuth$0(str);
-            }
-        });
-    }
-
-    public void lambda$refreshAccountAfterAuth$0(String str) {
+    private void refreshAccount(String userId, boolean verifySession) {
         try {
-            this.account.sync();
-            runOnUiThread(new Runnable() {
-                @Override
-                public final void run() {
-                    MainActivity.this.lambda$refreshAccountAfterAuth$1();
-                }
-            });
-        } catch (Exception e) {
-            Log.w(TAG, "登录后片单稍后同步", e);
-        }
-        try {
-            JSONObject jSONObjectRefreshProfile = this.account.refreshProfile();
-            if (str.equals(jSONObjectRefreshProfile.optString("userId"))) {
-                final String str2 = "window.hgAccountRefreshed && window.hgAccountRefreshed(" + jSONObjectRefreshProfile + ")";
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public final void run() {
-                        MainActivity.this.lambda$refreshAccountAfterAuth$2(str2);
-                    }
-                });
+            JSONObject profile = account.refreshProfile();
+            if (verifySession) {
+                ParseUser user = ParseUser.getCurrentUser();
+                if (user == null || !userId.equals(user.getObjectId())) return;
             }
-        } catch (Exception e2) {
-            Log.w(TAG, "登录后账号资料稍后刷新", e2);
-        }
-    }
-
-    public void lambda$refreshAccountAfterAuth$1() {
-        if (isDestroyed() || this.webView == null) {
-            return;
-        }
-        this.webView.evaluateJavascript("window.hgCloudSynced && window.hgCloudSynced()", null);
-    }
-
-    public void lambda$refreshAccountAfterAuth$2(String str) {
-        if (isDestroyed() || this.webView == null) {
-            return;
-        }
-        this.webView.evaluateJavascript(str, null);
-    }
-
-    public void refreshAccountSilently(final AccountService accountService, final String str) {
-        this.requests.execute(new Runnable() {
-            @Override
-            public final void run() {
-                MainActivity.this.lambda$refreshAccountSilently$0(accountService, str);
+            if (userId.equals(profile.optString("userId"))) {
+                postScript("window.hgAccountRefreshed && window.hgAccountRefreshed(" + profile + ")");
             }
-        });
-    }
-
-    public void lambda$refreshAccountSilently$0(AccountService accountService, String str) {
-        try {
-            final JSONObject jSONObjectRefreshProfile = accountService.refreshProfile();
-            ParseUser currentUser = ParseUser.getCurrentUser();
-            if (currentUser != null && str.equals(currentUser.getObjectId()) && str.equals(jSONObjectRefreshProfile.optString("userId"))) {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public final void run() {
-                        MainActivity.this.lambda$refreshAccountSilently$1(jSONObjectRefreshProfile);
-                    }
-                });
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "账号后台刷新稍后重试", e);
+        } catch (Exception error) {
+            Log.w(TAG, "账号后台刷新稍后重试", error);
         }
-    }
-
-    public void lambda$refreshAccountSilently$1(JSONObject jSONObject) {
-        WebView webView;
-        if (isDestroyed() || (webView = this.webView) == null) {
-            return;
-        }
-        webView.evaluateJavascript("window.hgAccountRefreshed && window.hgAccountRefreshed(" + jSONObject + ")", null);
     }
 }

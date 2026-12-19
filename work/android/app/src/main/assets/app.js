@@ -12,11 +12,9 @@
 window.__hgParsed = 1;
 const callbacks = new Map();
 let requestNumber = 0;
-let contentSource = 'hongguo';
+const contentSource = 'hongguo';
 let contentReady;
 const bridgeInstance = Date.now() + '-' + Math.random().toString(36).slice(2);
-// contentSource 只有一个值了（'hongguo'），双态那套判断整块删掉。
-// 留这行注释是因为下面还有几处历史注释提到 privateMode()，读代码时别去找函数。
 // 「恢复出厂设置」跑到一半留下的标记。它只交代一件事：那一次登出如果没等到网络
 // 回来，下一次启动补一刀（见 finishResetLogout）。住在 localStorage 里，所以
 // **必须最后写** —— 写早了会被重置自己的那次全量 clear() 一起清掉。
@@ -25,26 +23,7 @@ window.NativeCallbacks = {
   resolve(id, value) { callbacks.get(id)?.resolve(value); callbacks.delete(id); },
   reject(id, message) { callbacks.get(id)?.reject(new Error(message)); callbacks.delete(id); }
 };
-// 接口给的封面有两种形态：/api/videos 是完整地址（尾上挂个带过期时间的 auth_key），
-// /api/home 是裸相对路径 /upload_01/upload/xxx.jpg。相对路径直接塞进 <img src> 会被
-// 解析到 appassets.androidplatform.net 底下，必然 404；而 Java 的 SiteProfile.coverUrl
-// 要求 URI 必须是绝对 https + host 在 cover.allowedHosts 白名单里，喂相对路径第一关
-// 就抛「无效封面地址」。所以这里统一补域名。实测图片 CDN 不校验 auth_key（拿伪造的
-// 过期签名一样 200），顺手剥掉，换成永久地址。
-//
-// 注意：封面本身是 AES-CBC 加密的（site-default.json: key=f5d965df75336270,
-// iv=97b60374abc2fbe1, AES/CBC/NoPadding + headerRepair=legacy-xor），补完域名之后
-// 必须继续交给 Java 的 cover 动作解密，不能直接把地址丢给 <img>。
-// URL 归一已移进 cover.js（IMG_ORIGIN 和补全逻辑都在那边），这里只留个别名，
-// 因为 adaptVideo / adaptHome 拼卡片数据时要反复用。
-const coverImageUrl = raw => window.HGCover.resolveUrl(raw);
-// 桥调用没有超时，这是「详情页永远停在正在获取选集…」的根源：Java 那侧一旦
-// 因为 Activity 重建、线程池卡住、请求丢了而不回调，这个 Promise 就永远不
-// settle —— 页面一直 loading，连错误都没有。Java 的读超时是 15 秒，这里给
-// 30 秒上限（CMS 的详情偶尔要连两个接口），超时就当失败处理，页面能进错误态、
-// 返回键也正常。
-// 桥的等待上限。订阅下载实测 TTFB 能到 10 秒、加上重试就 20 秒往上，
-// 30 秒会把「正在拉」变成「请求超时」。放宽到 45 秒，仍然有上限。
+// 普通桥请求默认等待 45 秒，显式传 0 表示不限时。
 const BRIDGE_TIMEOUT_MS = 45000;
 /**
  * 上报一条事件。fire-and-forget —— 任何失败都不往上冒，调用点不用 try/catch。
@@ -109,670 +88,8 @@ function restartAfterSource(onStuck) {
   window.setTimeout(() => { if (typeof onStuck === 'function') onStuck(); }, 2500);
 }
 
-// 播放器那几条要原生帮忙的指令（亮度 / 清晰度）。和 sourceCommand 同一个套路：
-// 控制面独立 action，前缀由 Java 侧补，这里只传裸指令。
-async function playerCommand(command) {
-  const reply = await bridgeCall('player', { id: command });
-  const result = typeof reply === 'string' ? JSON.parse(reply) : reply;
-  if (result && result.ok === false) throw new Error(result.error || '播放指令失败');
-  return result || {};
-}
-
-// ── 播放器设置 ────────────────────────────────────────────────────────
-// 两条播放路径：WebView 里的 <video>（默认）和原生 libVLC（1.0.18 起）。
-//
-// 为什么需要第二条：<video> 用哪个解码器由系统 WebView 决定，页面上没有任何
-// 旋钮。于是同一部片在 A 机上能放、B 机上 MediaError 4（SRC_NOT_SUPPORTED）——
-// 差别只有那台设备有没有这个硬解、WebView 版本里带没带这个解码器，而软件解码
-// 这条路在 WebView 里根本不存在。走内置播放器之后解码链在 App 里，和设备硬解、
-// WebView 版本都脱钩。
-const PLAYER_PREF_KEY = 'hgpref:player';
-// 2026-10-17 起只用内置播放器（libVLC）。core 和 autoFallback 两个开关
-// 留着是为了兼容老设备上存过的偏好键，逻辑上已经不起作用 —— 播放一律走原生。
-const PLAYER_DEFAULTS = { core: 'native', decode: 'auto', cache: 1500, autoFallback: false };
-
-function playerPrefs() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(PLAYER_PREF_KEY) || '{}') || {}; } catch (error) {}
-  const prefs = { ...PLAYER_DEFAULTS, ...saved };
-  prefs.core = 'native';
-  if (prefs.decode !== 'sw') prefs.decode = 'auto';
-  prefs.cache = [800, 1500, 3000].includes(Number(prefs.cache)) ? Number(prefs.cache) : 1500;
-  prefs.autoFallback = false;
-  return prefs;
-}
-
-function savePlayerPrefs(patch) {
-  const next = { ...playerPrefs(), ...patch };
-  try { localStorage.setItem(PLAYER_PREF_KEY, JSON.stringify(next)); } catch (error) {}
-  return next;
-}
-
-// ── 刷视频模式：全局开关（纯前端表现层偏好，存 localStorage）──────────────
-// 开关关闭时浏览与点击维持现状（点开 = 进详情 / 单集·整剧连播）；开启时点列表卡片
-// 走抖音式全屏竖滑（拉起原生 FEED_LIST）。设置页 UI 由 T3 挂在 setup/壳 里，通过
-// 这两个函数读写；列表点击分支（本文件）也读 feedModeEnabled()。
-const FEED_MODE_KEY = 'hgpref:feedMode';
-function feedModeEnabled() {
-  try { return localStorage.getItem(FEED_MODE_KEY) === '1'; } catch (error) { return false; }
-}
-function setFeedModeEnabled(on) {
-  try { localStorage.setItem(FEED_MODE_KEY, on ? '1' : '0'); } catch (error) {}
-  // 立即让当前浏览页/设置页按新值重画（T3 若监听此事件就能即时回退）。
-  if (typeof window.hgFeedModeChanged === 'function') {
-    try { window.hgFeedModeChanged(Boolean(on)); } catch (ignored) {}
-  }
-}
-
-/**
- * 从「当前浏览页」进入刷视频：用 app-feed.js 的 buildFeedContext 组上下文，
- * 再交给 feed-player 拉起原生。startIndex 是被点卡片在 feedList 里的位置
- * （按映射后的 id 定位；映射过滤后可能前移/去重，不能直接用 DOM 序号）。
- *
- * @param kind  'home' | 'category' | 'listing' | 'search'
- * @param cardId 被点卡片的 id（用来在映射后的 feedList 里定位起点）
- */
-function openFeedFrom(kind, cardId) {
-  if (!window.HGFeed || typeof window.HGFeed.buildFeedContext !== 'function') {
-    toast('刷视频模式暂不可用', true);
-    return;
-  }
-  const context = window.HGFeed.buildFeedContext(kind, state);
-  if (!context.items.length) { toast('这一类里没有可刷的视频', true); return; }
-  let index = 0;
-  if (cardId != null) {
-    const at = context.items.findIndex(entry => String(entry.id) === String(cardId));
-    if (at >= 0) index = at;
-  }
-  state.feedReturnContext = null;   // 全新进入，清掉上一次的返回上下文
-  feedPlayer.openFeedList(context, index);
-}
-
-/**
- * 由「详情返回快照」（app-route.js takeFeedReturnContext 的产物）重建 feed 上下文并
- * 重新拉起竖滑，滑到原位。快照是 slim 版：items 是 [{id,cover,title,source}]，
- * 外加 listToken/kind/hasMore/nextPage/query/slug/label/pageKind/categoryId/feedIndex。
- * 这些正好够 openFeedList 组 payload 与后续续页；listToken 沿用原会话，避免续页乱。
- *
- * @return true 表示已重拉续刷；false 表示没有可用的快照。
- */
-function resumeFeedFromSaved(saved) {
-  if (!saved || !Array.isArray(saved.items) || !saved.items.length) return false;
-  const context = {
-    kind: String(saved.kind || ''),
-    items: saved.items.map(entry => ({
-      id: String(entry.id || ''),
-      cover: String(entry.cover || ''),
-      title: String(entry.title || ''),
-      source: String(entry.source || '')
-    })),
-    listToken: String(saved.listToken || ''),
-    hasMore: Boolean(saved.hasMore),
-    nextPage: saved.nextPage == null ? null : Number(saved.nextPage)
-  };
-  // 续页请求要带的来源参数原样带上（category 用 id，listing 用 pageKind/slug/label，search 用 query）。
-  if (saved.query) context.query = saved.query;
-  if (saved.slug) context.slug = saved.slug;
-  if (saved.label) context.label = saved.label;
-  if (saved.pageKind) context.pageKind = saved.pageKind;
-  if (saved.categoryId != null) context.id = saved.categoryId;
-  const index = Math.max(0, Math.min(Number(saved.feedIndex) || 0, context.items.length - 1));
-  feedPlayer.openFeedList(context, index);
-  return true;
-}
-
-
-// 内置播放器到底能不能用（APK 只带了 arm64-v8a）。问一次缓存一页。
-// 这个探测会真的去加载 so —— 45MB 的映射，别反复调。
-function nativePlayerInfo() {
-  if (state.nativeInfo) return Promise.resolve(state.nativeInfo);
-  return playerCommand('capability')
-    .then(info => { state.nativeInfo = info || { native: false, abi: '' }; return state.nativeInfo; })
-    .catch(() => { state.nativeInfo = { native: false, abi: '' }; return state.nativeInfo; });
-}
-
-// 内置播放器（VlcPlayerActivity）按需向页面要播放地址的口子。
-// 解密、wasm、多线路全在这边，原生只发一个问题：这一集的 URL 是什么。
-//
-// 两条硬约束：
-//   1) 必须是**同步**函数。原生用的是 evaluateJavascript，它不等 Promise ——
-//      返回 Promise 的话那边收到的是字符串 "{}"，等于永远拿不到地址。
-//   2) 结果要落在 window.__hgNativeEps 这个表里（外加 localStorage 缓存）。
-//      原生每 0.8 秒问一次，靠这张表把「正在解」和「解出来了」区分开。
-window.__hgNativeEps = window.__hgNativeEps || {};
-window.__hgNativeEpsBusy = window.__hgNativeEpsBusy || {};
-// 解析失败的负缓存（key → 失败时刻）。原生每 0.8 秒轮询一次 __hgNativeEpisode，
-// 失败不记的话一个坏源会在播放页开着期间被全量重解析（桥 + spider + 网络）到天荒地老。
-window.__hgNativeEpsFailed = window.__hgNativeEpsFailed || {};
-
-/** epurl 落盘缓存的有效期：签名地址按 8 分钟算，过期就重新解析。 */
-const EPURL_TTL_MS = 8 * 60 * 1000;
-/** 解析失败后的冷却期：期内 __hgNativeEpisode 不再触发新的解析。 */
-const RESOLVE_FAIL_TTL_MS = 45000;
-
-function hgNativeEpKey(id, ep) { return id + ':' + ep; }
-
-/**
- * 播放地址解析失败的上报口。
- *
- * 以前 hgNativeResolve 的收尾是 `.catch(() => {})` —— 一个字都不留。而这一句
- * 恰好罩住了最常见的「播不了」：接口没给地址、给了但不是 http(s)、wasm 解不出来。
- * 结果就是全库 15,932 条事件里 kind='play' 零条 —— 最该有数据的链路一个样本都没有。
- *
- * 按 `stage|code|msg` 去重、上限 10 条：同一个坏源会被反复点，逐条上报只是噪音。
- */
-const PLAY_RESOLVE_SEEN = new Set();
-function trackPlayResolveError(stage, code, message) {
-  try {
-    const text = String(message == null ? '' : message);
-    const key = stage + '|' + code + '|' + text.slice(0, 80);
-    if (PLAY_RESOLVE_SEEN.has(key) || PLAY_RESOLVE_SEEN.size >= 10) return;
-    PLAY_RESOLVE_SEEN.add(key);
-    track('play', 'play_error', {
-      stage: stage,
-      code: code || 'error',
-      msg: text.slice(0, 200),
-      mode: 'single'
-    });
-  } catch (ignored) {}
-}
-
-function hgNativeResolve(id, ep) {
-  const key = hgNativeEpKey(id, ep);
-  if (window.__hgNativeEpsBusy[key]) return;   // 已经在解了，别重复打接口
-  if (Date.now() - (Number(window.__hgNativeEpsFailed[key]) || 0) < RESOLVE_FAIL_TTL_MS) return;   // 刚失败过，冷却期内不再打接口
-  window.__hgNativeEpsBusy[key] = true;
-  api('episode', { id, episode: ep }).then(info => {
-    let url = info.source || info.url || '';
-    const resolveWasm = url.indexOf('agedm-wasm:') === 0 && window.HG_AGEDM_PLAY
-      ? (Array.isArray(info.lines) && info.lines.length
-          ? window.HG_AGEDM_PLAY.resolveAny(info.lines, () => {})
-          : window.HG_AGEDM_PLAY.resolve(url.slice('agedm-wasm:'.length), () => {}))
-      : Promise.resolve(url);
-    return Promise.resolve(resolveWasm).then(resolved => {
-      if (!/^https?:\/\//.test(resolved)) {
-        // 解析出来是空串或者不是 http(s)：以前这里静默 return，用户看到的是
-        // 一个永远转圈的播放页，后台一条痕迹都没有。记一笔负缓存，别让 0.8 秒
-        // 的轮询把这条失败路径变成全量重解析的循环。
-        window.__hgNativeEpsFailed[key] = Date.now();
-        trackPlayResolveError('resolve', 'empty-url',
-          '解析结果不是 http(s) 地址：' + String(resolved == null ? '' : resolved).slice(0, 60));
-        return;
-      }
-      window.__hgNativeEps[key] = resolved;
-      delete window.__hgNativeEpsFailed[key];   // 成功了就解除冷却
-      try {
-        const now = Date.now();
-        const all = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}');
-        all[key] = { url: resolved, at: now };
-        // 这份表只增不删会无限膨胀（读取处虽有 TTL 但从不清理），写一次顺手清一遍。
-        Object.keys(all).forEach(stale => {
-          if (now - ((all[stale] && all[stale].at) || 0) >= EPURL_TTL_MS) delete all[stale];
-        });
-        localStorage.setItem('hgpref:epurl', JSON.stringify(all));
-      } catch (error) {}
-    });
-  }).catch(error => {
-    window.__hgNativeEpsFailed[key] = Date.now();
-    trackPlayResolveError('resolve', (error && error.name) || 'error',
-      (error && error.message) || String(error));
-  }).then(() => { delete window.__hgNativeEpsBusy[key]; });
-}
-
-window.__hgNativeEpisode = (id, ep) => {
-  const key = hgNativeEpKey(id, ep);
-  const live = window.__hgNativeEps[key];
-  if (live) return live;
-  try {
-    const hit = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}')[key];
-    if (hit && hit.url && Date.now() - (hit.at || 0) < EPURL_TTL_MS) {
-      window.__hgNativeEps[key] = hit.url;
-      return hit.url;
-    }
-  } catch (error) {}
-  hgNativeResolve(id, ep);
-  return '';
-};
-
-// 播放器模块（feed-player.js）从这里取设置和两条桥指令。挂 window 而不是加参数，
-// 是因为那块代码已经有一份 deps 列表，再加三个字段要动整个 create() 的签名。
-window.HG_PLAYER = {
-  prefs: playerPrefs,
-  save: savePlayerPrefs,
-  command: playerCommand,
-  info: nativePlayerInfo,
-  last: () => playerCommand('last').catch(() => null)
-};
-
-// 内容类动作：路径必须来自源的 web.paths。
-//
-// 这条边界以前是模糊的 —— 拿不到路径就回退到 Java 那七条「抓 HTML」的命令
-// （home / category / search / tags / tag-list / episode / recommend），
-// 而它们从转成 REST 那天起就只会抛 UnsupportedOperationException。
-// 命令在 2026-10-18 删掉了，所以这里把「没有路径」当成一个明确的配置错误说出来，
-// 而不是让用户看到一句 unknown action。
-const CONTENT_ACTIONS = new Set(['home', 'category', 'search', 'tags', 'tag-list', 'episode', 'recommend', 'newest']);
-
-// ── spider 源：内容请求不走 /api ────────────────────────────────
-//
-// 源的配置里只要有 web.spider，内容就由运行时提供，前端不再拼任何 URL ——
-// 这是 web.paths 退役的那一步。判断放在 api() 最前面：一条源的形态是二选一
-// （路径 or spider），不该两种都走一遍再挑一个。
-// 内容动作 → spider 能力名。**这张表只回答「这个动作该调哪个函数」**，
-// 不回答「这个源有没有」—— 后者由源自己说了算（见 spiderMetaOf）。
-//
-// 以前这里是「映射表 + 黑名单」两张表：黑名单里列着的动作，前端直接抛
-// 「这个 spider 源暂不支持」。老源 补了 tags / tagList 之后前端照样拦着，
-// 用户看到的是「源不支持」，其实源已经实现了。问题不在那张表列了什么，
-// 在于**前端不该替所有源做这个判决**。现在改成问源。
-const SPIDER_CAP = {
-  home: 'home', category: 'category', search: 'search', detail: 'detail',
-  tags: 'tags', 'tag-list': 'tagList', recommend: 'recommend', newest: 'newest'
-};
-
-/**
- * 源的能力集，按 id 缓存。
- *
- * ── 从哪来 ─────────────────────────────────────────────────────────
- * `spider` 桥的 `__meta` 伪能力：注入源码之后读一遍 __spiderSite，枚举里面的函数名。
- * 它不是源里写的字面量声明，是运行时事实 —— 源加一个函数，壳立刻知道；忘了同步
- * 一份 caps 数组也不会出现「实现了但前端说没有」。
- *
- * ── 为什么缓存 ───────────────────────────────────────────────────
- * 每次探测要开一个 WebView（几百毫秒）。api() 是热路径，不缓存等于每次翻页多花
- * 半秒。缓存粒度是 id：同一个源装一次问一次，重装源时清（见 HG_SPIDER_META_RESET）。
- */
-const spiderMetaCache = new Map();
-let spiderMetaPending = null;
-
-async function spiderMetaOf(id) {
-  const key = String(id || '');
-  if (!key) return { caps: [], meta: null };
-  if (spiderMetaCache.has(key)) return spiderMetaCache.get(key);
-  if (spiderMetaPending && spiderMetaPending.key === key) return spiderMetaPending.promise;
-  const promise = (async () => {
-    try {
-      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs: 15000 });
-      const info = {
-        caps: asArray(payload && payload.caps).map(one => String(one)),
-        meta: (payload && payload.meta) || null
-      };
-      spiderMetaCache.set(key, info);
-      console.log('[spider-meta] ' + key + ' caps=' + info.caps.join(','));
-      return info;
-    } catch (error) {
-      // 探测失败当空能力集：不拦任何调用，让源自己报「没有实现 xxx」。
-      // 拦错方向的代价比漏判大 —— 用户会以为源坏了。
-      console.log('[spider-meta] ' + key + ' 探测失败：' + (error.message || error));
-      const empty = { caps: [], meta: null };
-      spiderMetaCache.set(key, empty);
-      return empty;
-    } finally {
-      if (spiderMetaPending && spiderMetaPending.key === key) spiderMetaPending = null;
-    }
-  })();
-  spiderMetaPending = { key, promise };
-  return promise;
-}
-
-// 装源/删源之后要重新问一次 —— 源码换了，能力集可能跟着变。
-window.HG_SPIDER_META_RESET = function () {
-  spiderMetaCache.clear();
-  spiderMetaPending = null;
-};
-
-/**
- * 这个源用哪个 spider。
- *
- * ── web.spider 现在两种写法都认（2026-10-19 改）─────────────────────
- *
- *   ① "https://…/yhdm.js"  → 源码地址。取最后一段去掉 .js 当 id。
- *   ② "yhdm"               → 纯 id（旧写法，已发布的配置还在用）
- *
- * 为什么改成地址优先：TVBox 的 sites[] 里每一条都带自己的 spider 字段指向源码，
- * 配置**自己声明**源码在哪。之前我们靠「配置和源码放同一个目录」去猜，猜得到
- * 是运气 —— 而且一个配置想引用别处的源码就没办法了。
- *
- * 注意取出来的是 **id 不是 url**：SpiderStore.call 要的是已安装源的 id
- * （源码装进 files/spiders/<id>.js），源码的下载发生在装源那一步，不在这里。
- * 这里只做「地址 → id」这一小步，和 java.spiderMetaId 里的正则保持同一套规则。
- */
-function spiderIdOf() {
-  const site = window.HG_SITE || {};
-  const raw = String(site.spider || '').trim();
-  if (!raw) return '';
-  if (!/^https?:\/\//i.test(raw)) return raw;
-  // 去掉查询串和结尾斜杠，取最后一段去掉 .js
-  const path = raw.replace(/[?#].*$/, '').replace(/\/+$/, '');
-  const last = path.substring(path.lastIndexOf('/') + 1);
-  return last.replace(/\.js$/i, '');
-}
-
-/** 内部动作名 → spider 能力名。episode 是「要第 n 集的地址」，对应 play。 */
-function spiderCapFor(action) {
-  if (action === 'episode') return 'play';
-  return SPIDER_CAP[action] || '';
-}
-
-/**
- * 第 n 集在 spider 里的 ref。
- *
- * 转换层把 episodes[].ref 原样留了下来（那是站点自己的标识：yhdm 的 `ep1`、
- * cms 的 `1`、单集源的整个 id），这里就该用它 —— 不再自己拼 `id:epN`。
- * 四条规则：
- *   · ref 和 id 相同（单集源，ref 就是它自己）→ 只给 id。拼成
- *     `id:id` 会让它把整个串当 id 去请求，直接 404。
- *   · ref **已经以 `id:` 开头**（星空影视这种源，episodes[].ref 直接给
- *     `275189709:13`）→ 原样用。再拼一次就成了 `id:id:13`，spider 按最后一个
- *     冒号切，id 变成 `id:id`，站点对不存在的 id 一律回第一集 —— 真机症状是
- *     「点第 13 集播第 1 集」，而且每一集都这样。
- *   · ref 不同 → `id:ref`。所有源的 play 都用 splitRef 拆冒号，这是通行写法。
- *   · 拿不到详情（深链直接进播放器、或详情还没回来）→ `id:ep{n}`，
- *     拆出来 id 是对的，集号退化成 1~n 里能识别的那个。
- */
-function spiderEpisodeRef(rawId, no) {
-  const id = String(rawId || '');
-  const detail = state.detail;
-  const sameVideo = detail && String(detail.id || '') === id;
-  const eps = sameVideo ? asArray(detail.episodes) : [];
-  const hit = eps.find(one => Number(one.number || one.episodeNumber) === no) || eps[no - 1];
-  const ref = hit && hit.ref ? String(hit.ref) : '';
-  if (!ref) return id + ':ep' + no;
-  if (ref === id) return ref;
-  if (id && ref.indexOf(id + ':') === 0) return ref;   // 已经是完整 ref，别重复拼
-  return id + ':' + ref;
-}
-
-/**
- * 内部动作名 → 模型里的结构化参数。spider 只认 ref/keyword/slug/page/ep/line。
- *
- * ── 为什么还要透传配置项 ──────────────────────────────────────────────
- * 有的源需要**自己的**配置才知道往哪打：苹果CMS 没有固定域名（一个类覆盖几千个站），
- * 接口地址只能由源配置给（`web.api`）。而 spider 拿不到配置 —— 它只有一个 args。
- *
- * 所以约定 `web.spiderArgs`：一个键名数组，列出的键从合并后的 web 块原样抄进 args。
- *
- *   "web": { "spider": "cms", "api": "https://…/api.php/provide/vod",
- *            "spiderArgs": ["api"] }
- *
- * 为什么是「源声明要哪些」而不是「把整个 web 块塞进去」：
- *   · web 块里有 ui / categories / fields / paths，动辄几十 KB，每次都跨桥传一遍
- *     是白花掉的序列化成本，而且 spider 里也没有一个键叫 ui；
- *   · 显式声明等于一份可读的依赖清单 —— 看配置就知道这个源依赖哪几个字段。
- *
- * 这一条是 2026-10-19 拆完适配器才暴露的：`cms.js` 从 `args.api` 读接口地址，
- * 而这里从来没传过，于是「配置里写 web.api」是死的，但表面上看不出问题 ——
- * 源会用兜底域名跑，用户以为自己的配置生效了。
- */
-function spiderArgsFor(action, args) {
-  const page = Number(args.page) || 1;
-  const base = (() => {
-    if (action === 'home') return {};
-    if (action === 'category') return { slug: args.id || args.slug || '', page };
-    if (action === 'tag-list') return { slug: args.slug || args.id || '', label: args.label || '', page };
-    // tags 是一次性清单，没有分页也没有入参。给空对象，别让标签页看起来像
-    // 缺参数的分类页（spider 那边会把 undefined 当空串，行为一样，但日志脏）。
-    if (action === 'tags') return {};
-    if (action === 'search') return { keyword: args.query || '', page };
-    if (action === 'detail') return { ref: String(args.id || '') };
-    if (action === 'episode') {
-      const no = Number(args.episode) || 1;
-      return { ref: spiderEpisodeRef(args.id, no), ep: no, line: String(args.line || '') };
-    }
-    return args;
-  })();
-  const declared = (window.HG_SITE && window.HG_SITE.spiderArgs) || [];
-  if (!Array.isArray(declared) || declared.length === 0) return base;
-  const out = Object.assign({}, base);
-  declared.forEach((key) => {
-    // 只抄声明过的、且真有值的键。空值不抄 —— 让 spider 的缺省生效，
-    // 比传一个空串过去让它自己判空更不容易出错。
-    if (typeof key !== 'string' || !key) return;
-    const value = window.HG_SITE[key];
-    if (value === undefined || value === null || value === '') return;
-    out[key] = value;
-  });
-  return out;
-}
-
-/**
- * 一次 spider 能力调用。**兜底也走这里**，不只在 api() 的能力预判里。
- *
- * ── 为什么要两条路都兜（2026-10-25）────────────────────────────────
- *
- * `contentFallback` 原来只挂在 api() 里那句预判上：
- *
- *     if (info.caps.length && info.caps.indexOf(cap) < 0) { 兜底 }
- *
- * 只有当**探测成功、且明确没有这个能力**时才兜。可探测本身会失败（宿主页
- * 建不起来、`__meta` 超时），失败时 caps 是空数组，`caps.length` 为 0，
- * 整句跳过 —— 直接调，然后源抛「spider 没有实现 tagList」，用户看到一句
- * 带内部函数名的技术报错。
- *
- * 线上就是这么来的：19 条 `没有实现 tagList`、3 条 `没有实现 tags`，全在
- * 2.0.20 上，全来自两台没探到能力集的设备。源本身没坏 —— tag-list 在绝大多数
- * 站上就等于 category（见 siteTagFallback 那段注释），兜底完全能接住。
- *
- * 现在：预判能兜就预判兜，预判兜不了（探测失败/没探过）就在**调用失败时**
- * 再兜一次。两条路都试过才算真没有。
- */
-async function spiderApi(action, args) {
-  const id = spiderIdOf();
-  if (!id) throw new Error('这个源没有声明 web.spider');
-  const cap = spiderCapFor(action);
-  if (!cap) throw new Error('前端不认识这个内容动作：「' + action + '」（SPIDER_CAP 里没有映射）');
-  const model = window.HGModel;
-  if (!model) throw new Error('模型层没加载：model.js 不在页面里');
-  const spiderArgs = spiderArgsFor(action, args);
-  // 一行进/出日志。阶段 2 第一次真机播放时，播放器拿到地址却没有任何网络动作 ——
-  // 有 home/detail 的日志、没有 play 的，说不清是「没走这条」还是「走了但命中缓存」。
-  // 这条日志就是为了让那种情况一眼可辨：进这一行 = 走了 spider。
-  console.log('[spider-api] ' + action + ' → cap=' + cap + ' args=' + JSON.stringify(spiderArgs));
-  let payload;
-  try {
-    // timeoutMs 同时喂两头：args 里那份是原生 spider 宿主的预算，第三参是
-    // 前端 bridgeCall 的等待上限。只给原生不给前端的话，45 秒默认值会先把
-    // 慢调用 reject 掉，原生的 90 秒预算形同虚设。
-    payload = await bridgeCall('spider', {
-      op: 'call', id, cap, args: spiderArgs, timeoutMs: 90000
-    }, 90000);
-  } catch (error) {
-    // 能力没实现 → 先试兜底；兜不了再把原始错误翻译成人话抛出去。
-    if (isMissingCapability(error)) {
-      const info = await spiderMetaOf(id);
-      const fallback = contentFallback(action, info.caps, args);
-      if (fallback) {
-        console.log('[spider-api] ' + action + ' 源没实现 ' + cap + '，走本机兜底');
-        return fallback;
-      }
-      // 不往 caps 里塞假条目做缓存：探测失败那种情况本来就没探到能力集，
-      // 往里写事实会让别的读 caps 的地方跟着错。多跑一次失败调用很便宜。
-    }
-    throw spiderErrorOf(action, error);
-  }
-  const out = model.fromBridge(payload, cap);
-  if (action === 'episode') return episodeShapeOf(out);
-  return out;
-}
-
-/** 这条错误是不是「源没写这个函数」。宿主页的原文是 `spider 没有实现 xxx`。 */
-function isMissingCapability(error) {
-  const raw = String((error && error.message) || error || '');
-  return /没有实现\s*[A-Za-z0-9_-]+/.test(raw);
-}
-
-// spider 内部报的一类错需要翻译一下再交给用户。
-//
-// 「spider 没有实现 tags」是**源没写这个能力**，不是这个源的形态不兼容 ——
-// 前者该说的是「换/升级这个源」，后者说的是「这个源根本干不了这件事」。
-// 宿主页只报方法名，这里补上动作的中文名。认不出来就原样抛，不改写别人的错误。
-const SPIDER_ACTION_TITLE = {
-  home: '首页', category: '分类', search: '搜索', detail: '详情', episode: '播放',
-  play: '播放', tags: '全部类型', 'tag-list': '类型列表',
-  recommend: '精选推荐', newest: '最新'
-};
-
-function spiderErrorOf(action, error) {
-  const raw = String((error && error.message) || error || '');
-  const hit = /没有实现\s*([A-Za-z0-9_-]+)/.exec(raw);
-  if (!hit) return error instanceof Error ? error : new Error(raw);
-  const title = SPIDER_ACTION_TITLE[action] || action;
-  return new Error('这个源没有实现「' + title + '」（spider 里没有 ' + hit[1] + ' 函数）');
-}
-
-/**
- * play 的三种结局，翻成内置播放器能用的样子。
- *
- * 播放器只认「一个地址」，所以「地址为空」这件事必须在这儿翻译成人话，
- * 否则两种情况会糊成同一条报错：
- *
- *   ready    → 直链。agedm-wasm: 标记照旧留在 lines 里（老路径还认它）。
- *   declined → 源说了播不了（agedm 的 age_ 密文）。url 空是它刻意的，但 alts 里的
- *              `agedm-wasm:` 标记必须递上去 —— app.js 的 hgNativeResolve 那段
- *              wasm 解析器就靠它工作，提前判失败等于把本来能播的那批也关掉。
- *   empty    → 源什么都没给。这时候才抛，而且文案和 declined 分开写。
- */
-function episodeShapeOf(out) {
-  const lines = asArray(out.lines);
-  const state = String(out.state || '');
-  if (state === 'empty') {
-    throw new Error('这个源没有给出这一集的播放地址（既没有直链，也没说明原因）');
-  }
-  const marker = lines.map(one => String(one.url || ''))
-    .find(url => url.indexOf('agedm-wasm:') === 0) || '';
-  // declined 时 url 是空串，把密文标记当成「交给 wasm 解析器的线索」，不是地址。
-  const source = String(out.url || '') || marker;
-  return {
-    source,
-    url: source,
-    lines,
-    state,
-    reason: String(out.reason || ''),
-    note: String(out.note || '')
-  };
-}
-
-/**
- * 源没实现某个内容能力时的退路。
- *
- * ── 为什么需要 ─────────────────────────────────────────────────────
- *
- * 「全部类型」和「类型列表」这两个动作，在绝大多数站上**不是新东西**：一个站的
- * 分类本来就写在它的配置里（`web.categories` + `ui.categoryIds/categoryLabels`），
- * 点一个分类就是 `category`。只有 老源 那种「导航栏就是标签栏、还要按站点原文
- * 取名」的站才值得单独实现 tags。
- *
- * 没有这层退路时的表现是最糟的那种：源完全正常，用户在首页点一个类型，页面直接
- * 「加载失败 — 这个源没有实现「类型列表」（spider 里没有 tagList 函数）」。
- * 一句技术报错，还把内部函数名漏给了用户。
- *
- * ── 两条退路 ─────────────────────────────────────────────────────
- *
- *   tag-list → category：slug 就是 cateId，模型的 paged() 形状完全一致。
- *   tags     → 用配置里的分类现拼：`ui.categoryIds` 配 `categoryLabels` 取名字，
- *              没有就退回 `web.categories`（cateId → 显示名）。
- *
- * 源自己实现了就优先用源的（老源 的标签是站点原文，配置里那份是旧名字）。
- */
-function siteTagFallback() {
-  const ui = siteUi();
-  const ids = ui.categoryIds || {};
-  const labels = ui.categoryLabels || {};
-  const titles = ui.categoryTitles || {};
-  const out = [];
-  const seen = new Set();
-  const push = (slug, name) => {
-    const key = String(slug == null ? '' : slug).trim();
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    out.push({ name: String(name || key), slug: key, group: 'category' });
-  };
-
-  Object.keys(ids).forEach((tab) => {
-    const list = asArray(ids[tab]);
-    const names = asArray(labels[tab]);
-    list.forEach((slug, i) => {
-      // 一个 tab 对一个分类时，tab 的标题就是最好的名字（yhdm 的「日本」→「日本动漫」）；
-      // 一个 tab 对多个时只能用 categoryLabels 的同位名字。
-      const fallbackName = names[i] || (list.length === 1 ? titles[tab] : '') || '';
-      push(slug, fallbackName);
-    });
-  });
-
-  if (!out.length) {
-    const cats = (window.HG_SITE && window.HG_SITE.categories) || {};
-    Object.keys(cats).forEach((slug) => {
-      const label = cats[slug];
-      push(slug, label && label !== slug ? label : slug);
-    });
-  }
-  return { items: out };
-}
-
-function contentFallback(action, caps, args) {
-  if (action === 'tag-list' && caps.indexOf('category') >= 0) {
-    // 标签就是分类。slug 原样交给 category，模型的 paged() 形状一模一样。
-    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 });
-  }
-  if (action === 'tags') {
-    const items = siteTagFallback().items;
-    if (items.length) return Promise.resolve({ items });
-  }
-  return null;
-}
-
-// timeoutMs 只对接桥兜底的那两条路（account / library / 下载更新这类非内容动作），
-// spider 与 REST 路径有各自的预算，不透传。
-function api(action, args = {}, timeoutMs) {
-  const run = async () => {
-    // 源声明了 spider 就整条内容通路都走它，不再碰 /api 路径。
-    // 这里的分支是**穷举**的：能接的进 spiderApi，接不住的内容动作直接抛，
-    // 剩下的（account / library / theme / 热更…）不是内容动作，照旧走 Java 桥。
-    // 所以「spider 源 + 内容动作」永远走不到下面 apiPathFor 那一行。
-    if (spiderIdOf()) {
-      const cap = spiderCapFor(action);
-      if (cap) {
-        // 先问源支持什么。**探测失败（空 caps）时不拦**，直接交给 spider 自己报错 ——
-        // 拦错的代价是「源明明是好的，前端说它不支持」，那种 bug 比一句技术报错更难查。
-        const info = await spiderMetaOf(spiderIdOf());
-        if (info.caps.length && info.caps.indexOf(cap) < 0) {
-          const fallback = contentFallback(action, info.caps, args);
-          if (fallback) return fallback;
-          const title = SPIDER_ACTION_TITLE[action] || action;
-          throw new Error('这个源没有实现「' + title + '」（spider 里没有 ' + cap + ' 函数）');
-        }
-        return spiderApi(action, args);
-      }
-      if (CONTENT_ACTIONS.has(action)) {
-        throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
-      }
-      return bridgeCall(action, args, timeoutMs);
-    }
-    // REST 接口统一走 Java api-json 桥，避免 WebView 自动附带 Origin 请求头。
-    if (shape.apiPathFor(action, args)) {
-      try { return await callApi(action, args); }
-      catch (error) {
-        console.log('[api] ' + action + ' 接口请求失败：' + (error.message || error));
-        if (typeof noticeApiFailure === 'function') noticeApiFailure(action + ': ' + (error.message || error));
-        // 绝不回退到旧 HTML 抓取：它仍可能访问被污染的 huangguoai.com，
-        // 会把 2 秒级接口故障拖成 40 秒等待。让对应页面立即进入错误态。
-        throw error;
-      }
-    }
-    if (CONTENT_ACTIONS.has(action)) {
-      // apiPathFor 返回 null 有两种原因：源没声明这条路径，或者参数不全
-      // （分类 slug 查不到 cate_id、搜索没关键词…）。两种都得让人看懂该改哪儿。
-      throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
-    }
-    return bridgeCall(action, args, timeoutMs);
-  };
-  return contentReady ? contentReady.then(run) : run();
-}
-
 const scroll = document.getElementById('scroll');
 const content = document.getElementById('content');
-// 封面模块（cover.js）。api 是函数声明会被提升，所以这里放在 content/scroll
-// 之后就能拿到三样依赖，不用往后挪。track 给灰块上报用（cover_placeholder）。
 const cover = window.HGCover.create({ api, content, scroll, track });
 // 站点接口的形状（adapters.js）：动作名 → REST 路径、响应 JSON → 内部结构。
 // 纯逻辑，不碰 DOM 也不发请求，所以只需要一个封面地址归一函数。
@@ -870,10 +187,7 @@ function renderDock() {
   dock.querySelectorAll('[data-nav]').forEach(button => button.classList.toggle('active', button.dataset.nav === active));
 }
 
-
-// 分类 tab 的显示名。默认那套是黄果专用的（成人短剧/成人漫剧…），而来源换成
-// 苹果CMS 之后分类是「电影/电视剧/综艺」—— 标签必须跟着源走，所以配置里能覆盖
-// （web.ui.categoryLabels），覆盖不了才退回默认。
+// 分区标签随源配置，缺省使用当前标签名。
 function categoryTabs() {
   const configured = (siteUi().categoryLabels || {})[state.tab];
   if (configured && configured.length) return configured;
@@ -889,20 +203,10 @@ function categoryTitle() {
   // 只认字符串。配错了（比如塞了数组）就退回 tab 名 —— 不然插进 innerHTML 会变成
   // 「电影片,连续剧,综艺片,…」几十个名字串成一行的巨大标题。
   if (typeof configured === 'string' && configured) return configured;
-  // 没有配置就用 tab 自己的名字。以前这里有一套默认（短剧 / 漫剧 / 成人剧场 /
-  // AI专区），那是黄果源的分类词汇，对别的源是错的。
   const tab = (siteUi().tabs || []).find(one => one.key === state.tab);
   return String((tab && tab.label) || state.tab || '分类');
 }
 
-// 分类页副标题：**只用配置**，没配就不显示。
-//
-// 这里原来有一套默认文案（「短剧与漫剧，走进不同的人生。」「换脸与魔改，探索影像
-// 新可能。」），是黄果源自己的宣传语。套在别的源上就是纯噪音 —— 切到别的源的
-// 3DCG 分类，标题下面写着「探索热门漫剧。」，跟页面内容半点关系没有。
-//
-// 「没配就不显示」比「猜一句通用文案」好：一句对不上内容的副标题，比没有副标题
-// 更让人困惑。副标题本来就是源自己的语气，写在源的 ui.categoryLeads 里。
 function categoryLead() {
   const configured = (siteUi().categoryLeads || {})[state.tab];
   return typeof configured === 'string' ? configured : '';
@@ -938,14 +242,11 @@ const state = {
 // 里给的任意 key（苹果CMS 那边是 "1"/"2"/"3"…），取不到就得回 0 —— 不然
 // categoryId() 会算出 undefined，请求落到 Java 桥撞上已抛异常的桩。
 const subIndex = tab => state.sub[tab] || 0;
-// 冷启动固定进黄果源：先解锁（密码内置），再确认年龄门槛，然后锁定 contentSource。
 // 这里直接走桥、不经过 contentReady —— 否则 contentReady 会等 api()，而 api() 又在等 contentReady，死锁。
 function bridgeDirect(action, args = {}) {
   return new Promise((resolve, reject) => {
     const id = bridgeInstance + ':' + (++requestNumber);
-    // 这条路曾经没有超时：Java 侧回包一丢，contentReady 永不 settle，排它后面的
-    // 启动链（ensure → startHome，以及所有经 api() 的调用）全部挂死。超时就 reject，
-    // 让调用方的 catch 落到各自的兜底值（content-status 是 unlocked 的假状态）。
+    // 回包丢失时让启动链走兜底值，避免阻塞后续请求。
     const timer = setTimeout(() => {
       if (!callbacks.has(id)) return;
       callbacks.delete(id);
@@ -958,30 +259,10 @@ function bridgeDirect(action, args = {}) {
   });
 }
 contentReady = (async () => {
-  // 热更新 trial 的确认兜底：只要 JS 跑到这里，说明这一版前端能正常启动。
-  // 正常路径是 renderHome 里那一枪；但停在首启设置页的机器永远到不了 renderHome，
-  // 没有这个兜底，每个热更新都会被判失败、下次启动回滚并拉黑。
   let status;
   try { status = await bridgeDirect('content-status'); }
   catch (error) { status = { source: 'hongguo', unlocked: true }; }
 
-  // ── 2026-10-19：不再自动进内置那个「私密库」 ─────────────────────
-  //
-  // 这一段原来是「冷启动固定进黄果源」：先 enter-private（密码 ssgnb 写死在
-  // 前端），再 confirm-private-age，最后把 contentSource 锁成 'huangguo'。
-  //
-  // 问题是「黄果源」已经没有内容能力了 —— site-default.json 里 origin 是空串，
-  // 没有 paths、没有 api。它剩下的是：一套解锁流程 + 一份界面默认值
-  // （tabs / categoryIds / popularTags），以及前端几十处 privateMode 分支。
-  //
-  // 而 contentSource 被锁成 huangguo 之后，**用户装的任何 spider 源也都算
-  // 「私密模式」**：分类页套黄果的模板（「换脸与魔改，探索影像新可能」+ 一个
-  // 只有一个按钮的分区选择器），首页标题写「热门漫剧」，标签页按黄果的分组渲染。
-  //
-  // 现在：内容源只有一种 —— 用户自己装的那个。内置态留在公开态（hongguo），
-  // 不解锁、不确认年龄、不覆盖 contentSource。要进「私密库」的那套 UI 等真的
-  // 有内容源可迁的时候再说。
-  contentSource = 'hongguo';
   document.title = 'AIIvideo';
   return status;
 })();
@@ -1122,9 +403,9 @@ function setAccount(profile) {
   const next = profile || { loggedIn: false };
   if (JSON.stringify(state.account) === JSON.stringify(next)) return;
   const savedScroll = scroll.scrollTop;
-  const userChanged = state.account.userId !== next.userId;
+  const userChanged = state.account.userId !== next.userId || Boolean(state.account.loggedIn) !== Boolean(next.loggedIn);
   state.account = next;
-  if (userChanged) { state.library = null; if (state.route === 'home') { updateContinueWatching(); refreshHomeHistory(); } }
+  if (userChanged) changeLibraryAccount();
   avatarImage.hidden = !profile?.avatar;
   avatarButton.querySelector('.account-avatar-default').hidden = Boolean(profile?.avatar);
   if (profile?.avatar) avatarImage.src = profile.avatar;
@@ -1139,7 +420,8 @@ function setAccount(profile) {
   if (state.route === 'source-settings' && !content.querySelector('#source-form')?.contains(document.activeElement)) renderSourceSettings();
   scroll.scrollTop = savedScroll;
 }
-api('account').then(setAccount).catch(() => {});
+const startupAccount = accountGeneration;
+api('account').then(profile => { if (startupAccount === accountGeneration) setAccount(profile); }).catch(() => {});
 // 上一次恢复出厂设置如果有件没干完的事（登出没等到网络），在这儿把它做完。
 finishResetLogout();
 window.hgWindowInsets = height => {
@@ -1201,7 +483,6 @@ document.getElementById('auth-form').addEventListener('submit', async event => {
     const profile = await api(mode, { username, password });
     hideAuth();
     setAccount(profile);
-    if (state.route === 'library') goLibrary(state.libraryTab);
     toast(mode === 'login' ? '登录成功，片单正在同步' : '注册成功，片单正在同步');
   } catch (failure) {
     if (authOverlay.hidden) toast(failure.message || '请稍后重试', true);
@@ -1211,28 +492,11 @@ document.getElementById('auth-form').addEventListener('submit', async event => {
 window.hgAccountRefreshed = profile => {
   if (profile?.userId && state.account.userId === profile.userId) setAccount(profile);
 };
-window.hgAvatarUpdated = profile => { setAccount(profile); toast('头像已更新'); };
-window.hgAvatarError = message => toast(message || '头像保存失败', true);
-window.hgCloudSynced = () => {
-  if (state.route === 'home') refreshHomeHistory();
-  else if (state.route === 'library') {
-    const token = routeToken;
-    api('library').then(data => { if (token !== routeToken) return; state.library = data; renderLibrary(); }).catch(() => {});
-  }
+window.hgAvatarUpdated = profile => {
+  if (profile?.userId && profile.userId === state.account.userId) { setAccount(profile); toast('头像已更新'); }
 };
-
-// ── 应用更新面板已移除（2026-10-16）──────────────────────────────────────
-// 原来这里是一整套「发现新版本 → 展示更新说明 → 下载并安装」的 UI：
-// setAvailableUpdate / showUpdate / checkUpdate / hgUpdateProgress /
-// hgUpdateInstallPermissionDenied / hgUpdateInstallError，外加下载按钮和
-// 「稍后再说」的监听，以及 app.html 里的 #update-overlay 区块和 app.css 的
-// 对应样式。全部删掉。
-//
-// 原因是它背后的通道已经死了：check-update → UpdateManager →
-// github.com/MrSsg/HuangguoAPP-for-Andriod（已 404）。checkUpdate 又已经
-// 没有任何调用点，所以这一整套连「永远不显示」都算不上，是纯粹的悬空代码。
-// 设置页那个版本号按钮保留，它挂着 data-secret-entry，是独立功能。
-
+window.hgAvatarError = message => toast(message || '头像保存失败', true);
+window.hgCloudSynced = () => refreshLibrary().catch(() => {});
 
 // ── 主题 ──────────────────────────────────────────────────────────────
 // 偏好存 localStorage，三档：system / light / dark。app.html 的头部脚本在
@@ -1297,541 +561,7 @@ applyTheme();
 syncNativeTheme();
 api('theme').then(window.hgTheme).catch(() => {});
 
-
-// ── 列表校正：网格页在乱写，拿详情页盖一遍 ──────────────────────────────
-//
-// 2026-10-18：老源 的首页/分类页每张卡上有三个 id（href 里的 viewkey、
-// 容器 id `playvthumb_<n>`、封面 `thumb/<n>.jpg`），三个一致才靠得住。实测
-// 一页 40 张卡里 12 个 viewkey 重复出现，同一个链接挂三四个不同封面，点进去
-// 是另一部 —— 站点故意给爬虫的迷魂阵（搜索页反而干净，两次渲染 0 变化）。
-//
-// 所以不指望网格页：先照它把图铺出来，再拿每条自己的详情页把标题/封面盖掉。
-// 只补「这次新见到的 id」，同一批 id 一次请求；拉过的详情在 Java 侧进缓存，
-// 第二次进同一页零成本。失败就保留原值 —— 校正失败最多是回到站点的原样，
-// 不能让一张卡把整页拖住。
-// id → 详情页真值。**按 id 存，不按「这次请求过没」记** —— 同一个 id 会同时出现在
-// 首页和分类页的两个数组里（两个不同对象），只记「请求过」的话，第二个列表永远
-// 补不上（真机踩到：首页补好了，切到高清 tab 又变回假封面）。
-const reconciledFixes = new Map();
-// 试过一次「源没有 reconcile 能力」就记住，别再对同一个源反复问。
-// 不为这个加一套能力协商：一次失败的调用换来本会话的静默，够了。
-const reconcileUnsupported = new Set();
-// REST 那条路（下面 else 分支）拼 `/api/reconcile` 时用的是**纯路径**，要靠源的
-// origin 才能变成地址。2026-10-16 起允许「origin 留空、paths 全写绝对地址」这种
-// 配置形态（接口开在另一个域名的那类源），这种源拼不出来，OkHttp 当场抛
-//   Expected URL scheme 'http' or 'https' but no scheme was found for /api/reconcile?ids=…
-// 线上跨 2.0.21 / 2.0.23 / 2.0.26 三个版本都在报（56 条 / 5 台），而且每次进网格页
-// 重报一遍 —— 因为它既不是「源没有实现 xxx」（进不了 reconcileUnsupported），
-// 又是个确定性失败。这类源的卡片错位校正本来就不该走这条路，直接关掉。
-let restReconcileBroken = false;
-
-// ── 校正结果落盘 ────────────────────────────────────────────────
-//
-// 校正很贵：真机上单条详情要 5-6 秒（走代理），一页 24 条哪怕并发 8 也要近 20 秒。
-// 只在内存里记，冷启动一次就白干一次；用户每次开 App 都得等那 20 秒。
-//
-// 存 localStorage，按源分区（不同源的 id 可能撞车，老源 是纯数字 viewkey）。
-// 加时间戳，超过 7 天整份丢掉 —— 同一个 viewkey 的标题基本不变，但站点的片子
-// 会下架、会被投稿者改标题，留太久就会拿一份过期真值盖掉新的正确值。
-const RECONCILE_TTL_MS = 7 * 24 * 3600 * 1000;
-const RECONCILE_LIMIT = 400;
-let reconcileStoreLoaded = false;
-
-function reconcileStoreKey() {
-  return 'hgreconcile:' + (spiderIdOf() || 'default');
-}
-
-function loadReconcileStore() {
-  if (reconcileStoreLoaded) return;
-  reconcileStoreLoaded = true;
-  try {
-    const raw = localStorage.getItem(reconcileStoreKey());
-    if (!raw) return;
-    const box = JSON.parse(raw);
-    if (!box || !box.savedAt || Date.now() - box.savedAt > RECONCILE_TTL_MS) {
-      localStorage.removeItem(reconcileStoreKey());
-      return;
-    }
-    Object.keys(box.items || {}).forEach((id) => {
-      const fix = box.items[id];
-      if (fix && (fix.title || fix.cover)) reconciledFixes.set(id, fix);
-    });
-  } catch (error) {
-    // 存储坏了就当成空 —— 校正失败最多是回到站点的原样，不影响主流程。
-  }
-}
-
-function saveReconcileStore() {
-  try {
-    const entries = [...reconciledFixes.entries()].slice(-RECONCILE_LIMIT);
-    const items = {};
-    entries.forEach(([id, fix]) => { items[id] = fix; });
-    localStorage.setItem(reconcileStoreKey(), JSON.stringify({ savedAt: Date.now(), items }));
-  } catch (error) {
-    // 超配额就放弃这次写入，内存里那份照样生效。
-  }
-}
-
-function homeItems(data) {
-  return [...asArray(data?.featured), ...asArray(data?.homepageRecommend), ...asArray(data?.homepageNewest),
-          ...asArray(data?.recommend?.items), ...asArray(data?.newest?.items)];
-}
-// 把手上的真值套到这批 item 上，返回改了几个字段。
-function applyFixes(items) {
-  let touched = 0;
-  asArray(items).forEach(item => {
-    const fix = item && reconciledFixes.get(item.id);
-    if (!fix) return;
-    if (fix.title && fix.title !== item.title) { item.title = fix.title; touched += 1; }
-    if (fix.cover && fix.cover !== item.cover) { item.cover = fix.cover; touched += 1; }
-    if (fix.badge && !item.episodeLabel) { item.episodeLabel = fix.badge; touched += 1; }
-  });
-  return touched;
-}
-async function reconcileCards(items, onPatched) {
-  // 网格页的标题/封面会错位，用详情页盖一遍。
-  //
-  // ── 2026-10-19 改：spider 源也要校正 ──────────────────────────────
-  //
-  // 这里原来有一句 `if (spiderIdOf()) return;`，理由写得很像回事：「spider 的
-  // 卡片是它自己从详情页里取的 id，一上来就是真的」。**那句话是错的。**
-  // 旧播放器的 parseCards 是从网格页抠 href + 标题 + <img src>，和 Java 时代
-  // 一模一样，站点那套迷魂阵原样回来了：
-  //
-  //   列表卡  viewkey=1536834169  标题「调教07母狗…」  封面 thumb/1252773.jpg
-  //   详情页  viewkey=1536834169  标题「怪兽酒馆…」    封面 thumb/1252788.jpg
-  //   真身    viewkey=1514471335  标题「调教07母狗…」  封面 thumb/1252737.jpg
-  //
-  // 也就是标题和封面被挂到了第三个 viewkey 上，点进去就是「货不对版」。
-  // 实测 5 条里错 2 条，不是偶发。
-  //
-  // 现在：源里实现了 reconcile 才问（能力集自报，见 spiderMetaOf）；一次调用、
-  // 源内用 netAll 并发拉详情（Java 侧线程池，8 并发，24 条约 7 秒）。
-  // 逐条走 bridge 的老路不能要 —— 一次 detail 调用的开头就要重捡一次游客标记，
-  // 24 条等于 24 倍请求量。
-  loadReconcileStore();
-  const list = asArray(items).filter(item => item && item.id);
-  if (!list.length) return;
-  // 已经校正过的 id 立刻套一遍（不花请求，也不等网络）
-  const touchedFirst = applyFixes(list);
-  if (touchedFirst && typeof onPatched === 'function') onPatched();
-
-  const missing = [...new Set(list.map(item => item.id))].filter(id => !reconciledFixes.has(id)).slice(0, 30);
-  if (!missing.length) return;
-
-  let fixed = [];
-  if (spiderIdOf()) {
-    const spiderId = spiderIdOf();
-    // 源里实现了 reconcile 才问。**开关不再写在配置里**（`web.reconcile`）：
-    // 那是把源的实现细节漏到了源配置的结构里，而配置是给人填参数用的。
-    // 能力集里有没有这个函数，才是这件事本身。
-    if (reconcileUnsupported.has(spiderId)) return;
-    const info = await spiderMetaOf(spiderId);
-    if (info.caps.length && info.caps.indexOf('reconcile') < 0) return;
-    try {
-      // 第三参同 spiderApi：前端等待上限与原生预算对齐到 90 秒（见那里的注释）。
-      const payload = await bridgeCall('spider', {
-        op: 'call', id: spiderId, cap: 'reconcile', args: { ids: missing }, timeoutMs: 90000
-      }, 90000);
-      fixed = asArray(payload && payload.items);
-    } catch (error) {
-      const why = String((error && error.message) || error);
-      // **超时不能记成「源不支持」**：超时是网络或预算问题，下一次可能就通了，
-      // 记住它等于这一会话再也不校正，用户会一直看到错卡。
-      if (why.indexOf('没有实现') >= 0) reconcileUnsupported.add(spiderId);
-      console.log('[reconcile] ' + spiderId + ' 本轮没校正：' + why);
-      return;                       // 整批失败：什么都不记，下次进来还能重试
-    }
-  } else {
-    // 源没有 origin（paths 全写绝对地址那种）就拼不出地址，见 restReconcileBroken。
-    if (restReconcileBroken) return;
-    let data = null;
-    try {
-      const reply = await bridgeCall('detail', { id: '/api/reconcile?ids=' + encodeURIComponent(missing.join(',')) });
-      const result = typeof reply === 'string' ? JSON.parse(reply) : reply;
-      data = (result && (result.data || result)) || null;
-    } catch (error) {
-      const why = String((error && error.message) || error);
-      // 这个错误是配置形态决定的，不是网络抖动 —— 重试只会一遍遍刷同一条。
-      if (why.indexOf('no scheme was found') >= 0 || why.indexOf('Expected URL scheme') >= 0) {
-        restReconcileBroken = true;
-      }
-      return;                       // 整批失败：什么都不记（除非上面那条确定性的）
-    }
-    fixed = asArray(data && data.items);
-  }
-  if (!fixed.length) return;
-  fixed.forEach(entry => { if (entry && entry.id) reconciledFixes.set(entry.id, entry); });
-  saveReconcileStore();
-  const touched = applyFixes(list);
-  if ((touched || fixed.length) && typeof onPatched === 'function') onPatched();
-}
-
-function itemCard(item) {
-  const id = esc(item.id);
-  const title = esc(item.title || '影片');
-  const info = esc(item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情');
-  return `<button class="film-card" type="button" data-open-id="${id}" aria-label="查看${title}">
-    <span class="poster loading"><span class="poster-letter">${title.slice(0, 1)}</span><img data-cover="${esc(item.cover || '')}" alt=""><span class="poster-score" ${item.score ? '' : 'hidden'}>${esc(item.score || '')}</span></span>
-    <span class="film-title">${title}</span><span class="film-info">${info}</span></button>`;
-}
-
-function section(title, items, kind = '') {
-  if (!items.length) return '';
-  return `<section class="film-section"><div class="section-heading"><h2>${esc(title)}</h2>${kind ? `<button class="more" data-more="${kind}" type="button">更多 ${icon('arrow')}</button>` : ''}</div><div class="film-row">${items.map(itemCard).join('')}</div></section>`;
-}
-function homeTagBar() {
-  const ui = siteUi();
-  // 首页「按类型浏览」那排。publicPopularTags 是给公开源用的，popularTags 是
-  // 更早的一版字段；两份都空就只剩「全部类型」一个按钮（不是错误，只是空）。
-  const choices = (ui.publicPopularTags && ui.publicPopularTags.length)
-    ? ui.publicPopularTags : (ui.popularTags || []);
-  return `<nav class="home-tags" aria-label="按类型浏览"><button type="button" class="all-tags-link" data-all-tags="1">全部类型 ${icon('arrow')}</button>
-    <div class="home-tag-scroll">${choices.map(([slug, name]) => `<button type="button" class="home-tag" data-tag-slug="${esc(slug)}" data-tag-name="${esc(name)}">${esc(name)}</button>`).join('')}</div></nav>`;
-}
-
-function homeSignature(data) {
-  return JSON.stringify([asArray(data.featured), asArray(data.homepageRecommend), asArray(data.homepageNewest), asArray(data.recommend?.items), asArray(data.newest?.items)]
-    .map(list => list.map(item => [item.id, item.title, item.episodeLabel, item.score])));
-}
-function listSignature(data) {
-  return JSON.stringify(asArray(data.items).map(item => [item.id, item.title, item.episodeLabel, item.score]));
-}
-
-function activeCampaigns() {
-  // 热更新已切断：活动位原本由远端 theme.json 的 campaigns 数组驱动（r16 里
-  // 是国庆活动，窗口 2026-10-01 ~ 10-08，早过期）。现在恒为空，首页轮播
-  // 回落到正常内容位。保留函数是因为 homeSlides / campaignArtwork / goCampaign
-  // 那一串调用链还在，删掉要连带改渲染分支，收益不值。
-  return [];
-}
-function campaignArtwork(item) {
-  return new URL(item.artwork, 'https://appassets.androidplatform.net/assets/').href;
-}
-function homeSlides() {
-  const featured = asArray(state.home?.featured);
-  const videos = featured.length ? featured : asArray(state.home?.recommend?.items).slice(0, 5);
-  return [...activeCampaigns().map(item => ({ ...item, kind: 'campaign', cover: '' })), ...videos];
-}
-function campaignSlide(item, index, count) {
-  return '<div class="hero-slide hero-campaign" data-index="' + index + '">'
-    + '<img class="hero-image campaign-image" src="' + esc(campaignArtwork(item)) + '" alt="">'
-    + '<button class="hero-cover-button" type="button" data-open-campaign="' + esc(item.id) + '" aria-label="查看国庆庆祝页"></button>'
-    + '<div class="hero-copy"><h2>' + esc(item.title) + '</h2><p>' + esc(item.description || '').split('\n').join('<br>') + '</p>'
-    + '<button class="hero-action" type="button" data-open-campaign="' + esc(item.id) + '">' + esc(item.button || '查看庆祝页') + '</button></div>'
-    + '<span class="campaign-date">' + esc(item.dateLabel || '') + '</span>'
-    + '<div class="hero-index"><b>' + String(index + 1).padStart(2, '0') + '</b> / ' + String(count).padStart(2, '0') + '</div></div>';
-}
-function goCampaign(item) {
-  state.campaignReturn = captureScreen();
-  ++routeToken;
-  setRoute('campaign');
-  state.campaign = item;
-  content.innerHTML = '<article class="campaign-page"><button class="campaign-back" type="button" data-back>' + icon('back') + ' 返回首页</button>'
-    + '<section class="campaign-poster"><img src="' + esc(campaignArtwork(item)) + '" alt="">'
-    + '<div><h1>' + esc(item.title) + '</h1><p>' + esc(item.description || '').split('\n').join('<br>') + '</p><span>' + esc(item.dateLabel || '') + '</span></div></section>'
-    + '<section class="campaign-message"><h2>共庆好时光</h2><p>' + esc(item.message || '') + '</p><button type="button" data-back>返回首页</button></section></article>';
-  scroll.scrollTop = 0;
-}
-function isBannerRoute() { return state.route === 'home' || state.route === 'category'; }
-function bannerSlides() { return state.route === 'category' ? asArray(state.category?.items).slice(0, 5) : homeSlides(); }
-function bannerIndex() { return state.route === 'category' ? state.categoryBanner : state.banner; }
-function restoreBannerIndex() {
-  const index = Number(content.querySelector('.hero-slide:last-child')?.dataset.index || 0);
-  if (state.route === 'category') state.categoryBanner = index;
-  else if (state.route === 'home') state.banner = index;
-}
-function categorySlide(item, index, count) {
-  return `<div class="hero-slide" data-index="${index}"><img class="hero-image" data-cover="${esc(item.cover || '')}" alt=""><button class="hero-cover-button" type="button" data-open-id="${esc(item.id)}" aria-label="查看${esc(item.title)}详情"></button><div class="hero-shade"></div><div class="category-spotlight-copy"><h2>${esc(item.title)}</h2><button type="button" data-open-id="${esc(item.id)}">查看作品 ${icon('arrow')}</button></div><div class="hero-index"><b>${String(index + 1).padStart(2, '0')}</b> / ${String(count).padStart(2, '0')}</div></div>`;
-}
-function stopBannerAuto() {
-  clearTimeout(bannerTimer);
-  bannerTimer = null;
-}
-function scheduleBannerAuto() {
-  stopBannerAuto();
-  if (!isBannerRoute() || document.hidden || bannerSlides().length < 2 || !content.querySelector('.hero')) return;
-  bannerTimer = setTimeout(() => {
-    bannerTimer = null;
-    if (!isBannerRoute() || document.hidden) return;
-    const count = bannerSlides().length;
-    if (count > 1) changeBanner((bannerIndex() + 1) % count, 1, true);
-  }, 3000);
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopBannerAuto();
-  else scheduleBannerAuto();
-});
-function heroSlide(item, index, count) {
-  if (item.kind === 'campaign') return campaignSlide(item, index, count);
-  return `<div class="hero-slide" data-index="${index}"><img class="hero-image" data-cover="${esc(item.cover || '')}" alt=""><button class="hero-cover-button" type="button" data-open-id="${esc(item.id || '')}" aria-label="查看${esc(item.title || '作品')}详情"></button><div class="hero-shade"></div>
-    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2><p>${esc(item.description || item.episodeLabel || '')}</p><button class="hero-action" data-open-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
-    <div class="hero-index"><b>${String(index + 1).padStart(2, '0')}</b> / ${String(count).padStart(2, '0')}</div></div>`;
-}
-async function changeBanner(targetIndex, direction, automatic = false) {
-  const slides = bannerSlides();
-  const route = state.route, token = routeToken;
-  const currentRoute = () => state.route === route && routeToken === token && !document.hidden;
-  const hero = content.querySelector('.hero');
-  if (!isBannerRoute() || !hero || !slides.length || bannerChanging || targetIndex === bannerIndex()) return;
-  stopBannerAuto();
-  bannerChanging = true;
-  let incoming = null;
-  try {
-    const item = slides[targetIndex];
-    // 没有封面就别去问桥。adapters.js 的选集适配器会给条目 cover: ''，而
-    // cover.get('') 会一路走到 Java 的 coverUrl('') —— 它当场抛「无效封面地址：」
-    // （冒号后面是空的），被记成一次失败。线上 13 台设备 15 条就是这么来的，
-    // 每轮 banner 重报一遍（ms 只有 0~3ms，压根没到网络）。
-    const data = item.kind === 'campaign'
-      ? campaignArtwork(item)
-      : (item.cover ? await cover.get(item.cover) : '');
-    const template = document.createElement('template');
-    template.innerHTML = route === 'category' ? categorySlide(item, targetIndex, slides.length) : heroSlide(item, targetIndex, slides.length);
-    incoming = template.content.firstElementChild;
-    const image = incoming.querySelector('img');
-    image.src = data;
-    if (!hero.isConnected || !currentRoute()) return;
-    incoming.style.transform = `translateX(${direction > 0 ? 100 : -100}%)`;
-    hero.appendChild(incoming);
-    await image.decode();
-    if (!hero.isConnected || !currentRoute()) { incoming.remove(); return; }
-    if (route === 'home' && item.kind !== 'campaign') cover.applyPalette(image);
-    const current = hero.querySelector('.hero-slide:not(:last-child)');
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    incoming.classList.add('animating');
-    current.classList.add('animating');
-    incoming.style.transform = 'translateX(0)';
-    current.style.transform = `translateX(${direction > 0 ? -100 : 100}%)`;
-    await new Promise(resolve => setTimeout(resolve, 330));
-    current.remove();
-    incoming.classList.remove('animating');
-    incoming.style.transform = '';
-    if (currentRoute()) {
-      if (route === 'category') state.categoryBanner = targetIndex;
-      else state.banner = targetIndex;
-    }
-    content.querySelectorAll('.hero-dots [data-slide]').forEach(dot => dot.classList.toggle('active', Number(dot.dataset.slide) === targetIndex));
-  } catch (error) {
-    incoming?.remove();
-    hero.querySelectorAll('.hero-slide').forEach(slide => { slide.classList.remove('animating'); slide.style.transform = ''; });
-    if (!automatic) toast('封面加载失败，请重试', true);
-  }
-  finally { bannerChanging = false; scheduleBannerAuto(); }
-}
-function continueWatchingItem() {
-  // 要在当前源里挑。不挑的话，换源之后首页那张「继续观看」卡片还是上一个源的
-  // 片子，点下去就是「找不到这个 id」—— 和历史列表同一个坑。
-  return asArray(state.library?.progress).find(sameSource) || null;
-}
-function continueWatchingMarkup() {
-  const item = continueWatchingItem();
-  if (!item) return '';
-  const episode = Math.max(1, Number(item.episode) || 1);
-  const total = Number(item.episodeCount) || 0;
-  const finished = Boolean(item.completed) && total > 0 && episode >= total;
-  const seconds = Math.floor(Math.max(0, Number(item.position) || 0) / 1000);
-  const time = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-  return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2><button type="button" class="more" data-all-history="1">全部历史 ${icon('arrow')}</button></div>
-    <button type="button" class="continue-card" data-continue-id="${esc(item.id)}" aria-label="${esc(item.title)}，${finished ? '打开详情' : '继续观看'}">
-      <span class="continue-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span>
-      <span class="continue-copy"><strong>${esc(item.title || '影片')}</strong><span>已看到第 ${episode} 集${total ? ` · 共 ${total} 集` : ''}</span><span class="continue-time">${finished ? '全剧已看完' : item.completed ? '本集已看完，接着看下一集' : `上次看到 ${time}`}</span></span>
-      <span class="continue-action">${icon('play')}${finished ? '详情' : item.completed ? '继续看' : '续播'}</span>
-    </button></section>`;
-}
-function updateContinueWatching() {
-  const host = content.querySelector('.home-continue');
-  if (!host) return;
-  const markup = continueWatchingMarkup();
-  if (host.continueMarkup === markup) return;
-  const savedScroll = scroll.scrollTop;
-  host.innerHTML = markup;
-  host.continueMarkup = markup;
-  host.querySelectorAll('img[data-cover]').forEach(cover.loadInto);
-  scroll.scrollTop = savedScroll;
-}
-async function refreshHomeHistory() {
-  const token = routeToken, source = contentSource, userId = state.account.userId;
-  try {
-    const library = await api('library');
-    if (token !== routeToken || source !== contentSource || userId !== state.account.userId) return;
-    state.library = library;
-    if (state.route === 'home') updateContinueWatching();
-  } catch (_) { }
-}
-async function resumeFromHome(id) {
-  const item = continueWatchingItem();
-  if (!item || String(item.id) !== id) return;
-  const source = contentSource;
-  const episode = Math.max(1, Number(item.episode) || 1) + (item.completed ? 1 : 0);
-  const token = routeToken + 1;
-  await goDetail(id);
-  if (routeToken !== token || contentSource !== source || state.route !== 'detail' || state.detailLoading || String(state.detail?.id) !== id) return;
-  if (episode <= asArray(state.detail.episodes).length) feedFrom(id, episode);
-}
-
-function renderHome() {
-  const data = state.home;
-  if (!data) { renderSkeleton(); return; }
-  const slides = homeSlides();
-  const index = Math.min(state.banner, Math.max(0, slides.length - 1));
-  const selected = slides[index] || {};
-  content.innerHTML = `<div class="home-page"><div class="hero" data-hero="1">${heroSlide(selected, index, slides.length)}</div>
-      <div class="hero-dots">${slides.map((_, i) => `<i class="${i === index ? 'active' : ''}" data-slide="${i}"></i>`).join('')}</div>
-      ${homeTagBar()}
-      <div class="home-continue">${continueWatchingMarkup()}</div>
-      ${section('精选推荐', asArray(data.homepageRecommend).length ? asArray(data.homepageRecommend) : asArray(data.recommend?.items).slice(0, 12), 'recommend')}
-      ${section('最新上架', asArray(data.homepageNewest).length ? asArray(data.homepageNewest) : asArray(data.newest?.items).slice(0, 12), 'newest')}</div>`;
-  cover.hydrate();
-  slides.forEach(item => { if (item.cover) cover.get(item.cover).catch(() => {}); });
-  scheduleBannerAuto();
-}
-
-function renderTags() {
-  const tags = asArray(state.tags?.items);
-  // ── 2026-10-17 修：非 private 模式原来**不看配置** ──────────────────
-  //
-  // 原代码：
-  //   const sections = （曾经按双态分叉，现在只剩配置这一条）
-  //
-  // 而当时的双态判断只对内置源成立。
-  // 于是**所有用户自带源**都被按死在那一对短剧/漫剧上：配置里写了什么
-  // tagGroups 都没用，标签的 group 只要不是 short/comic 就一个都渲染不出来。
-  //
-  // 症状极具误导性：接口明明拿到了 240 个标签（右上角就写着「240 个标签」），
-  // 页面却是空的，而且不报错 —— 正是站点配置参考里警告过的那种静默失败。
-  //
-  // 现在的顺序：**配置优先**。只有配置里没写 tagGroups 时才退回内置分组，
-  // 这样黄果那套和旧的短剧/漫剧源行为不变。
-  const configured = siteUi().tagGroups || [];
-  // 配置里没写组就空着 —— 下面那段「数据里出现的组按需补上」会把它们捡回来，
-  // 分组标题用 GROUP_TITLE 兜底。原来这里默认塞「短剧类型 / 漫剧类型」，
-  // 那是内置源的分组词汇，对别的源是错的。
-  const base = configured;
-  // **数据里出现的组必须都能渲染。** 配置是「这份源有哪些组」的声明，但源是会
-  // 变的（老源 就是：标签页列的是站点分类栏，组名叫 category，而它那份
-  // user-source.json 是更早的版本生成的，里面根本没有 tagGroups）。只按配置
-  // 渲染的结果是「10 个标签」写在标题上、页面一片空 —— 数字对、内容没有，
-  // 最难查的那种。所以配置里没声明的组按数据补上，标题用通用名。
-  const GROUP_TITLE = { popular: '热门', story: '题材', setting: '场景', plot: '玩法',
-                        style: '外貌', relationship: '关系', other: '其他', cms: '分类',
-                        category: '分类', short: '短剧类型', comic: '漫剧类型', hanime: '里番' };
-  const declared = new Set(base.map(([id]) => id));
-  const extra = [...new Set(tags.map(tag => tag.group || 'other'))]
-    .filter(group => !declared.has(group))
-    .map(group => [group, GROUP_TITLE[group] || '其他']);
-  const sections = [...base, ...extra];
-  const groups = sections.map(([id, title]) => {
-    const members = tags.filter(tag => tag.group === id);
-    if (!members.length) return '';
-    return `<section class="tags-group"><h2>${esc(title)}</h2><div class="tags-grid">${members.map(tag => {
-      const name = String(tag.name || tag.slug);
-      const size = name.length > 8 ? 'wide' : name.length > 4 ? 'medium' : '';
-      return `<button type="button" class="tag-choice ${size}" data-tag-slug="${esc(tag.slug)}" data-tag-name="${esc(name)}">${esc(name)}</button>`;
-    }).join('')}</div></section>`;
-  }).join('');
-  content.innerHTML = `<div class="tags-page"><div class="tags-heading"><button type="button" data-back="1" aria-label="返回上一页">${icon('back')}</button><h1>全部类型</h1><span>${tags.length} 个标签</span></div>
-    <p class="tags-intro">点选标签，发现相关作品</p>${groups}</div>`;
-}
-
-function refreshMissingImages(items) {
-  const byId = new Map(items.filter(item => item?.id && item?.cover).map(item => [String(item.id), item.cover]));
-  content.querySelectorAll('[data-open-id]').forEach(button => {
-    const image = button.querySelector('img[data-cover]') || button.closest('.hero-slide,.category-spotlight')?.querySelector('img[data-cover]');
-    // 这个局部别叫 cover —— 会遮住模块级那个 cover 对象（第 80 行），
-    // 于是下面 cover.loadInto 变成「对字符串取属性」，抛 TypeError。
-    // 症状极具误导性：首页接口明明 200，界面上却弹「内容更新失败，正在显示缓存」。
-    const url = byId.get(button.dataset.openId);
-    if (!image || !url || image.naturalWidth > 0) return;
-    image.dataset.cover = url;
-    delete image.dataset.loading;
-    cover.loadInto(image);
-  });
-}
-
-function categoryId() {
-  const ids = siteUi().categoryIds || {};
-  return (ids[state.tab] || [])[subIndex(state.tab)];
-}
-// 分类页顶部那根「滚动时收成一条」的紧凑头，是内置私密源的双分区产物。
-// 双态拆掉之后它没有触发条件了，留两个空函数是为了不动调用点（renderCategory
-// 和 scroll 监听都在用）——真要复用得先想清楚它对单分区的源是什么语义。
-function compactMarkup() { return ''; }
-function updateCompact() { compact.classList.remove('visible'); }
 scroll.addEventListener('scroll', updateCompact, { passive: true });
-
-function renderCategory(keepCompact = false) {
-  categoryObserver?.disconnect();
-  const adult = state.tab === 'adult';
-  const tabs = categoryTabs();
-  const items = asArray(state.category?.items);
-  const lead = items[0] || null;
-  const slides = items.slice(0, 5);
-  const banner = Math.min(state.categoryBanner, Math.max(0, slides.length - 1));
-  state.categoryBanner = banner;
-  const spotlight = slides.length ? `<div class="hero category-spotlight category-carousel">${categorySlide(slides[banner], banner, slides.length)}</div><div class="hero-dots">${slides.map((_, index) => `<i class="${index === banner ? 'active' : ''}" data-slide="${index}"></i>`).join('')}</div>` : lead ? `<div class="category-spotlight"><img data-cover="${esc(lead.cover)}" alt=""><div class="category-spotlight-copy"><h2>${esc(lead.title)}</h2><button type="button" data-open-id="${esc(lead.id)}">查看作品 ${icon('arrow')}</button></div></div>` : '';
-  // 分类多于两个时挂 `many`：CSS 那边 .segmented 是写死的两列网格（黄果就两个），
-  // 塞八个进去会塌成四行、高度还卡在 51px，于是盖住下面的卡片。
-  // 挂上类之后改成横向滚动，两个的源看起来跟原来一模一样。
-  // 一个 tab 底下有多个分类才需要这排切换器。原来它只在「私密态」渲染，
-  // 于是苹果CMS 那种一个 tab 挂四十多个分类的源永远切不到别的分类。
-  const switcher = tabs.length > 1 ? `<div class="segmented${tabs.length > 2 ? ' many' : ''}" role="tablist">${tabs.map((name, index) => `<button type="button" role="tab" data-sub="${index}" aria-selected="${index === subIndex(state.tab)}" class="${index === subIndex(state.tab) ? 'selected' : ''}">${esc(name)}</button>`).join('')}</div>` : '';
-  // 副标题只有配置给了才画（见 categoryLead）；加载中画骨架卡，不是一片空白。
-  //
-  // 原来加载时这里是「已显示 0 部」+ 空网格 + 一行「正在加载…」—— 一屏全黑，
-  // 用户唯一能判断「它在动」的就是那行小字。骨架至少有形状：6 张海报位在那儿
-  // 呼吸，用户知道「这一屏马上有东西」。
-  const leadText = categoryLead();
-  const loading = !state.category;
-  content.innerHTML = `<div class="category-page"><div class="category-head"><h1>${esc(categoryTitle())}</h1>${leadText ? `<p>${esc(leadText)}</p>` : ''}</div>
-    ${switcher}
-    ${spotlight}
-    <section class="category-section"><div class="section-heading"><h2>${esc(tabs[subIndex(state.tab)])}作品</h2><span class="category-count">${loading ? '正在加载…' : `已显示 ${items.length} 部`}</span></div>
-    <div class="search-grid category-grid">${loading ? skeletonCards(6) : items.map(itemCard).join('')}</div><div class="category-footer">${categoryFooter()}</div></section></div>`;
-  compact.innerHTML = compactMarkup();
-  scroll.scrollTop = keepCompact ? 150 : 0;
-  state.compactHeld = keepCompact;
-  updateCompact();
-  cover.hydrate();
-  observeCategoryEnd();
-  slides.forEach(item => { if (item.cover) cover.get(item.cover).catch(() => {}); });
-  scheduleBannerAuto();
-  scheduleCategoryWarmup();
-}
-
-function categoryFooter() {
-  const category = state.category;
-  // 壳刚画出来、数据还没到：这时候上面已经是骨架卡 + 「正在加载…」了，
-  // 这里再写一句就是同一个词在一屏里出现两次。留空比重复好。
-  if (!category) return '';
-  if (category?.error) return '<button type="button" data-retry-category="1">加载失败，点击重试</button>';
-  if (category?.loading) return '<span role="status">正在加载更多…</span>';
-  if (category?.refreshing) return '<span role="status">正在更新列表…</span>';
-  if (category?.nextPage) return '<span class="category-sentinel" aria-hidden="true"></span>';
-  return '<span>已经到底了</span>';
-}
-
-function observeCategoryEnd() {
-  categoryObserver?.disconnect();
-  const category = state.category;
-  if (state.route !== 'category' || !category?.nextPage || category.loading || category.refreshing || category.error) return;
-  const sentinel = content.querySelector('.category-sentinel');
-  if (!sentinel) return;
-  if (!categoryObserver) {
-    categoryObserver = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) loadMoreCategory();
-    }, { root: scroll, rootMargin: '0px 0px 320px 0px' });
-  }
-  categoryObserver.observe(sentinel);
-}
-
-function updateCategoryFooter() {
-  const footer = content.querySelector('.category-footer');
-  if (!footer) return;
-  footer.innerHTML = categoryFooter();
-  observeCategoryEnd();
-}
-
 // 和 UserSource.identity() 的前缀对齐。改了那边这里也要改。
 const IDENTITY_PREFIX = 'hgsrc:';
 
@@ -1865,420 +595,6 @@ function renderLibrary() {
   cover.hydrate();
 }
 
-// 外观。原来是一段说明 + 三张带副标题的卡片，现在压成一张卡里的一条分段控件：
-// 三个色块本身就是说明，选中态给实心描边 + 顶部一颗小勾，不靠文字确认。
-// 点一下整屏交叉淡化（setThemeMode 里的 View Transition），反馈直接落在屏幕上。
-function appearanceSection() {
-  const mode = themeMode();
-  const choices = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
-  return `<section class="settings-card" aria-label="外观">
-    <div class="settings-row is-static">
-      <span class="settings-icon">${icon('theme')}</span>
-      <span class="settings-body"><strong>外观</strong></span>
-    </div>
-    <div class="settings-seg" role="radiogroup" aria-label="界面主题">${choices.map(([value, label]) => `
-      <button type="button" role="radio" aria-checked="${mode === value}" class="settings-seg-item ${mode === value ? 'selected' : ''}" data-theme-mode="${value}">
-        <span class="theme-swatch swatch-${value}" aria-hidden="true"><i></i><b></b></span>
-        <span class="settings-seg-label">${label}</span>
-      </button>`).join('')}</div>
-  </section>`;
-}
-
-/**
- * 设置页的「版本与更新」一行。
- *
- * <p>热更那半截（界面资源包、待应用、需要新版 APK）2026-10-19 整块拆掉了：
- * 它的问题是**越级覆盖** —— 装一版带新界面的 APK 之后，设备上跑的仍然是旧热更包
- * 里的前端，而「关于」页的版本号完全看不出来，于是「我明明装了新版」和
- * 「怎么还是老样子」会同时成立。现在界面只有 APK 里那一份，装了什么就是什么。
- *
- * <p>剩下的只有 APK 更新：检查清单、下载、拉起安装器，都是原生 UpdateManager 在跑。
- */
-function updateSection() {
-  return `<section class="settings-card" aria-label="版本与更新">
-    <div class="settings-row is-static" id="update-check-area">
-      <button type="button" class="settings-icon" data-secret-entry aria-label="当前版本 ${esc(appVersion || '读取中')}">${icon('update')}</button>
-      <span class="settings-body"><strong>版本</strong><small>${appVersion ? `v${esc(appVersion)}` : '读取中…'}</small></span>
-      <span class="settings-tail" id="update-check-tail">${updateTailMarkup()}</span>
-    </div>
-  </section>`;
-}
-
-/**
- * 版本行右边那一格。
- *
- * <p>四种形态，宽度都控制在一颗胶囊 / 一个按钮之内，所以这一行的高度永远不变 ——
- * 整块 innerHTML 替换的话（提示句 / 进度条 / 按钮各一种高度），每换一次页面就抖一下。
- */
-function updateTailMarkup() {
-  const u = updateCheck;
-  if (u.phase === 'downloading') {
-    const pct = Math.min(100, Math.floor(u.progress));
-    const speed = u.progress < 100 ? fmtSpeed(updateSpeed.bps) : '';
-    return `<span class="update-progress"><span class="update-progress-bar"><i style="width:${pct}%"></i></span><small>${pct}%${speed ? ' · ' + speed : ''}</small></span>`;
-  }
-  if (u.phase === 'checking') return '<span class="settings-chip">检查中</span>';
-  // percent>=100（sha256 校验通过）后的过渡态：安装器由原生自动拉起，这里只说
-  // 一句话、不放按钮 —— 用户取消安装器回来时，看门狗/重检查会把状态收走。
-  if (u.phase === 'ready') return '<span class="settings-chip is-ok">更新包已就绪，正在打开安装程序…</span>';
-  if (u.phase === 'error') {
-    return `<button type="button" class="settings-mini" data-check-update="1">重试</button>`;
-  }
-  if (u.phase === 'available') {
-    const version = esc(u.info?.version || '');
-    return `<button type="button" class="settings-mini is-primary" data-download-update="1">更新到 v${version}</button>`;
-  }
-  if (u.phase === 'none') return '<span class="settings-chip is-ok">已是最新</span>';
-  return '<button type="button" class="settings-mini" data-check-update="1">检查</button>';
-}
-
-function renderSettings() {
-  const account = state.account;
-  const net = proxyChip();
-  const player = playerChip();
-  const historyCount = asArray(state.library?.progress).length;
-  const bookmarkCount = asArray(state.library?.bookmarks).length;
-
-  content.innerHTML = `<div class="settings-page">
-    <button type="button" class="listing-back" data-back="1">${icon('back')} 返回我的</button>
-    <h1>设置</h1>
-
-    <section class="settings-card" aria-label="内容">
-      ${settingsRow('data-source-settings="1"', 'source', '内容源', state.sourceName || '还没有源',
-        state.sourceName ? (state.sourceCount > 1 ? `${state.sourceCount} 个` : '已启用') : '未配置',
-        state.sourceName ? 'is-ok' : 'is-warn')}
-      ${settingsRow('data-market="1"', 'market', '源市场', '点一下换一个源', '', '')}
-    </section>
-
-    <section class="settings-card" aria-label="播放与网络">
-      ${settingsRow('data-proxy-settings="1"', 'proxy', '网络代理', '', net.text, net.tone)}
-      ${settingsRow('data-player-settings="1"', 'player', '播放器', '', player.text, player.tone)}
-    </section>
-
-    ${appearanceSection()}
-
-    <section class="settings-card" aria-label="账号">
-      ${settingsRow('data-account-management="1"', 'account', '账号',
-        account.loggedIn ? esc(account.username) : '登录后同步片单',
-        account.loggedIn ? '已登录' : '登录', account.loggedIn ? 'is-ok' : '')}
-    </section>
-
-    ${updateSection()}
-
-    ${window.__hgDebugBuild ? `<section class="settings-card" aria-label="诊断">
-      ${settingsRow('data-cover-diagnostics="1"', 'storage', '封面诊断', '观测集 · 最近失败 · 冻结中', 'debug', '')}
-    </section>` : ''}
-
-    <section class="settings-card" aria-label="片单与缓存">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('library')}</span>
-        <span class="settings-body"><strong>片单</strong><small>历史 ${historyCount} · 收藏 ${bookmarkCount}</small></span>
-        <span class="settings-tail">
-          <button type="button" class="settings-mini" data-clear="history" ${historyCount ? '' : 'disabled'}>清历史</button>
-          <button type="button" class="settings-mini" data-clear="bookmarks" ${bookmarkCount ? '' : 'disabled'}>清收藏</button>
-        </span>
-      </div>
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('storage')}</span>
-        <span class="settings-body"><strong>缓存</strong><small>目录、封面、接口响应</small></span>
-        <span class="settings-tail"><button type="button" class="settings-mini" data-clear="cache">清理</button></span>
-      </div>
-    </section>
-
-    <section class="settings-card is-danger" aria-label="恢复出厂设置">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('reset')}</span>
-        <span class="settings-body"><strong>恢复出厂设置</strong><small>退出登录，清空内容源、代理、片单和缓存</small></span>
-      </div>
-      <div class="settings-row is-action">
-        <button type="button" class="settings-danger-button" data-factory-reset="1">恢复出厂设置</button>
-      </div>
-    </section>
-  </div>`;
-}
-
-/**
- * 设置页的一行。整行是一个按钮：左边类别图标，中间标题，右边状态胶囊 + 箭头。
- *
- * 这里刻意不留说明段落 —— 原来每一块都是「h2 + 三行解释 + 按钮」，一屏塞不下，
- * 用户得读三段话才知道点哪儿。状态改用胶囊（已连接 / 未配置 / 硬解）直接说结论，
- * 解释挪进 aria-label 和二级页。
- */
-function settingsRow(attributes, iconName, title, sub, chip, tone) {
-  return `<button type="button" class="settings-row" ${attributes}>
-    <span class="settings-icon">${icon(iconName)}</span>
-    <span class="settings-body"><strong>${esc(title)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
-    <span class="settings-tail">${chip ? `<span class="settings-chip ${tone || ''}">${esc(chip)}</span>` : ''}${icon('chevron')}</span>
-  </button>`;
-}
-
-function renderPlayerSettings() {
-  const prefs = playerPrefs();
-  const info = state.nativeInfo;
-  // 这一页原来有四段解释（播放内核是什么、自动和软解的区别、缓存和抖动的关系、
-  // 手势怎么用），一屏全是字。现在每个开关都是一条分段控件 + 一句「这样会怎样」，
-  // 说明跟着当前选中项变 —— 用户读到的是后果，不是设计背景。
-  const decodeHint = prefs.decode === 'sw'
-    ? '所有片都走 CPU 解，最稳，但高清片更费电、更容易发热。'
-    : '先试硬件解码，花屏或只有声音没画面时自动换软解。';
-  const cacheHint = prefs.cache === 800 ? '起播最快，网络一抖就容易卡。'
-    : prefs.cache === 3000 ? '最抗抖动，但拖进度条要等更久才出画面。'
-      : '起播和抗抖动之间的折中，大多数情况够用。';
-  const seg = (key, items, current) => `<div class="settings-seg-control" role="radiogroup">${items.map(([value, label]) =>
-    `<button type="button" role="radio" aria-checked="${current === value}" class="settings-seg-pill ${current === value ? 'selected' : ''}" data-player-set="${key}:${value}">${label}</button>`).join('')}</div>`;
-
-  content.innerHTML = `<div class="settings-page">
-    <button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
-    <h1>播放器</h1>
-
-    <section class="settings-card" aria-label="刷视频">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('play')}</span>
-        <span class="settings-body"><strong>刷视频模式</strong><small>开启后点列表里的卡片进入抖音式上下滑刷视频，关闭则维持普通浏览。</small></span>
-      </div>
-      <div class="settings-row is-action">
-        ${seg('feedMode', [['0', '关'], ['1', '开']], feedModeEnabled() ? '1' : '0')}
-      </div>
-    </section>
-
-    <section class="settings-card" aria-label="解码">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('player')}</span>
-        <span class="settings-body"><strong>解码方式</strong><small>${esc(decodeHint)}</small></span>
-      </div>
-      <div class="settings-row is-action">
-        ${seg('decode', [['auto', '自动'], ['sw', '一律软解']], prefs.decode)}
-      </div>
-    </section>
-
-    <section class="settings-card" aria-label="缓存">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('storage')}</span>
-        <span class="settings-body"><strong>网络缓存</strong><small>${esc(cacheHint)}</small></span>
-      </div>
-      <div class="settings-row is-action">
-        ${seg('cache', [['800', '小'], ['1500', '中'], ['3000', '大']], String(prefs.cache))}
-      </div>
-    </section>
-
-    <section class="settings-card" aria-label="解码库状态">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('check')}</span>
-        <span class="settings-body"><strong>解码库</strong><small>${info == null ? '正在检测…' : info.native ? '内置 VLC 可用（' + esc(info.abi || 'arm64-v8a') + '）' : '这个安装包没带本机架构的解码库'}</small></span>
-        <span class="settings-tail"><span class="settings-chip ${info == null ? '' : info.native ? 'is-ok' : 'is-warn'}">${info == null ? '检测中' : info.native ? '可用' : '不可用'}</span></span>
-      </div>
-    </section>
-
-    <section class="settings-card" aria-label="手势">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('play')}</span>
-        <span class="settings-body"><strong>手势</strong><small>上下滑切集 · 左右滑拖进度 · 单击出控件</small></span>
-      </div>
-    </section>
-  </div>`;
-}
-
-function goPlayerSettings() {
-  if (state.route === 'player-settings') return;
-  if (state.route !== 'settings') goSettings();
-  state.playerReturn = captureScreen();
-  setRoute('player-settings');
-  renderPlayerSettings();
-  // 页面先用「正在检测…」渲染出来，探测结果回来再补一次 —— 不让这一页等 so 加载。
-  nativePlayerInfo().then(() => { if (state.route === 'player-settings') renderPlayerSettings(); });
-}
-
-// ── 封面诊断（方案 §4.5，2026-10-31）─────────────────────────────────
-//
-// 只回答一个问题：「此刻为什么没封面」。三块数据全来自 cover-diag 桥：
-// 观测集（哪些主机裸拉成功过、还信不信）、最近 20 条失败、冻结中的主机和剩余秒数。
-// 入口只在 debug 构建渲染（window.__hgDebugBuild，见 renderSettings）——
-// release 用户的界面上没有这一行，但桥命令本身两边的包都有（排障时可以 CDP 直调）。
-let coverDiagTimer = null;
-
-function goCoverDiagnostics() {
-  if (state.route === 'cover-diagnostics') return;
-  if (state.route !== 'settings') goSettings();
-  state.coverDiagReturn = captureScreen();
-  setRoute('cover-diagnostics');
-  renderCoverDiagnostics();
-  refreshCoverDiagnostics();
-  // 冻结剩余秒数会走，5 秒刷一轮足够看。离开页面由下一个 tick 自己收掉。
-  if (!coverDiagTimer) {
-    coverDiagTimer = setInterval(() => {
-      if (state.route !== 'cover-diagnostics') { clearInterval(coverDiagTimer); coverDiagTimer = null; return; }
-      refreshCoverDiagnostics();
-    }, 5000);
-  }
-}
-
-function refreshCoverDiagnostics() {
-  api('cover-diag').then(data => {
-    state.coverDiag = data;
-    if (state.route === 'cover-diagnostics') renderCoverDiagnostics();
-  }).catch(error => {
-    state.coverDiag = { error: error.message || '诊断数据拿不到' };
-    if (state.route === 'cover-diagnostics') renderCoverDiagnostics();
-  });
-}
-
-function renderCoverDiagnostics() {
-  const data = state.coverDiag || {};
-  const now = Date.now();
-  const observations = asArray(data.observations);
-  const failures = asArray(data.recentFailures);
-  const frozen = asArray(data.frozenHosts);
-  const observationRows = observations.length ? observations.map(one => {
-    const trusted = Boolean(one.trusted);
-    const age = Math.max(0, Math.round((now - Number(one.lastSeenAt || 0)) / 60000));
-    return `<div class="settings-row is-static"><span class="settings-body"><strong>${esc(one.host || '?')}</strong>
-      <small>成功 ${Number(one.ok || 0)} · 失败 ${Number(one.fail || 0)} · ${age} 分钟前命中</small></span>
-      <span class="settings-tail"><span class="settings-chip ${trusted ? 'is-ok' : 'is-warn'}">${trusted ? 'B 观测信任' : 'C 降级待验证'}</span></span></div>`;
-  }).join('') : '<div class="settings-row is-static"><span class="settings-body"><small>还没有观测记录 —— 名单内的封面不会进观测集，这是正常的。</small></span></div>';
-  const failureRows = failures.length ? failures.map(line => {
-    const parts = String(line).split('\t');
-    const at = Number(parts[0]) ? new Date(Number(parts[0])).toLocaleTimeString() : '?';
-    return `<div class="cover-diag-failure"><span class="cover-diag-time">${esc(at)}</span><span>${esc(parts.slice(1).join(' ') || line)}</span></div>`;
-  }).join('') : '<div class="settings-row is-static"><span class="settings-body"><small>最近没有失败。</small></span></div>';
-  const frozenRows = frozen.length ? frozen.map(one => {
-    const left = Math.max(0, Math.ceil((Number(one.until || 0) - now) / 1000));
-    return `<div class="settings-row is-static"><span class="settings-body"><strong>${esc(one.host || '?')}</strong><small>网络类失败后的 45 秒冻结</small></span>
-      <span class="settings-tail"><span class="settings-chip is-warn">剩 ${left}s</span></span></div>`;
-  }).join('') : '<div class="settings-row is-static"><span class="settings-body"><small>没有冻结中的主机。</small></span></div>';
-  content.innerHTML = `<div class="settings-page">
-    <button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
-    <h1>封面诊断</h1>
-    ${data.error ? `<section class="settings-card is-danger"><div class="settings-row is-static"><span class="settings-body"><strong>诊断数据拿不到</strong><small>${esc(data.error)}</small></span></div></section>` : ''}
-    <section class="settings-card" aria-label="观测集">
-      <div class="settings-row is-static"><span class="settings-body"><strong>观测集</strong><small>裸拉成功进来的图床主机（B 档），上限 32 条、7 天未命中过期</small></span></div>
-      ${observationRows}
-    </section>
-    <section class="settings-card" aria-label="冻结中">
-      <div class="settings-row is-static"><span class="settings-body"><strong>冻结中的主机</strong><small>一次失败冻结 45 秒，期满自动重试</small></span></div>
-      ${frozenRows}
-    </section>
-    <section class="settings-card" aria-label="最近失败">
-      <div class="settings-row is-static"><span class="settings-body"><strong>最近失败</strong><small>最多 20 条，新在前（本地记录，不上报）</small></span></div>
-      <div class="cover-diag-failures">${failureRows}</div>
-    </section>
-  </div>`;
-}
-
-function renderAccountManagement() {
-  const account = state.account;
-  content.innerHTML = `<div class="settings-page account-page"><button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button><h1>账号管理</h1>
-    ${account.loggedIn ? `<section class="account-identity"><img src="${esc(account.avatar || 'user.svg')}" alt=""><div><strong>${esc(account.username)}</strong><span>已登录应用账号</span></div></section>
-      <section class="settings-account"><h2>个人资料</h2><button type="button" data-choose-avatar="1">从相册更换头像</button></section>
-      <section class="settings-account"><h2>修改密码</h2><p>先验证旧密码，再设置至少 8 位的新密码。</p>
-        <form id="password-form" class="password-form">
-          <label for="old-password">旧密码</label><input id="old-password" type="password" autocomplete="current-password" required>
-          <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" minlength="8" required>
-          <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="8" required>
-          <p id="password-error" class="auth-error" role="alert" hidden></p><button type="submit">确认修改</button>
-        </form></section>
-      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>` : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>`}</div>`;
-}
-
-// ── 恢复出厂设置 ──────────────────────────────────────────────────────
-//
-// 「像刚装好一样」拆开是四件事：没有登录、没有片单、没有缓存、没有源。账号本身
-// 和云端的片单不动 —— 重新登录还能拿回来。
-//
-// 顺序是硬要求：
-//   ① 先退出登录。ParseUser 的当前用户活在**内存**里，而重启走的是 Activity 重建、
-//      进程不死；MainActivity 在 onCreate 里照样能从它拿到 objectId，界面照样是
-//      登录态。所以「把盘上那份账号文件删掉」不等于退出登录，必须让 logout 真的
-//      跑完（这正是它排在清盘前面的原因，而不是反过来）。
-//   ② 再让 Java 清盘（__source:reset）：源、片单、代理、头像、缓存目录，外加 WebView
-//      的 Cookie —— HttpOnly 的 Cookie 前端看不见也删不掉，只有 CookieManager 够得着。
-//      这一步又必须在①之后：清盘会把 cacheDir 端掉，而 Parse 的登录态就在那底下，
-//      先清它就等于让①没得退。
-//   ③ 然后清前端自己这份（localStorage 为主）。排在②之后才有效 —— 反过来的话，
-//      ②里那次 cacheDir 清理正好会抽掉③还在写的文件。
-//   ④ 最后重启。「配置」是 MainActivity.onCreate 那条链里读的，源没了，重进来的
-//      那一屏就是「设置源」，和第一次装好打开时一模一样。
-async function runFactoryReset(button) {
-  const accepted = await askConfirmation('恢复出厂设置',
-    '退出登录，并清掉这台设备上的收藏、观看历史、内容缓存、内容源和代理。清完会重启，回到刚装好、还没填源的样子（要重新填一次源地址）。账号本身和云端片单不受影响。',
-    '确认重置');
-  if (!accepted) return;
-
-  const original = button.textContent;
-  button.disabled = true;
-  button.classList.add('is-loading');
-  button.textContent = '正在重置…';
-  try {
-    // ① 退出登录。离线时 Parse 的登出要等它自己的超时，而后面三步全是本地操作，
-    //    没理由陪着一起等 —— 给它封个顶：只有**明确回来了**才算退干净，超时（undefined）
-    //    和报错（false）都当没退，下一次启动补（finishResetLogout）。
-    let loggedOut = true;
-    if (state.account.loggedIn) {
-      loggedOut = await settleWithin(api('logout').then(() => true).catch(() => false), 6000) === true;
-    }
-    // ② Java 清盘
-    await sourceCommand('reset');
-    // ③ 前端存储
-    await wipeWebStorage();
-    // ④ 没退干净的记一笔给下一次启动（必须在③之后写），然后重启
-    if (!loggedOut) {
-      try { localStorage.setItem(RESET_FLAG, String(Date.now())); } catch (error) {}
-    }
-    toast('已恢复出厂设置，正在重启…');
-    restartAfterSource(() => { location.reload(); });
-  } catch (error) {
-    console.log('[reset] 重置中断：' + (error.message || error));
-    toast('重置没做完：' + (error.message || error), true);
-    button.disabled = false;
-    button.classList.remove('is-loading');
-    button.textContent = original;
-  }
-}
-
-/** 给一个动作封顶：到点就往下走，不管它做没做完。做没做完由调用方自己判断。 */
-function settleWithin(promise, ms) {
-  return Promise.race([promise, new Promise(resolve => window.setTimeout(resolve, ms))]);
-}
-
-/**
- * 前端这一侧的存储。Java 那边清的是 Cookie 和 DOM storage（见 source 桥的 reset 指令），
- * 这里把页面自己看得见的全部清空 —— 重点是 localStorage：片单、接口缓存、
- * 首页骨架屏、缓存作用域、倍速档位，全在它里面。
- *
- * Cache Storage 和 IndexedDB 现在没人用，但「像刚装好一样」要成立，就不能按
- * 「我猜没用到」来清；两个 API 在某些 WebView 上会缺席，各自包一层。
- */
-async function wipeWebStorage() {
-  try { localStorage.clear(); } catch (error) {}
-  try { sessionStorage.clear(); } catch (error) {}
-  try {
-    document.cookie.split(';').forEach(item => {
-      const name = item.split('=')[0].trim();
-      if (name) document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
-    });
-  } catch (error) {}
-  try { await Promise.all((await caches.keys()).map(name => caches.delete(name))); } catch (error) {}
-  try {
-    const databases = await indexedDB.databases();
-    (databases || []).forEach(db => { if (db && db.name) indexedDB.deleteDatabase(db.name); });
-  } catch (error) {}
-}
-
-/**
- * 上一次恢复出厂设置如果没能当场退出登录（离线时网络那一截要等超时），这里补一刀。
- * 标记读一次就删 —— 它记的是「还有件事没干完」，不是配置。
- *
- * 为什么不能省：登出没回来，内存里那个 ParseUser 就还在；Activity 重建之后界面
- * 照样是登录态、只是片单空了 —— 「恢复出厂设置」这句承诺就不成立。
- */
-function finishResetLogout() {
-  let pending = '';
-  try { pending = localStorage.getItem(RESET_FLAG) || ''; } catch (error) {}
-  if (!pending) return;
-  try { localStorage.removeItem(RESET_FLAG); } catch (error) {}
-  console.log('[reset] 上一次重置的登出没跑完，补一次');
-  api('logout').then(setAccount).catch(() => {});
-}
-
 // ---- 搜索历史 -------------------------------------------------------------
 //
 // 关键词住在 localStorage 的 hgpref: 命名空间，跟主题、播放偏好同一层：
@@ -2299,38 +615,8 @@ const searchHistoryClear = document.getElementById('search-history-clear');
 // 「我的」那一栏的搜索框搜的是本机片单，不该往搜索历史里塞。
 const LIBRARY_ROUTES = ['library', 'settings', 'account-management'];
 
-
-// 面板跟搜索框**一样长**：左边从搜索框左边缘起，右边到搜索框右边缘，
-// 顶在搜索框下面 8px。
-//
-// 不写死像素，现量 searchForm 的 rect。原因有两个：
-//   · 搜索框左边缘不是固定的 18px —— header 里还站着头像（「我的」那几屏
-//     右侧还多一个齿轮），搜索框的起点随这些按钮走；写死就会从头像底下开始，
-//     整块比搜索框宽出一个头像的身位。
-//   · 状态栏高度、dp、屏宽各家机器都不一样，量出来最省事。
-// 换台机器、转屏、系统字体变化都不用再调这行数。
-
-
-// 面板开着就跟着数据一起变；关着就别自作主张把它弹出来。
-
-
-// 输入框里出现字了就收起面板，清空之后（光标还在框里）再放出来。
-
-
-/**
- * 网格位上的骨架卡。分类页 / 标签页 / 搜索页加载时都用这个。
- *
- * 首页那块整套 skeleton-home 是「大图 + 一行卡」，而这三处是纯网格 —— 用首页那套
- * 会画出一个不属于这里的横幅位。
- */
-
-// 重试的统一入口：错误页按钮和自动重试都走这里，保证语义一致。
-
 // 网络类错误的判定和展示是两件事，分开。
 const NETWORK_ERROR_RE = /站点连接失败|站点请求失败|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeoutexception|timed? out|network is unreachable|connection reset|connection refused|网络|连接失败|无法连接/i;
-
-// 把桥上抛上来的原始错误翻译成人话。原文太技术（「接口响应缺少 data」「HTTP 404」），
-// 直接糊用户一脸没有信息量；原文收进小字里，排查时还有得看。
 
 const ERROR_ICONS = {
   network: '<svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><path d="m12 24 6-5 6 5 6-5 6 5"/></svg>',
@@ -2343,27 +629,7 @@ const ERROR_ICONS = {
 // 只对安全页面（首页/分类/标签这类）补刀；详情和搜索有自己的重试节奏，不掺和。
 const errorAutoRetry = { timer: 0 };
 
-
-let viewEnterTimer;
-/**
- * 切页的入场动画 —— **已停用**（2026-10-19）。
- *
- * <p>它原来是每次路由变化都给 {@code #content} 的子元素挂一段 0.4s 的
- * {@code view-enter}（从 opacity 0 平移 14px 浮上来）。三个问题叠在一起：
- *
- * <ol>
- *   <li>内容要花 400ms 才「到位」，点一下之后眼睛看着它慢慢浮，体感就是迟滞；</li>
- *   <li>为了能重启动画，连点时每次都要 {@code void app.offsetWidth} ——
- *       那是一次**强制同步布局**，正好发生在用户刚点下去、最不该卡的那一帧；</li>
- *   <li>连点 N 次就有 N 段动画排着队，屏幕上同时有好几层在动。</li>
- * </ol>
- *
- * <p>切页要的是「立刻到位」。淡入留给详情页那种真正的转场（card-transition 管）。
- */
-
-
 function isRootColumn() { return ['home', 'category', 'library'].includes(state.route); }
-
 
 window.hgPredictiveBackStart = fromRight => {
   clearPredictivePreview();
@@ -2472,17 +738,6 @@ window.hgPredictiveBackCommit = () => {
 };
 
 /**
- * 换底部高亮。
- *
- * `keepState` 是给「折叠面板里换分类」用的：那种场景是从分类页**内部**切换，
- * 用户没有离开当前滚动位置，所以不能顺手把折叠面板收掉、把滚动条弹回顶部 ——
- * 那会让他在第八十部作品上点一下「AI」，回来发现位置没了。
- *
- * 但**高亮必须跟着换**。原来这个函数被整个跳过（`if (!keepCompact) setNav(tab)`），
- * 于是折叠面板里点分类，页面内容换了、底部还亮着上一个 tab —— 就是
- * 「页面换过去了按钮没换过去」。
- */
-/**
  * 源连不上时的冷却窗口。
  *
  * <p>2026-10-19 实测：手机网络到 {@code api.agedm.io} 的 HTTPS 在 TLS 之后被掐
@@ -2515,48 +770,10 @@ const NET_COOLDOWN_MS = 60000;
 let warmupTimer = 0;
 let warming = false;
 
-
-/**
- * 把「当前选中哪个子分类」立刻画到界面上。
- *
- * <p>这件事原来只发生在 {@code renderCategory()} 生成 HTML 的那一刻。于是有缓存时
- * 点下去就有反馈（几百毫秒内重画），**没缓存时走进度条分支、不重建 DOM，子 tab 的
- * 高亮就一直停在旧的那个**，直到 1.5 秒后数据回来。
- *
- * <p>用户看到的：点了「运动」，那一排还是「搞笑」亮着，页面也没动 —— 判断成「没点中」，
- * 再点一次。连点几次之后彻底分不清自己在哪一屏。所谓「连续点击很卡」，核心是这个地方。
- *
- * <p>所以选中态必须跟手：切换时同步改 class，与数据到不到无关。
- */
-
-
-/**
- * 分类切换时的顶栏进度条。
- *
- * <p>只做视觉，不挡交互：内容仍然是上一屏，用户还能继续滑动、还能再点一次。
- * 这比「把整屏清成骨架屏」好一个量级 —— 后者在 1.5 秒里什么都点不了，
- * 用户对「卡」的全部感受就来自那一段。
- */
-
-/**
- * 手指一落下就把底部高亮换过去。
- *
- * <p>为什么不用 click：click 要等 touchend 之后（实测 4ms，本身不慢），但它排在
- * 整个页面共用的事件处理器最后面 —— 那个处理器要从上到下走几十个 {@code closest()}
- * 才轮到 `[data-nav]`。主线程只要在忙（封面解密回来的那一批回调），这段排队就会
- * 变成肉眼可见的「按下去按钮不动」。
- *
- * <p>pointerdown 比 click 早一个阶段（手指按下就发），而且这里只改一个 class，
- * 不进任何网络/渲染路径。真正切页仍然由后面的 click → tapDock → goXxx 完成，
- * 所以按下划走也不会误导航 —— 最多留下一格高亮，下一次导航自己会纠正。
- */
-
-
 // 详情请求的统一入口：同 id 在飞请求直接复用，成功后**无条件**落缓存 ——
 // 原来写缓存在「用户还停在详情页」的判断里，等不及退出来，这次抓取就白跑了，
 // 再进去还是从零等。预取（pointerdown）和 goDetail 都走这里。
 const detailInflight = new Map();
-
 
 window.hgBack = () => {
   // 源设置页挡在最前面。这里必须 return true（告诉 Java「我处理了」）而不是
@@ -2624,261 +841,8 @@ window.hgResume = () => {
   if (state.route === 'library') goLibrary(state.libraryTab);
   if (state.route === 'home') refreshHomeHistory();
   if (state.route === 'detail' && state.detail) {
-    // 回包可能晚于用户离开详情页（桥池被慢请求占满时要排队）。没有守卫的话
-    // renderDetail() 会把详情页盖到当前路由上；catch 也不能省，失败即 unhandled rejection。
-    const token = routeToken;
-    api('bookmark-state', { id: state.detail.id })
-      .then(value => {
-        if (token !== routeToken || state.route !== 'detail') return;
-        state.bookmarked = value;
-        renderDetail();
-      })
-      .catch(() => {});
+    readBookmark(state.detail.id);
   }
-};
-
-// ── 刷视频模式：原生 → 前端 的钩子（契约 H-2 / H-4）──────────────────────
-// 原生反射调用这几个 window 函数（evaluateJavascript，同 hgResume 模式）。
-// 前端负责「拉页 → 交回原生」「进详情」；真正的 append/newItemRangeInserted 由原生做。
-//
-// H-2 续页：原生滑近尾且 hasMore 时调 __hgNativeFeedMore(listToken, fromIndex)。
-//   前端按 listToken 找到当前 feedContext，拉下一页 → appendFeedItems 追加（去重）
-//   → 调 __hgNativeFeedAppend(listToken, itemsJson, hasMore) 把增量交回原生。
-//   原生校验 listToken 仍一致才 append（防串台）。同一 listToken 的续页请求做去重，
-//   避免原生反复触发时并发拉同一页。
-const feedMoreInflight = new Set();
-
-// 拉下一页原始 items[]（按来源调对应 api）。返回 { raw, nextPage }。
-async function fetchFeedNextPage(context) {
-  if (!context || context.nextPage == null) return { raw: [], nextPage: null };
-  const page = context.nextPage;
-  if (context.kind === 'category') {
-    const fresh = await api('category', { id: context.id, page });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  if (context.kind === 'listing') {
-    const fresh = await api(context.pageKind, { page, slug: context.slug, label: context.label });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  if (context.kind === 'search') {
-    const fresh = await api('search', { query: context.query, page });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  return { raw: [], nextPage: null };
-}
-
-window.__hgNativeFeedMore = (listToken, fromIndex) => {
-  const context = state.feedContext;
-  // listToken 对不上 = 已经不是这次会话了（换过列表/退出过），丢弃。
-  if (!context || String(context.listToken) !== String(listToken)) return;
-  if (!context.hasMore || context.nextPage == null) {
-    // 没有更多了：明确告诉原生 hasMore=false，让它停止再触发。
-    if (typeof window.__hgNativeFeedAppend === 'function') {
-      window.__hgNativeFeedAppend(String(listToken), '[]', false);
-    }
-    return;
-  }
-  const guard = String(listToken) + ':' + context.nextPage;
-  if (feedMoreInflight.has(guard)) return;   // 同一页已在拉，别并发重复
-  feedMoreInflight.add(guard);
-  fetchFeedNextPage(context).then(({ raw, nextPage }) => {
-    // 回包期间会话可能已被替换 —— 再核一次 listToken。
-    if (!state.feedContext || String(state.feedContext.listToken) !== String(listToken)) return;
-    const added = window.HGFeed.appendFeedItems(context, raw, nextPage);
-    const itemsJson = JSON.stringify(added);
-    if (typeof window.__hgNativeFeedAppend === 'function') {
-      window.__hgNativeFeedAppend(String(listToken), itemsJson, Boolean(context.hasMore));
-    } else {
-      console.log('[feed] 原生未提供 __hgNativeFeedAppend，续页增量未送达：' + added.length + ' 条');
-    }
-  }).catch(error => {
-    console.log('[feed] 续页失败：' + (error && error.message ? error.message : error));
-  }).then(() => {
-    feedMoreInflight.delete(guard);
-  });
-};
-
-// H-2 交回口：前端把续页增量写进 window.__hgNativeFeedQueue[listToken]，原生
-// （VlcPlayerActivity.maybeRequestMoreFeed）轮询读这个队列（读后 delete 并自解析），
-// 拿到 {items:[...], hasMore:bool} 才 append。**必须由前端实现并写队列** —— 原生
-// 不注入本函数，只读队列；写成空占位会让原生永远轮询读不到 → 滑到底不续页。
-// items 是【新增条目数组】，hasMore 是布尔；写对象（不是字符串），原生自己 JSON.stringify。
-window.__hgNativeFeedAppend = function (listToken, itemsJson, hasMore) {
-  try {
-    var items = JSON.parse(itemsJson || '[]');
-    window.__hgNativeFeedQueue = window.__hgNativeFeedQueue || {};
-    window.__hgNativeFeedQueue[String(listToken)] = { items: items, hasMore: !!hasMore };
-  } catch (e) {
-    window.__hgNativeFeedQueue = window.__hgNativeFeedQueue || {};
-    window.__hgNativeFeedQueue[String(listToken)] = { items: [], hasMore: false };
-  }
-};
-
-// ── 迭代2-B：原生右侧「收藏★」的前端钩子（与 rev-m2m3 约定，同步返回布尔）──
-// 原生用 askPageOnce 同步 evaluateJavascript 取值，所以这两个钩子**必须同步返回
-// 布尔**（不能 Promise）。查收藏是异步 api，这里维护 window.__hgFeedBookmarkCache
-// （id → bool）作同步读源：拉起竖滑时后台预热、命中即用、未命中返回 false 并后台补查。
-// 缓存/就绪集都挂 window（跨 Activity 存活）。
-window.__hgFeedBookmarkCache = window.__hgFeedBookmarkCache || {};   // id → 是否已收藏
-window.__hgFeedBookmarkReadySet = window.__hgFeedBookmarkReadySet || {};   // id → 缓存是否已就绪
-
-// 后台查一条收藏状态写缓存。返回 Promise（调用方可不 await）。
-function warmFeedBookmark(id) {
-  const key = String(id);
-  if (window.__hgFeedBookmarkReadySet[key]) return Promise.resolve(window.__hgFeedBookmarkCache[key]);
-  return api('bookmark-state', { id: key }).then(value => {
-    // api('bookmark-state') 可能返回 bool 或 {bookmarked}，两种都认。
-    const on = (value && typeof value === 'object') ? Boolean(value.bookmarked) : Boolean(value);
-    window.__hgFeedBookmarkCache[key] = on;
-    window.__hgFeedBookmarkReadySet[key] = true;
-    return on;
-  }).catch(() => false);
-}
-
-// 预热：把起点及相邻若干条的收藏状态后台查好（原生滑到附近时缓存已就绪）。
-// 由 feed-player 的 openFeedList 在挂上 state.feedContext 后调用。
-window.__hgFeedWarmBookmarks = function (items, startIndex) {
-  const list = asArray(items);
-  const start = Math.max(0, Number(startIndex) || 0);
-  const end = Math.min(list.length, start + 6);            // 起点往后 6 条足够覆盖先刷的几条
-  for (let i = start; i < end; i += 1) {
-    if (list[i] && list[i].id != null) warmFeedBookmark(list[i].id);
-  }
-};
-
-// 原生进入某条时同步问：该视频是否已收藏。缓存未命中 → 返回 false 并后台补查
-// （下一次 activate 或延后复读就能拿到真值）。
-window.__hgFeedBookmarkState = function (id) {
-  const key = String(id);
-  if (window.__hgFeedBookmarkReadySet[key]) return Boolean(window.__hgFeedBookmarkCache[key]);
-  warmFeedBookmark(key);                                    // 补查，不阻塞本次同步返回
-  return Boolean(window.__hgFeedBookmarkCache[key]);        // 未就绪时是 false/undefined → false
-};
-
-// 原生进入某条时同步问：该 id 的收藏缓存是否已就绪（'true'/'false' 字符串亦可）。
-// 原生据此决定「直接用 state」还是「约 250ms 后复读一次 state」。
-window.__hgFeedBookmarkReady = function (id) {
-  return Boolean(window.__hgFeedBookmarkReadySet[String(id)]);
-};
-
-// 原生点「收藏★」时同步切换：乐观翻转缓存并同步返回新布尔；后台发 api('bookmark')，
-// 成功用服务端值覆盖、失败回滚。detail 从 feedContext 条目组最小载荷；拿不到就查详情。
-window.__hgFeedToggleBookmark = function (id) {
-  const key = String(id);
-  const before = Boolean(window.__hgFeedBookmarkCache[key]);
-  const next = !before;
-  // 乐观更新：立刻让原生星标跟着翻，不等网络。
-  window.__hgFeedBookmarkCache[key] = next;
-  window.__hgFeedBookmarkReadySet[key] = true;
-  const item = (state.feedContext && Array.isArray(state.feedContext.items))
-    ? state.feedContext.items.find(entry => String(entry.id) === key) : null;
-  const detail = item
-    ? {
-        id: key,
-        title: item.title || '',
-        cover: item.cover || '',
-        source: item.source || window.HG_SOURCE_KEY || ''
-      }
-    : null;
-  const run = detail
-    ? api('bookmark', detail)
-    : api('detail', { id: key }).then(real => api('bookmark', real));
-  run.then(value => {
-    const on = (value && typeof value === 'object') ? Boolean(value.bookmarked) : Boolean(value);
-    // 服务端返回的才是真相（比如删除后返回 false），覆盖乐观值。
-    window.__hgFeedBookmarkCache[key] = on;
-    window.__hgFeedBookmarkReadySet[key] = true;
-    // 若此刻正停在原生竖滑，把最终值同步给原生刷新星标（原生提供则调）。
-    if (typeof window.__hgNativeBookmarkUpdated === 'function') {
-      try { window.__hgNativeBookmarkUpdated(key, on); } catch (ignored) {}
-    }
-  }).catch(() => {
-    // 失败回滚缓存，下一次 __hgFeedBookmarkState 复读会纠正星标。
-    window.__hgFeedBookmarkCache[key] = before;
-  });
-  return next;      // 同步返回切换后的新布尔（原生立即更新星标）
-};
-
-// ── 迭代2-C：原生圆形封面头像的解密数据钩子（与 rev-m2m3 约定，同步返回字符串）──
-// 原生 askPageOnce 同步取值，所以 __hgFeedCoverData(id) **必须同步返回字符串**：
-//   已就绪 → 'data:image/...;base64,...'；未就绪/无封面/解密失败 → ''（原生兜纯色圆）。
-// 解密是异步（cover.get(url) → api('cover') → Java 解密），故用缓存：
-//   window.__hgFeedCoverCache[id] = 'data:...' | ''（只存有效 data: 串）
-//   window.__hgFeedCoverReadySet[id] = true（该 id 已解过一次，命中即用）
-// 拉起竖滑时后台预热起点+后几条，尽量让原生首次 activate 即命中。
-window.__hgFeedCoverCache = window.__hgFeedCoverCache || {};    // id → dataStr
-window.__hgFeedCoverReadySet = window.__hgFeedCoverReadySet || {}; // id → 是否已解过
-
-// 从 feedContext 取某 id 的封面 url（找不到返回 ''）。
-function feedCoverUrlOf(id) {
-  const list = state.feedContext && Array.isArray(state.feedContext.items) ? state.feedContext.items : [];
-  const item = list.find(entry => String(entry.id) === String(id));
-  return item ? String(item.cover || '') : '';
-}
-
-// 后台解一条封面写缓存。返回 Promise（调用方可不 await）。
-function warmFeedCover(id) {
-  const key = String(id);
-  if (window.__hgFeedCoverReadySet[key]) return Promise.resolve(window.__hgFeedCoverCache[key] || '');
-  const url = feedCoverUrlOf(key);
-  if (!url) { window.__hgFeedCoverReadySet[key] = true; window.__hgFeedCoverCache[key] = ''; return Promise.resolve(''); }
-  // 复用 cover.js 的解密实例：内部 api('cover',{url}) → Java 解密 → data:；带去重与重试。
-  const p = (typeof cover !== 'undefined' && cover && typeof cover.get === 'function')
-    ? cover.get(url)
-    : api('cover', { url });
-  return p.then(data => {
-    const text = String(data || '');
-    // 只认 data: 开头的（Java 解密成功产物）；兜底原址 http(s) 原生解不了，当未就绪存 ''。
-    const ok = /^data:image\//i.test(text) ? text : '';
-    window.__hgFeedCoverCache[key] = ok;
-    window.__hgFeedCoverReadySet[key] = true;
-    return ok;
-  }).catch(() => {
-    window.__hgFeedCoverCache[key] = '';
-    window.__hgFeedCoverReadySet[key] = true;   // 失败也算解过一次，别每次 activate 都重解
-    return '';
-  });
-}
-
-// 预热：起点及后若干条的封面（与 __hgFeedWarmBookmarks 同一起点节奏）。
-window.__hgFeedWarmCovers = function (items, startIndex) {
-  const list = asArray(items);
-  const start = Math.max(0, Number(startIndex) || 0);
-  const end = Math.min(list.length, start + 6);
-  for (let i = start; i < end; i += 1) {
-    if (list[i] && list[i].id != null) warmFeedCover(list[i].id);
-  }
-};
-
-// 原生进入某条时同步取封面 data；未就绪返回 '' 并后台补解（下次复读命中）。
-window.__hgFeedCoverData = function (id) {
-  const key = String(id);
-  if (window.__hgFeedCoverReadySet[key]) return String(window.__hgFeedCoverCache[key] || '');
-  warmFeedCover(key);                                  // 补解，不阻塞本次同步返回
-  return String(window.__hgFeedCoverCache[key] || ''); // 未就绪 → ''
-};
-
-// 该 id 封面缓存是否已就绪：'true'/'false' 字符串（原生据此决定是否 300ms 复读）。
-window.__hgFeedCoverReady = function (id) {
-  return Boolean(window.__hgFeedCoverReadySet[String(id)]);
-};
-
-// H-4 进详情：原生调 hgFeedOpenDetail(id)。前端进详情，并记下来源上下文以便返回续刷。
-window.hgFeedOpenDetail = (id) => {
-  const context = state.feedContext;
-  // 把起点 index 对齐到被点开的那条（原生可能滑到了别的条才点头像），
-  // rememberFeedReturnContext 读的是 state.feedIndex，返回续刷就回到这一条。
-  if (context && Array.isArray(context.items)) {
-    const at = context.items.findIndex(entry => String(entry.id) === String(id));
-    if (at >= 0) state.feedIndex = at;
-  }
-  // 落盘记「从竖滑进的详情」：app-route.js 的 rememberFeedReturnContext 会写
-  // state.feedReturnContext（完整快照）到 localStorage，抗 Activity/进程回收。
-  // 返回时 hgBack 的 detail 分支调 takeFeedReturnContext() 取回并续刷。
-  if (typeof rememberFeedReturnContext === 'function') rememberFeedReturnContext(id);
-  // 进详情会离开竖滑（原生保活或退出），先把 feed 态收干净再进详情。
-  feedPlayer.cleanup();
-  goDetail(id);
 };
 
 // ---- 竖屏沉浸流：一屏一集，上下滑切换，自动续播 ----
@@ -2893,12 +857,6 @@ const feedPlayer = window.HGFeedPlayer.create({
   playerCommand,
   renderDetail, goHome, updateBackEnabled
 });
-
-// openPlayer() 已删除（2026-10-16）。它是接原生 PlayerActivity 的入口，
-// 而那个类连同 59 个附属类一起摘掉了（63 个文件 660KB），播放走 feedFrom()。
-// 桥动作 open-player 在 Java 侧还留着编号（packed-switch 的索引不能动），
-// 但 body 已收成空返回，所以就算有人再调也不会启动任何 Activity。
-
 
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -3154,10 +1112,15 @@ document.addEventListener('submit', async event => {
   if (newPassword !== repeated) { error.textContent = '两次输入的新密码不一致'; error.hidden = false; return; }
   if (newPassword === oldPassword) { error.textContent = '新密码不能与旧密码相同'; error.hidden = false; return; }
   button.disabled = true;
-  try { setAccount(await api('change-password', { oldPassword, newPassword })); toast('密码已修改'); }
+  const generation = accountGeneration;
+  try {
+    const profile = await api('change-password', { oldPassword, newPassword });
+    if (generation !== accountGeneration) return;
+    setAccount(profile);
+    toast('密码已修改');
+  }
   catch (failure) { error.textContent = failure.message || '修改失败，请稍后重试'; error.hidden = false; button.disabled = false; }
 });
-
 
 document.addEventListener('click', async event => {
   const campaignButton = event.target.closest('[data-open-campaign]');
@@ -3180,8 +1143,6 @@ document.addEventListener('click', async event => {
     checkAppUpdate();
     return;
   }
-  // data-secret-entry（设置页的版本图标）：连点进私密库的入口删了，
-  // handleVersionTap 一并删掉。按钮还在渲染，点击落到底就是无操作。
   if (event.target.closest('[data-account-management]')) { goAccountManagement(); return; }
   if (event.target.closest('[data-proxy-settings]')) { goProxySettings(); return; }
   if (event.target.closest('[data-player-settings]')) { goPlayerSettings(); return; }
@@ -3417,7 +1378,8 @@ document.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('[data-sync-now]')) {
-    try { await api('sync'); state.library = await api('library'); toast('片单已同步'); }
+    const generation = accountGeneration;
+    try { await api('sync'); if (generation === accountGeneration && await refreshLibrary()) toast('片单已同步'); }
     catch (error) { toast(`同步失败：${error.message}`, true); }
     return;
   }
@@ -3429,8 +1391,11 @@ document.addEventListener('click', async event => {
     button.setAttribute('aria-busy', 'true');
     button.textContent = '正在退出…';
     try {
-      setAccount(await api('logout'));
-      state.library = await api('library');
+      const generation = accountGeneration, token = routeToken, route = state.route;
+      const profile = await api('logout');
+      if (generation !== accountGeneration) return;
+      setAccount(profile);
+      if (token !== routeToken || route !== state.route) return;
       setRoute('settings'); renderSettings();
       toast('已退出登录');
     }
@@ -3504,9 +1469,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('[data-play]')) { feedFrom(state.detail?.id ?? state.sourceItem?.id, 1); return; }
   if (event.target.closest('[data-bookmark]')) {
     if (!state.detail) return;
-    try { state.bookmarked = await api('bookmark', state.detail); renderDetail(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
-    catch (error) { toast(error.message, true); }
-    return;
+    return toggleBookmark(state.detail.id, state.detail, true).done;
   }
   if (event.target.closest('[data-retry-category]')) { state.category.error = false; loadMoreCategory(); return; }
   const more = event.target.closest('[data-more]');
@@ -3530,13 +1493,18 @@ document.addEventListener('click', async event => {
       toast('内容缓存已清空');
     } else if (clear.dataset.clear === 'history' || clear.dataset.clear === 'bookmarks') {
       const history = clear.dataset.clear === 'history';
-      const routeAtClick = state.route;
+      const generation = accountGeneration;
       if (!await askConfirmation(history ? '清空观看历史' : '清空我的收藏', history ? '所有观看记录会被删除，我的收藏会保留。' : '所有收藏作品会被移除，观看历史会保留。')) return;
-      await api(history ? 'clear-history' : 'clear-bookmarks');
-      state.library = await api('library');
-      // await 期间可能已经离开设置页，别把设置页盖到新路由上。
-      if (state.route === routeAtClick) renderSettingsKeepScroll();
+      if (generation !== accountGeneration) return;
+      try { await api(history ? 'clear-history' : 'clear-bookmarks'); }
+      catch (error) { if (generation === accountGeneration) toast(error.message, true); return; }
+      if (generation !== accountGeneration) return;
+      if (!history) invalidateBookmarks();
+      if (state.library) state.library[history ? 'progress' : 'bookmarks'] = [];
+      if (!history && state.route === 'detail') renderDetail();
+      repaintLibrary();
       toast(history ? '观看历史已清空' : '收藏已清空');
+      await refreshLibrary().catch(() => {});
     }
   }
 });
@@ -3585,7 +1553,7 @@ content.addEventListener('touchcancel', () => {
 
 api('app-version').then(info => {
   // 2026-10-31 起返回 {version, debug}（debug 给「封面诊断」入口做显隐）。
-  // 兼容一下旧形状（裸字符串），热更停用后这段兜底只是防御。
+  // 兼容只返回版本号字符串的宿主。
   const payload = (info && typeof info === 'object') ? info : { version: info };
   appVersion = String(payload.version || '');
   window.__hgDebugBuild = Boolean(payload.debug);
@@ -3594,15 +1562,6 @@ api('app-version').then(info => {
   // debug 构建补渲染设置页：首画时 app-version 多半还没回来，诊断行会缺席。
   if (window.__hgDebugBuild && state.route === 'settings') renderSettingsKeepScroll();
 }).catch(() => {});
-// 启动 4 秒后静默查一次更新（app-update.js 的 autoCheckUpdate）。
-//
-// 当年那段是删掉的：它指向 github.com/MrSsg/HuangguoAPP-for-Andriod，那个仓库
-// 404 了，每次冷启动都白打一次外网。现在清单在 android-update.json，通道是活的，
-// 而且原生那边有 12 小时节流（manual:false），重启几次也只打一次网络。
-// 只有真的发现新版本才弹一句提示，同一个版本只弹一次。
-// 年龄门的两颗按钮跟着私密入口一起去掉了（那条命令 Java 侧也删了，
-// 留着监听只会在用户误触时拿到一句「未知请求」）。DOM 仍在 app.html 里，
-// 但 age-gate 没有任何打开路径，恒 hidden。
 // 启动链：contentReady → 源配置闸门 → startHome。
 //
 // 顺序不能颠倒。contentReady 负责把 contentSource 钉成当前内容态（现在恒为
@@ -3629,15 +1588,6 @@ contentReady
     .then(() => startHome())
   .catch(error => renderError(error, 'home'));
 
-
-let versionTapCount = 0, versionTapAt = 0;
-// 「连点版本号 5 次 → 输入密码 → 过年龄门 → 进私密库」这套入口删了。
-//
-// 那个私密库是内置源，没有接口（site-default.json 的 origin 是空串），密码
-// 「ssgnb」还是写死在前端的。它唯一的效果是把用户装的每个源都判成私密态、
-// 套上内置源的界面模板。入口一删，unlock-overlay / age-gate 两块 DOM 永远
-// hidden（留着是因为返回键那几处还在读它们的 hidden 状态，删了要连带改逻辑）。
-
 // ---- 卡片铺满：数据不足一屏时撑开，避免右侧留白 ----
 // 布局是「固定 2 行 + 横向滚动、每列 106px」，412px 宽能排 3 列。
 // 「精选推荐」这类区块如果只返回 4 条，就只占 2 列，右边空掉一块。
@@ -3650,97 +1600,11 @@ if (content) {
   scheduleFilmFit();
 }
 
-// ---- 前端内容缓存 --------------------------------------------------------
-// 原版把内容缓存写在 Java 的 AppStore.saveCache()，而那是 dispatch() 在桥调用
-// 返回之后执行的。数据层改成 REST 之后，home/detail/category 这些动作不再经过
-// dispatch()，saveCache 的调用点就全失效了 —— cache:home 永远是空的，冷启动
-// 必然没数据可画。所以缓存必须由前端自己维护。
-//
-// 另一个好处：localStorage 是同步读的，首屏不用等任何网络往返。原版走
-// api('cached') 桥调用虽然快，也要过一次异步往返。
-//
-// key 沿用原来的命名（home / tags / detail:<id> / category:<id>:<page> /
-// tag:<slug>:<page> / search:<query>），这样旧缓存还能接着用。
-const CACHE_PREFIX = 'hgcache:';
-
-// 缓存的作用域 —— 当前是哪个源。换源必须换这一层，否则切换之后第一帧画出来的
-// 是**上一个源的内容**：封面地址对不上新源的 allowedHosts（Java 侧会抛
-// 「无效封面域名」），标题和集数也是别人的。这不是理论问题，从苹果CMS 切回黄果时
-// 实测撞到过：31 条封面失败，DOM 里挂的还是上一个源的 img.lzipic.com。
-//
-// 由 setup.js 在放行启动之前写入（window.HG_CACHE_SCOPE）——顺序是对的：
-// ensure() → applySiteConfig() 写作用域 → startHome() → goHome() 读缓存。
-// 没配源时是空串，跟改造前行为一致。
-function cacheScope() {
-  const raw = (typeof window !== 'undefined' && window.HG_CACHE_SCOPE) || '';
-  // 配置地址可能是任意长度，压成一个短且稳定的标识当键前缀。
-  // 用简单的 32 位散列：这里只需要「不同源 → 不同键」，不需要抗碰撞。
-  if (!raw) return '';
-  let h = 0;
-  for (let i = 0; i < raw.length; i += 1) h = (h * 31 + raw.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(36);
-}
-const CACHE_LIMIT = 80;
-function cacheKeyOf(key) {
-  const scope = cacheScope();
-  return CACHE_PREFIX + (scope ? scope + ':' : '') + key;
-}
-function readCache(key) {
-  try {
-    const raw = localStorage.getItem(cacheKeyOf(key));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !parsed.data) return null;
-    return parsed;
-  } catch (error) { return null; }
-}
-function writeCache(key, data) {
-  if (!key || !data) return;
-  try {
-    localStorage.setItem(cacheKeyOf(key), JSON.stringify({ at: Date.now(), data }));
-    // 控制条目数，避免把 localStorage 撑爆。
-    //
-    // 跨作用域一起淘汰、按时间最老的先走。原来这里豁免 home（「首页那条不参与淘汰」），
-    // 那是因为全局只有一个 home；加了作用域之后每个源各有一条，再豁免就等于
-    // 换几次源就永久留下几份首页数据。按时间淘汰天然保留当前源那份 ——
-    // 它每次启动都会被 writeCache 刷新，时间戳最新。
-    const keys = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const name = localStorage.key(index);
-      if (name && name.startsWith(CACHE_PREFIX)) keys.push(name);
-    }
-    if (keys.length <= CACHE_LIMIT) return;
-    keys.map(name => {
-      let at = 0;
-      try { at = JSON.parse(localStorage.getItem(name) || '{}').at || 0; } catch (error) {}
-      return { name, at };
-    }).sort((a, b) => a.at - b.at)
-      .slice(0, keys.length - CACHE_LIMIT)
-      .forEach(entry => localStorage.removeItem(entry.name));
-  } catch (error) {}
-}
-function dropCache(key) { try { localStorage.removeItem(cacheKeyOf(key)); } catch (error) {} }
-// 清空全部前端内容缓存（设置页的「清理内容缓存」要连这边一起清，
-// 否则清完 Java 侧的 cache:*，前端这份还会把旧内容继续画出来）。
-function clearContentCache() {
-  try {
-    const names = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const name = localStorage.key(index);
-      if (name && name.startsWith(CACHE_PREFIX)) names.push(name);
-    }
-    names.forEach(name => localStorage.removeItem(name));
-  } catch (error) {}
-}
-
 // 首页接口失败后的自动退避重试。
 // 站点入口走 Cloudflare，实测在同一条移动链路上时通时不通（三次里大约一次能通），
 // 所以「失败就停在错误页」等于把偶发故障变成永久故障。这里按 2s / 5s / 12s 退避
 // 重试三次，任何一次成功页面就自动恢复；期间用户也能手动点「重新尝试」。
 const HOME_RETRY_DELAYS = [2000, 5000, 12000];
-
-// 分类页同理。它比首页更容易超时 —— 20 条列表 JSON 比首页大，而首屏已经
-// 降到 8 条，重试成功率明显更高。失败就自己退避重来，用户不用手点。
 
 // 内容缓存跟数据来源绑定：换接口版本时把整批旧缓存丢掉，避免旧结构渲染出错。
 const DATA_SOURCE_VERSION = 'api-v3';
@@ -3756,12 +1620,3 @@ try {
     api('clear-content-cache').catch(() => {});
   }
 } catch (error) {}
-
-
-// 接口字段 → 原渲染层认的字段
-
-
-// 接口挂了就在页面上留一行提示，方便真机上肉眼确认（不影响功能）
-// 接口失败的页面提示。默认静默 —— 失败已经由各页面自己处理（有缓存就继续显示、
-// 没有就出错误页并自动重试），再叠一条红条只会打扰用户。
-// 排查时在 WebView 控制台执行 localStorage.setItem('hgpref:apidebug','1') 打开。

@@ -3,12 +3,8 @@
 给第三方开发者：写一个能在 AIIvideo 里跑起来的内容源。
 
 **适用版本**：App ≥ v1.0.32，spider ABI = `1`（`__spiderSite.requires` 写 `">=1"`）。
-当前开发版本 2.0.19，ABI 仍是 `1`。
-**参考实现**：配置在 `docs/samples/spiders/*.json`（17 份，覆盖接口站/HTML 站/盾后站/
-网盘站四种形态），对应的源码在 `work/android/app/src/test/resources/spiders/*.js`；
-那批源都跑过离线回归（`node scripts/spider-all-check.js`，当前 17 个源、16 个配了断言），
-照着改比从零写快。纯 JSON 接口站想看最短的一份，翻 `xiguaduanju.js`（西瓜短剧）——
-它没有一条正则，全是字段搬运。
+
+**参考实现**：将[配置样例](samples/spiders/)与[同名 JS](../work/android/app/src/test/resources/spiders/) 对照阅读。纯 JSON 接口可从 [xiguaduanju.js](../work/android/app/src/test/resources/spiders/xiguaduanju.js) 入手。改完按 [Android 工程指南](../work/android/README.md)运行离线回归，核对目标能力有无断言和夹具。
 
 ---
 

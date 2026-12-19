@@ -21,9 +21,6 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
@@ -46,9 +43,8 @@ import org.json.JSONObject;
  * 整个片单塞进一条 ParseObject 的 payload 字段，JSON 字符串，不拆表：
  *   "huangguo" 源 → Parse 类 UserLibrary
  *   其它源        → DualUserLibrary，并且查询时多带一个 source 条件
- * 一条记录 = 一个用户在该源下的全部书签与历史。sync() 取最新一条、跟本地 merge() 之后
- * 写回；merge() 是按 updatedAt 的逐条 last-write-wins，删除用 tombstone（*Deleted 组）
- * 表示，历史超过 50 条的旧记录顺手转成 tombstone 清出去。
+ * 一条记录对应一个用户在该源下的全部收藏与历史。sync() 负责查询和回写，
+ * AppStore 在查询返回后合并最新本地记录与删除墓碑。
  *
  * ── 头像 ────────────────────────────────────────────────────────────
  * 原图走 cropAvatar()：读 EXIF 方向 → 长边缩到 768 以内 → 居中裁正方形 → 256×256 JPEG。
@@ -58,9 +54,7 @@ import org.json.JSONObject;
  * ParseFile」，文件名变了（用户确实换了头像）才重新下载 —— 否则每次刷新都拉一遍原图。
  *
  * ── 和 AppStore 的关系 ──────────────────────────────────────────────
- * AppStore 只管本地 SharedPreferences 里的书签和历史，完全不知道账号的存在。
- * 这个类是两者之间唯一的桥：登录成功后调 store.activateUser(objectId) 把本地读写切到
- * 对应账号下，sync() 用 store.cloudSnapshot() / applyCloudSnapshot() 交换整份快照。
+ * 登录成功后调 store.activateUser(objectId) 切换本地账号，云同步只允许写入当前账号。
  * 也就是说 AppStore 不碰网络，这里不碰 SharedPreferences（头像那一个除外）。
  *
  * 另外 refreshProfile() 有 5 分钟节流。别在界面里直接拿 profile(true) 绕过去 ——
@@ -73,8 +67,6 @@ final class AccountService {
     private static final String AVATAR_DIR = "avatars";
     /** 记录「本地缓存的是哪个 ParseFile」，用于判断要不要重新下载。 */
     private static final String AVATAR_PREFS = "huangguo-avatars";
-    /** 历史最多留这么多条，多出来的转 tombstone。 */
-    private static final int HISTORY_LIMIT = 50;
 
     private final Context context;
     private volatile long lastProfileRefresh;
@@ -246,7 +238,8 @@ final class AccountService {
         if (ParseUser.getCurrentUser() != null) {
             try {
                 sync();
-            } catch (Exception unused) {
+            } catch (Exception e) {
+                Log.w("AIIvideo", "[account] 登出前同步失败，保留本地片单", e);
             }
         }
         ParseUser.logOut();
@@ -258,20 +251,19 @@ final class AccountService {
         if (currentUser == null) {
             return new JSONObject().put("loggedIn", false);
         }
-        this.store.activateUser(currentUser.getObjectId());
-        JSONObject localSnapshot = this.store.cloudSnapshot();
+        String userId = currentUser.getObjectId();
         String libraryClass = "huangguo".equals(this.store.source) ? "UserLibrary" : "DualUserLibrary";
         ParseObject libraryObject = null;
         try {
-            ParseQuery query = ParseQuery.getQuery(libraryClass);
+            ParseQuery<ParseObject> query = ParseQuery.getQuery(libraryClass);
             query.whereEqualTo("owner", currentUser);
             if ("hongguo".equals(this.store.source)) {
                 query.whereEqualTo("source", this.store.source);
             }
             query.orderByDescending(ParseObject.KEY_UPDATED_AT);
             query.setLimit(1);
-            List results = query.find();
-            libraryObject = !results.isEmpty() ? (ParseObject) results.get(0) : null;
+            List<ParseObject> results = query.find();
+            libraryObject = results.isEmpty() ? null : results.get(0);
         } catch (ParseException e) {
             // 101 = 查询条件不匹配（这个账号还没同步过），新建一条就是，不算错误。
             if (e.getCode() != 101) {
@@ -286,105 +278,23 @@ final class AccountService {
             payloadJson = "{}";
         }
         JSONObject remoteSnapshot = new JSONObject(payloadJson);
-        JSONObject mergedSnapshot = merge(localSnapshot, remoteSnapshot);
-        this.store.applyCloudSnapshot(mergedSnapshot);
+        ParseUser active = ParseUser.getCurrentUser();
+        if (active == null || userId == null || !userId.equals(active.getObjectId())) {
+            throw new IllegalStateException("账号已切换，请重新同步");
+        }
+        String payload = this.store.applyCloudSnapshot(userId, remoteSnapshot).toString();
         // 云端和合并结果不一致才回写，避免每次同步都产生一次写请求。
-        if (libraryObject == null || !mergedSnapshot.toString().equals(remoteSnapshot.toString())) {
+        if (libraryObject == null || !payload.equals(remoteSnapshot.toString())) {
             if (libraryObject == null) {
                 libraryObject = new ParseObject(libraryClass);
             }
             libraryObject.put("owner", currentUser);
             libraryObject.put("source", this.store.source);
-            libraryObject.put(VlcPlayerActivity.EXTRA_PAYLOAD, mergedSnapshot.toString());
+            libraryObject.put(VlcPlayerActivity.EXTRA_PAYLOAD, payload);
             libraryObject.setACL(new ParseACL(currentUser));
             libraryObject.save();
         }
         return new JSONObject().put("loggedIn", true).put("synced", true);
-    }
-
-    /**
-     * 本地快照和云端快照的逐条合并。
-     *
-     * bookmarks / history 两组都用 mergeGroup()；history 多一步裁剪到 HISTORY_LIMIT 条，
-     * 多出来的写进 historyDeleted 当墓碑 —— 不然云端那条 payload 会一直涨。
-     */
-    private static JSONObject merge(JSONObject local, JSONObject remote) throws Exception {
-        JSONObject merged = new JSONObject();
-        mergeGroup(merged, "bookmarks", "bookmarkDeleted", "addedAt", local, remote);
-        mergeGroup(merged, "history", "historyDeleted", ParseObject.KEY_UPDATED_AT, local, remote);
-        JSONObject history = merged.getJSONObject("history");
-        List<String> orderedIds = new ArrayList<>();
-        Iterator<String> itKeys = history.keys();
-        while (itKeys.hasNext()) {
-            orderedIds.add(itKeys.next());
-        }
-        // 按 updatedAt 倒序，最新的排前面，后面的才裁得掉。
-        orderedIds.sort((left, right) -> Long.compare(
-                history.optJSONObject(right).optLong(ParseObject.KEY_UPDATED_AT),
-                history.optJSONObject(left).optLong(ParseObject.KEY_UPDATED_AT)));
-        JSONObject deletedHistory = merged.getJSONObject("historyDeleted");
-        for (int i = HISTORY_LIMIT; i < orderedIds.size(); i++) {
-            String id = orderedIds.get(i);
-            // 墓碑时间必须严格大于记录本身的 updatedAt，否则合并时会被当成「删除更早」而复活。
-            deletedHistory.put(id, Math.max(System.currentTimeMillis(),
-                    history.optJSONObject(id).optLong(ParseObject.KEY_UPDATED_AT) + 1));
-            history.remove(id);
-        }
-        return merged;
-    }
-
-    /**
-     * 合并一组「记录 + 墓碑」。
-     *
-     * target 里写回两个 key：groupKey 放合并后的记录，deletedKey 放合并后的墓碑。
-     * 单条记录的胜负只看 timeKey（书签看 addedAt，历史看 updatedAt）：
-     *   记录取本地/云端里时间大的那个；
-     *   墓碑取两边时间大的那个，且必须 >= 记录时间才生效。
-     */
-    private static void mergeGroup(JSONObject target, String groupKey, String deletedKey, String timeKey,
-                                   JSONObject local, JSONObject remote) throws Exception {
-        JSONObject localGroup = local.optJSONObject(groupKey);
-        JSONObject remoteGroup = remote.optJSONObject(groupKey);
-        JSONObject localDeleted = local.optJSONObject(deletedKey);
-        JSONObject remoteDeleted = remote.optJSONObject(deletedKey);
-        if (localGroup == null) {
-            localGroup = new JSONObject();
-        }
-        if (remoteGroup == null) {
-            remoteGroup = new JSONObject();
-        }
-        if (localDeleted == null) {
-            localDeleted = new JSONObject();
-        }
-        if (remoteDeleted == null) {
-            remoteDeleted = new JSONObject();
-        }
-        JSONObject mergedGroup = new JSONObject();
-        JSONObject mergedDeleted = new JSONObject();
-        // 四份 JSON 的 key 并集，逐条决胜负。
-        HashSet<String> keys = new HashSet<>();
-        JSONObject[] sources = {localGroup, remoteGroup, localDeleted, remoteDeleted};
-        for (JSONObject source : sources) {
-            Iterator<String> itKeys = source.keys();
-            while (itKeys.hasNext()) {
-                keys.add(itKeys.next());
-            }
-        }
-        for (String id : keys) {
-            JSONObject localEntry = localGroup.optJSONObject(id);
-            JSONObject remoteEntry = remoteGroup.optJSONObject(id);
-            if (remoteEntry != null && (localEntry == null || localEntry.optLong(timeKey) <= remoteEntry.optLong(timeKey))) {
-                localEntry = remoteEntry;
-            }
-            long updatedAt = localEntry == null ? 0L : localEntry.optLong(timeKey);
-            long deletedAt = Math.max(localDeleted.optLong(id), remoteDeleted.optLong(id));
-            if (deletedAt >= updatedAt && deletedAt > 0) {
-                mergedDeleted.put(id, deletedAt);
-            } else if (localEntry != null) {
-                mergedGroup.put(id, localEntry);
-            }
-        }
-        target.put(groupKey, mergedGroup).put(deletedKey, mergedDeleted);
     }
 
     synchronized JSONObject setAvatar(Uri uri) throws Exception {

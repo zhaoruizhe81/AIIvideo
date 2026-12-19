@@ -11,7 +11,7 @@
   market.json             旧版 REST 清单（客户端还认，页面上单独一块）
   spiders/<id>.json       14 个 spider 源的配置
   spiders/<id>.js         对应的 js（后台能读、能改）
-  hot-update.json         只读，走 GitHub 那条通道
+  hot-update.json         旧版遗留文件，如存在则只读
 /data/backups/
   <name>.bak-<stamp>      顶层文件的备份
   spiders/<name>.bak-*    spiders 里文件的备份（按目录镜像，不撞名）

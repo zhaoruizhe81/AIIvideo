@@ -1,12 +1,6 @@
 # 播放层 harness
 
-在 node 里把站点那套链路跑起来，不依赖浏览器、不依赖手机。每个脚本自己带一份
-浏览器环境的替身（`shim.cjs`），跑之前需要：
-
-```
-/tmp/agedm/jx.wuzhoupai.com.wasm   站点的 Go/wasm 原件，307063 字节
-                                    sha256 见 wasm.sha256
-```
+脚本共用同目录的 `shim.cjs` 和 `tinygo_exec.js`。运行前将 `jx.wuzhoupai.com.wasm` 放在本目录，在这里执行 `shasum -a 256 -c wasm.sha256` 核对文件。
 
 拿不到原件也可以从 APK 里还原：`assets/hxm/hxm.wasm.js` 是它的 base64。
 

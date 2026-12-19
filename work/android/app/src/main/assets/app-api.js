@@ -1,0 +1,426 @@
+'use strict';
+
+// 内容类动作：路径必须来自源的 web.paths。
+//
+// 这条边界以前是模糊的 —— 拿不到路径就回退到 Java 那七条「抓 HTML」的命令
+// （home / category / search / tags / tag-list / episode / recommend），
+// 而它们从转成 REST 那天起就只会抛 UnsupportedOperationException。
+// 命令在 2026-10-18 删掉了，所以这里把「没有路径」当成一个明确的配置错误说出来，
+// 而不是让用户看到一句 unknown action。
+const CONTENT_ACTIONS = new Set(['home', 'category', 'search', 'tags', 'tag-list', 'episode', 'recommend', 'newest']);
+
+// ── spider 源：内容请求不走 /api ────────────────────────────────
+//
+// 源的配置里只要有 web.spider，内容就由运行时提供，前端不再拼任何 URL ——
+// 这是 web.paths 退役的那一步。判断放在 api() 最前面：一条源的形态是二选一
+// （路径 or spider），不该两种都走一遍再挑一个。
+// 内容动作 → spider 能力名。**这张表只回答「这个动作该调哪个函数」**，
+// 不回答「这个源有没有」—— 后者由源自己说了算（见 spiderMetaOf）。
+//
+// 以前这里是「映射表 + 黑名单」两张表：黑名单里列着的动作，前端直接抛
+// 「这个 spider 源暂不支持」。老源 补了 tags / tagList 之后前端照样拦着，
+// 用户看到的是「源不支持」，其实源已经实现了。问题不在那张表列了什么，
+// 在于**前端不该替所有源做这个判决**。现在改成问源。
+const SPIDER_CAP = {
+  home: 'home', category: 'category', search: 'search', detail: 'detail',
+  tags: 'tags', 'tag-list': 'tagList', recommend: 'recommend', newest: 'newest'
+};
+
+/**
+ * 源的能力集，按 id 缓存。
+ *
+ * ── 从哪来 ─────────────────────────────────────────────────────────
+ * `spider` 桥的 `__meta` 伪能力：注入源码之后读一遍 __spiderSite，枚举里面的函数名。
+ * 它不是源里写的字面量声明，是运行时事实 —— 源加一个函数，壳立刻知道；忘了同步
+ * 一份 caps 数组也不会出现「实现了但前端说没有」。
+ *
+ * ── 为什么缓存 ───────────────────────────────────────────────────
+ * 每次探测要开一个 WebView（几百毫秒）。api() 是热路径，不缓存等于每次翻页多花
+ * 半秒。缓存粒度是 id：同一个源装一次问一次，重装源时清（见 HG_SPIDER_META_RESET）。
+ */
+const spiderMetaCache = new Map();
+let spiderMetaPending = null;
+
+async function spiderMetaOf(id) {
+  const key = String(id || '');
+  if (!key) return { caps: [], meta: null };
+  if (spiderMetaCache.has(key)) return spiderMetaCache.get(key);
+  if (spiderMetaPending && spiderMetaPending.key === key) return spiderMetaPending.promise;
+  const promise = (async () => {
+    try {
+      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs: 15000 });
+      const info = {
+        caps: asArray(payload && payload.caps).map(one => String(one)),
+        meta: (payload && payload.meta) || null
+      };
+      spiderMetaCache.set(key, info);
+      console.log('[spider-meta] ' + key + ' caps=' + info.caps.join(','));
+      return info;
+    } catch (error) {
+      // 探测失败当空能力集：不拦任何调用，让源自己报「没有实现 xxx」。
+      // 拦错方向的代价比漏判大 —— 用户会以为源坏了。
+      console.log('[spider-meta] ' + key + ' 探测失败：' + (error.message || error));
+      const empty = { caps: [], meta: null };
+      spiderMetaCache.set(key, empty);
+      return empty;
+    } finally {
+      if (spiderMetaPending && spiderMetaPending.key === key) spiderMetaPending = null;
+    }
+  })();
+  spiderMetaPending = { key, promise };
+  return promise;
+}
+
+// 装源/删源之后要重新问一次 —— 源码换了，能力集可能跟着变。
+window.HG_SPIDER_META_RESET = function () {
+  spiderMetaCache.clear();
+  spiderMetaPending = null;
+};
+
+/**
+ * 这个源用哪个 spider。
+ *
+ * ── web.spider 现在两种写法都认（2026-10-19 改）─────────────────────
+ *
+ *   ① "https://…/yhdm.js"  → 源码地址。取最后一段去掉 .js 当 id。
+ *   ② "yhdm"               → 纯 id（旧写法，已发布的配置还在用）
+ *
+ * 为什么改成地址优先：TVBox 的 sites[] 里每一条都带自己的 spider 字段指向源码，
+ * 配置**自己声明**源码在哪。之前我们靠「配置和源码放同一个目录」去猜，猜得到
+ * 是运气 —— 而且一个配置想引用别处的源码就没办法了。
+ *
+ * 注意取出来的是 **id 不是 url**：SpiderStore.call 要的是已安装源的 id
+ * （源码装进 files/spiders/<id>.js），源码的下载发生在装源那一步，不在这里。
+ * 这里只做「地址 → id」这一小步，和 java.spiderMetaId 里的正则保持同一套规则。
+ */
+function spiderIdOf() {
+  const site = window.HG_SITE || {};
+  const raw = String(site.spider || '').trim();
+  if (!raw) return '';
+  if (!/^https?:\/\//i.test(raw)) return raw;
+  // 去掉查询串和结尾斜杠，取最后一段去掉 .js
+  const path = raw.replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const last = path.substring(path.lastIndexOf('/') + 1);
+  return last.replace(/\.js$/i, '');
+}
+
+/** 内部动作名 → spider 能力名。episode 是「要第 n 集的地址」，对应 play。 */
+function spiderCapFor(action) {
+  if (action === 'episode') return 'play';
+  return SPIDER_CAP[action] || '';
+}
+
+/**
+ * 第 n 集在 spider 里的 ref。
+ *
+ * 转换层把 episodes[].ref 原样留了下来（那是站点自己的标识：yhdm 的 `ep1`、
+ * cms 的 `1`、单集源的整个 id），这里就该用它 —— 不再自己拼 `id:epN`。
+ * 四条规则：
+ *   · ref 和 id 相同（单集源，ref 就是它自己）→ 只给 id。拼成
+ *     `id:id` 会让它把整个串当 id 去请求，直接 404。
+ *   · ref **已经以 `id:` 开头**（星空影视这种源，episodes[].ref 直接给
+ *     `275189709:13`）→ 原样用。再拼一次就成了 `id:id:13`，spider 按最后一个
+ *     冒号切，id 变成 `id:id`，站点对不存在的 id 一律回第一集 —— 真机症状是
+ *     「点第 13 集播第 1 集」，而且每一集都这样。
+ *   · ref 不同 → `id:ref`。所有源的 play 都用 splitRef 拆冒号，这是通行写法。
+ *   · 拿不到详情（深链直接进播放器、或详情还没回来）→ `id:ep{n}`，
+ *     拆出来 id 是对的，集号退化成 1~n 里能识别的那个。
+ */
+function spiderEpisodeRef(rawId, no) {
+  const id = String(rawId || '');
+  const detail = state.detail;
+  const sameVideo = detail && String(detail.id || '') === id;
+  const eps = sameVideo ? asArray(detail.episodes) : [];
+  const hit = eps.find(one => Number(one.number || one.episodeNumber) === no) || eps[no - 1];
+  const ref = hit && hit.ref ? String(hit.ref) : '';
+  if (!ref) return id + ':ep' + no;
+  if (ref === id) return ref;
+  if (id && ref.indexOf(id + ':') === 0) return ref;   // 已经是完整 ref，别重复拼
+  return id + ':' + ref;
+}
+
+/**
+ * 内部动作名 → 模型里的结构化参数。spider 只认 ref/keyword/slug/page/ep/line。
+ *
+ * ── 为什么还要透传配置项 ──────────────────────────────────────────────
+ * 有的源需要**自己的**配置才知道往哪打：苹果CMS 没有固定域名（一个类覆盖几千个站），
+ * 接口地址只能由源配置给（`web.api`）。而 spider 拿不到配置 —— 它只有一个 args。
+ *
+ * 所以约定 `web.spiderArgs`：一个键名数组，列出的键从合并后的 web 块原样抄进 args。
+ *
+ *   "web": { "spider": "cms", "api": "https://…/api.php/provide/vod",
+ *            "spiderArgs": ["api"] }
+ *
+ * 为什么是「源声明要哪些」而不是「把整个 web 块塞进去」：
+ *   · web 块里有 ui / categories / fields / paths，动辄几十 KB，每次都跨桥传一遍
+ *     是白花掉的序列化成本，而且 spider 里也没有一个键叫 ui；
+ *   · 显式声明等于一份可读的依赖清单 —— 看配置就知道这个源依赖哪几个字段。
+ *
+ * 这一条是 2026-10-19 拆完适配器才暴露的：`cms.js` 从 `args.api` 读接口地址，
+ * 而这里从来没传过，于是「配置里写 web.api」是死的，但表面上看不出问题 ——
+ * 源会用兜底域名跑，用户以为自己的配置生效了。
+ */
+function spiderArgsFor(action, args) {
+  const page = Number(args.page) || 1;
+  const base = (() => {
+    if (action === 'home') return {};
+    if (action === 'category') return { slug: args.id || args.slug || '', page };
+    if (action === 'tag-list') return { slug: args.slug || args.id || '', label: args.label || '', page };
+    // tags 是一次性清单，没有分页也没有入参。给空对象，别让标签页看起来像
+    // 缺参数的分类页（spider 那边会把 undefined 当空串，行为一样，但日志脏）。
+    if (action === 'tags') return {};
+    if (action === 'search') return { keyword: args.query || '', page };
+    if (action === 'detail') return { ref: String(args.id || '') };
+    if (action === 'episode') {
+      const no = Number(args.episode) || 1;
+      return { ref: spiderEpisodeRef(args.id, no), ep: no, line: String(args.line || '') };
+    }
+    return args;
+  })();
+  const declared = (window.HG_SITE && window.HG_SITE.spiderArgs) || [];
+  if (!Array.isArray(declared) || declared.length === 0) return base;
+  const out = Object.assign({}, base);
+  declared.forEach((key) => {
+    // 只抄声明过的、且真有值的键。空值不抄 —— 让 spider 的缺省生效，
+    // 比传一个空串过去让它自己判空更不容易出错。
+    if (typeof key !== 'string' || !key) return;
+    const value = window.HG_SITE[key];
+    if (value === undefined || value === null || value === '') return;
+    out[key] = value;
+  });
+  return out;
+}
+
+/**
+ * 一次 spider 能力调用。**兜底也走这里**，不只在 api() 的能力预判里。
+ *
+ * ── 为什么要两条路都兜（2026-10-25）────────────────────────────────
+ *
+ * `contentFallback` 原来只挂在 api() 里那句预判上：
+ *
+ *     if (info.caps.length && info.caps.indexOf(cap) < 0) { 兜底 }
+ *
+ * 只有当**探测成功、且明确没有这个能力**时才兜。可探测本身会失败（宿主页
+ * 建不起来、`__meta` 超时），失败时 caps 是空数组，`caps.length` 为 0，
+ * 整句跳过 —— 直接调，然后源抛「spider 没有实现 tagList」，用户看到一句
+ * 带内部函数名的技术报错。
+ *
+ * 线上就是这么来的：19 条 `没有实现 tagList`、3 条 `没有实现 tags`，全在
+ * 2.0.20 上，全来自两台没探到能力集的设备。源本身没坏 —— tag-list 在绝大多数
+ * 站上就等于 category（见 siteTagFallback 那段注释），兜底完全能接住。
+ *
+ * 现在：预判能兜就预判兜，预判兜不了（探测失败/没探过）就在**调用失败时**
+ * 再兜一次。两条路都试过才算真没有。
+ */
+async function spiderApi(action, args) {
+  const id = spiderIdOf();
+  if (!id) throw new Error('这个源没有声明 web.spider');
+  const cap = spiderCapFor(action);
+  if (!cap) throw new Error('前端不认识这个内容动作：「' + action + '」（SPIDER_CAP 里没有映射）');
+  const model = window.HGModel;
+  if (!model) throw new Error('模型层没加载：model.js 不在页面里');
+  const spiderArgs = spiderArgsFor(action, args);
+  // 一行进/出日志。阶段 2 第一次真机播放时，播放器拿到地址却没有任何网络动作 ——
+  // 有 home/detail 的日志、没有 play 的，说不清是「没走这条」还是「走了但命中缓存」。
+  // 这条日志就是为了让那种情况一眼可辨：进这一行 = 走了 spider。
+  console.log('[spider-api] ' + action + ' → cap=' + cap + ' args=' + JSON.stringify(spiderArgs));
+  let payload;
+  try {
+    // timeoutMs 同时喂两头：args 里那份是原生 spider 宿主的预算，第三参是
+    // 前端 bridgeCall 的等待上限。只给原生不给前端的话，45 秒默认值会先把
+    // 慢调用 reject 掉，原生的 90 秒预算形同虚设。
+    payload = await bridgeCall('spider', {
+      op: 'call', id, cap, args: spiderArgs, timeoutMs: 90000
+    }, 90000);
+  } catch (error) {
+    // 能力没实现 → 先试兜底；兜不了再把原始错误翻译成人话抛出去。
+    if (isMissingCapability(error)) {
+      const info = await spiderMetaOf(id);
+      const fallback = contentFallback(action, info.caps, args);
+      if (fallback) {
+        console.log('[spider-api] ' + action + ' 源没实现 ' + cap + '，走本机兜底');
+        return fallback;
+      }
+      // 不往 caps 里塞假条目做缓存：探测失败那种情况本来就没探到能力集，
+      // 往里写事实会让别的读 caps 的地方跟着错。多跑一次失败调用很便宜。
+    }
+    throw spiderErrorOf(action, error);
+  }
+  const out = model.fromBridge(payload, cap);
+  if (action === 'episode') return episodeShapeOf(out);
+  return out;
+}
+
+/** 这条错误是不是「源没写这个函数」。宿主页的原文是 `spider 没有实现 xxx`。 */
+function isMissingCapability(error) {
+  const raw = String((error && error.message) || error || '');
+  return /没有实现\s*[A-Za-z0-9_-]+/.test(raw);
+}
+
+// spider 内部报的一类错需要翻译一下再交给用户。
+//
+// 「spider 没有实现 tags」是**源没写这个能力**，不是这个源的形态不兼容 ——
+// 前者该说的是「换/升级这个源」，后者说的是「这个源根本干不了这件事」。
+// 宿主页只报方法名，这里补上动作的中文名。认不出来就原样抛，不改写别人的错误。
+const SPIDER_ACTION_TITLE = {
+  home: '首页', category: '分类', search: '搜索', detail: '详情', episode: '播放',
+  play: '播放', tags: '全部类型', 'tag-list': '类型列表',
+  recommend: '精选推荐', newest: '最新'
+};
+
+function spiderErrorOf(action, error) {
+  const raw = String((error && error.message) || error || '');
+  const hit = /没有实现\s*([A-Za-z0-9_-]+)/.exec(raw);
+  if (!hit) return error instanceof Error ? error : new Error(raw);
+  const title = SPIDER_ACTION_TITLE[action] || action;
+  return new Error('这个源没有实现「' + title + '」（spider 里没有 ' + hit[1] + ' 函数）');
+}
+
+/**
+ * play 的三种结局，翻成内置播放器能用的样子。
+ *
+ * 播放器只认「一个地址」，所以「地址为空」这件事必须在这儿翻译成人话，
+ * 否则两种情况会糊成同一条报错：
+ *
+ *   ready    → 直链。agedm-wasm: 标记照旧留在 lines 里（老路径还认它）。
+ *   declined → 源说了播不了（agedm 的 age_ 密文）。url 空是它刻意的，但 alts 里的
+ *              `agedm-wasm:` 标记必须递上去 —— app-playback.js 的 hgNativeResolve 那段
+ *              wasm 解析器就靠它工作，提前判失败等于把本来能播的那批也关掉。
+ *   empty    → 源什么都没给。这时候才抛，而且文案和 declined 分开写。
+ */
+function episodeShapeOf(out) {
+  const lines = asArray(out.lines);
+  const state = String(out.state || '');
+  if (state === 'empty') {
+    throw new Error('这个源没有给出这一集的播放地址（既没有直链，也没说明原因）');
+  }
+  const marker = lines.map(one => String(one.url || ''))
+    .find(url => url.indexOf('agedm-wasm:') === 0) || '';
+  // declined 时 url 是空串，把密文标记当成「交给 wasm 解析器的线索」，不是地址。
+  const source = String(out.url || '') || marker;
+  return {
+    source,
+    url: source,
+    lines,
+    state,
+    reason: String(out.reason || ''),
+    note: String(out.note || '')
+  };
+}
+
+/**
+ * 源没实现某个内容能力时的退路。
+ *
+ * ── 为什么需要 ─────────────────────────────────────────────────────
+ *
+ * 「全部类型」和「类型列表」这两个动作，在绝大多数站上**不是新东西**：一个站的
+ * 分类本来就写在它的配置里（`web.categories` + `ui.categoryIds/categoryLabels`），
+ * 点一个分类就是 `category`。只有 老源 那种「导航栏就是标签栏、还要按站点原文
+ * 取名」的站才值得单独实现 tags。
+ *
+ * 没有这层退路时的表现是最糟的那种：源完全正常，用户在首页点一个类型，页面直接
+ * 「加载失败 — 这个源没有实现「类型列表」（spider 里没有 tagList 函数）」。
+ * 一句技术报错，还把内部函数名漏给了用户。
+ *
+ * ── 两条退路 ─────────────────────────────────────────────────────
+ *
+ *   tag-list → category：slug 就是 cateId，模型的 paged() 形状完全一致。
+ *   tags     → 用配置里的分类现拼：`ui.categoryIds` 配 `categoryLabels` 取名字，
+ *              没有就退回 `web.categories`（cateId → 显示名）。
+ *
+ * 源自己实现了就优先用源的（老源 的标签是站点原文，配置里那份是旧名字）。
+ */
+function siteTagFallback() {
+  const ui = siteUi();
+  const ids = ui.categoryIds || {};
+  const labels = ui.categoryLabels || {};
+  const titles = ui.categoryTitles || {};
+  const out = [];
+  const seen = new Set();
+  const push = (slug, name) => {
+    const key = String(slug == null ? '' : slug).trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ name: String(name || key), slug: key, group: 'category' });
+  };
+
+  Object.keys(ids).forEach((tab) => {
+    const list = asArray(ids[tab]);
+    const names = asArray(labels[tab]);
+    list.forEach((slug, i) => {
+      // 一个 tab 对一个分类时，tab 的标题就是最好的名字（yhdm 的「日本」→「日本动漫」）；
+      // 一个 tab 对多个时只能用 categoryLabels 的同位名字。
+      const fallbackName = names[i] || (list.length === 1 ? titles[tab] : '') || '';
+      push(slug, fallbackName);
+    });
+  });
+
+  if (!out.length) {
+    const cats = (window.HG_SITE && window.HG_SITE.categories) || {};
+    Object.keys(cats).forEach((slug) => {
+      const label = cats[slug];
+      push(slug, label && label !== slug ? label : slug);
+    });
+  }
+  return { items: out };
+}
+
+function contentFallback(action, caps, args) {
+  if (action === 'tag-list' && caps.indexOf('category') >= 0) {
+    // 标签就是分类。slug 原样交给 category，模型的 paged() 形状一模一样。
+    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 });
+  }
+  if (action === 'tags') {
+    const items = siteTagFallback().items;
+    if (items.length) return Promise.resolve({ items });
+  }
+  return null;
+}
+
+// timeoutMs 只对接桥兜底的那两条路（account / library / 下载更新这类非内容动作），
+// spider 与 REST 路径有各自的预算，不透传。
+function api(action, args = {}, timeoutMs) {
+  const run = async () => {
+    // 源声明了 spider 就整条内容通路都走它，不再碰 /api 路径。
+    // 这里的分支是**穷举**的：能接的进 spiderApi，接不住的内容动作直接抛，
+    // 账号、片单和主题等非内容动作走 Java 桥。
+    // 所以「spider 源 + 内容动作」永远走不到下面 apiPathFor 那一行。
+    if (spiderIdOf()) {
+      const cap = spiderCapFor(action);
+      if (cap) {
+        // 先问源支持什么。**探测失败（空 caps）时不拦**，直接交给 spider 自己报错 ——
+        // 拦错的代价是「源明明是好的，前端说它不支持」，那种 bug 比一句技术报错更难查。
+        const info = await spiderMetaOf(spiderIdOf());
+        if (info.caps.length && info.caps.indexOf(cap) < 0) {
+          const fallback = contentFallback(action, info.caps, args);
+          if (fallback) return fallback;
+          const title = SPIDER_ACTION_TITLE[action] || action;
+          throw new Error('这个源没有实现「' + title + '」（spider 里没有 ' + cap + ' 函数）');
+        }
+        return spiderApi(action, args);
+      }
+      if (CONTENT_ACTIONS.has(action)) {
+        throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
+      }
+      return bridgeCall(action, args, timeoutMs);
+    }
+    // REST 接口统一走 Java api-json 桥，避免 WebView 自动附带 Origin 请求头。
+    if (shape.apiPathFor(action, args)) {
+      try { return await callApi(action, args); }
+      catch (error) {
+        console.log('[api] ' + action + ' 接口请求失败：' + (error.message || error));
+        if (typeof noticeApiFailure === 'function') noticeApiFailure(action + ': ' + (error.message || error));
+        // 绝不回退到旧 HTML 抓取：它仍可能访问被污染的 huangguoai.com，
+        // 会把 2 秒级接口故障拖成 40 秒等待。让对应页面立即进入错误态。
+        throw error;
+      }
+    }
+    if (CONTENT_ACTIONS.has(action)) {
+      // apiPathFor 返回 null 有两种原因：源没声明这条路径，或者参数不全
+      // （分类 slug 查不到 cate_id、搜索没关键词…）。两种都得让人看懂该改哪儿。
+      throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
+    }
+    return bridgeCall(action, args, timeoutMs);
+  };
+  return contentReady ? contentReady.then(run) : run();
+}

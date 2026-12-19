@@ -1,6 +1,6 @@
 # AIIvideo —— 构建与产物检查
 #
-# 这个 workflow 只做三件事：编译、出 APK、断言 APK 内容。
+# 编译、JVM 与前端回归、打包和 APK 内容检查。
 # 不跑真机测试（GitHub 的 runner 没有 arm64 设备，也没有 libvlc 需要的环境）。
 #
 # 版本号来自 work/android/app/build.gradle.kts 的 versionCode/versionName，
@@ -55,7 +55,10 @@ jobs:
       - name: 编译
         run: ./gradlew :app:compileDebugJavaWithJavac :app:mergeDebugAssets
 
-      - name: 单元测试（42 个用例）
+      - name: 转译产物的前端回归
+        run: ./scripts/build.sh jscheck
+
+      - name: JVM 单元测试
         run: ./gradlew :app:testDebugUnitTest
 
       - name: 汇总测试结果

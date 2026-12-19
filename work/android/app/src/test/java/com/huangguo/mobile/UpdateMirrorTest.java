@@ -6,6 +6,12 @@ import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import org.json.JSONObject;
 import org.junit.Test;
 
 /**
@@ -19,7 +25,50 @@ import org.junit.Test;
 public class UpdateMirrorTest {
 
     private static String manifest(long versionCode, String versionName) {
-        return "{\"versionName\":\"" + versionName + "\",\"versionCode\":" + versionCode + "}";
+        return UpdateManagerCachedTest.validManifest(versionCode, versionName);
+    }
+
+    @Test public void 更高版本缺少任一必要字段时回退到有效镜像() throws Exception {
+        String valid = manifest(10024, "1.0.24");
+        for (String key : Arrays.asList("versionName", "tag", "apk", "sha256", "size")) {
+            JSONObject broken = new JSONObject(manifest(10025, "1.0.25"));
+            broken.remove(key);
+            assertEquals(key, valid, UpdateMirror.newestOf(Arrays.asList(broken.toString(), valid)));
+        }
+    }
+
+    @Test public void 清单并发读取且慢源不拖过总时限() {
+        CountDownLatch fast = new CountDownLatch(1);
+        String valid = manifest(10024, "1.0.24");
+        assertEquals(valid, UpdateMirror.fetch("[\"https://slow\",\"https://fast\"]", 1, url -> {
+            if (url.endsWith("slow")) {
+                if (!fast.await(2, java.util.concurrent.TimeUnit.SECONDS)) return null;
+                Thread.sleep(3000);
+                return manifest(10025, "1.0.25");
+            }
+            fast.countDown();
+            return valid;
+        }));
+    }
+
+    @Test public void 只有通过校验才发一次满进度() throws Exception {
+        File file = File.createTempFile("update", ".apk");
+        List<Integer> progress = new ArrayList<>();
+        String digest = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        try {
+            try {
+                UpdateMirror.copyVerified(new ByteArrayInputStream(new byte[]{1,2,3}), 3, file, progress::add, digest);
+                org.junit.Assert.fail("摘要不匹配");
+            } catch (IOException expected) {
+                assertTrue(!progress.contains(100));
+                assertTrue(!file.exists());
+            }
+            progress.clear();
+            UpdateMirror.copyVerified(new ByteArrayInputStream(new byte[]{97,98,99}), 3, file, progress::add, digest);
+            assertEquals(Arrays.asList(99, 100), progress);
+        } finally {
+            file.delete();
+        }
     }
 
     @Test

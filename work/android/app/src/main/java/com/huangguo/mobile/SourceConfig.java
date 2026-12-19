@@ -700,7 +700,7 @@ final class SourceConfig {
      * **2026-10-19：不再「猜站点」。** 这里原来有两轮识别循环 —— 按 URL 认（AGE动漫 /
      * hanime1 / mrds66 那批 HTML 站），按响应形状认（苹果CMS 的接口）。那套能力的
      * 载体是每个站一个 Java 适配器，适配器体系已经整块拆掉，站点知识搬进 spider
-     * （JS，热更下发）。所以现在只认「本身就是一份配置」的东西：用户贴的是一份
+     * （用户安装的 JS）。所以现在只认「本身就是一份配置」的东西：用户贴的是一份
      * .json，或者一个能返回这种 JSON 的地址。
      *
      * 还认的几种：
@@ -1172,8 +1172,7 @@ final class SourceConfig {
                 if (!url.startsWith("https://")) return UserSource.fail(out, "只放行 https：" + url);
                 // 故意**不走 AiiHttp**：那条 client 挂着当前源的 DoH 解析器，
                 // 对市场这种「和源无关的第三方域名」会解析出坏答案（实测 sslip.io
-                // 在 DoH 下直接 UnknownHost）。这里用系统解析的裸连接，和热更新
-                // 通道同样的路径。
+                // 在 DoH 下直接 UnknownHost）。这里使用系统解析。
                 java.net.HttpURLConnection conn =
                         (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                 try {

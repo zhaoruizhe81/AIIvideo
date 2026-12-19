@@ -1,10 +1,10 @@
 // 直接拿「萝球社！OAD」的真 token 跑，看错误信息变成什么样
 const fs=require('fs'), crypto=require('crypto'), https=require('https'), vm=require('node:vm');
-const REPO='/Users/zhaoruizhe/Desktop/project/T/hg/work/shells/cz_repack/assets';
-require('/tmp/agedm/shim.cjs');
+const REPO=__dirname+'/../../../work/android/app/src/main/assets';
+require('./shim.cjs');
 global.window.Domain='jx.wuzhoupai.com';
 global.crypto=crypto.webcrypto;
-vm.runInThisContext(fs.readFileSync('/tmp/agedm/tinygo_exec.js','utf8'));
+vm.runInThisContext(fs.readFileSync(require.resolve('./tinygo_exec.js'),'utf8'));
 const HOST='jx.wuzhoupai.com', PORT=8443;
 const UA='Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 function raw(method,path,body,headers){return new Promise((res,rej)=>{
@@ -15,7 +15,7 @@ function api(p){return new Promise((res,rej)=>{https.get('https://api.agedm.io'+
   r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>res(JSON.parse(d)));}).on('error',rej);});}
 const go=new global.Go();
 (async()=>{
-  const {instance}=await WebAssembly.instantiate(fs.readFileSync('/tmp/agedm/jx.wuzhoupai.com.wasm'),go.importObject);
+  const {instance}=await WebAssembly.instantiate(fs.readFileSync(__dirname+'/jx.wuzhoupai.com.wasm'),go.importObject);
   go.run(instance).catch(()=>{}); await new Promise(r=>setTimeout(r,1000));
   global.window.HG_HXM={encrypt:s=>Promise.resolve(globalThis.hxm_encrypt(s)),decrypt:s=>Promise.resolve(globalThis.hxm_decrypt(s))};
   vm.runInThisContext(fs.readFileSync(REPO+'/hxm/md5.js','utf8'));

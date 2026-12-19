@@ -21,7 +21,13 @@ REQUIRED = [
     "assets/site-web.js",
     # app.js 拆出来的分片。少一个不会编译失败 —— index.html 里那条 <script src>
     # 指向不存在的文件只在运行时 404，页面照常起来，坏的是某个二级页面里的一整块。
-    # 所以这三条必须钉在这里，让 check-apk 在出包时就把它拦下来。
+    # 即使入口同时漏挂分片，也在出包时拦下来。
+    "assets/app-api.js",
+    "assets/app-cache.js",
+    "assets/app-bookmarks.js",
+    "assets/app-playback.js",
+    "assets/app-catalog.js",
+    "assets/app-settings.js",
     "assets/app-update.js",
     "assets/source-market.js",
     "assets/proxy-panel.js",

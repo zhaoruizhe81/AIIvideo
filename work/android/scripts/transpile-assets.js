@@ -33,7 +33,7 @@
  *   ① 行号对齐        Babel 在 `retainLines` 下吃掉文件末尾换行，漂移一律 -1。
  *                     漂移超过 ±2 说明 retainLines 失效了 —— 那之后所有
  *                     `js_error` 的 `where` 和堆栈都不可信，必须当场停下。
- *   ② 顶层声明不许丢  20 个 script 共享全局作用域，`app.js` 里的 `function hgNativeResolve`
+ *   ② 顶层声明不许丢  各分片共享全局作用域，`app-playback.js` 里的 `function hgNativeResolve`
  *                     被包进 IIFE 或者改了名，界面就是一片 ReferenceError。
  *   ③ 不许注入 "use strict"  源码是 sloppy mode，一加严格模式，某些赋值和
  *                     `arguments` 的行为就变了。

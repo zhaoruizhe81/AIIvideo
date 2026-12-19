@@ -280,8 +280,13 @@
   <script src="app-update.js"></script>
   <script src="source-market.js"></script>
   <script src="proxy-panel.js"></script>
-  <!-- 2026-10-23 从 app.js 拆出的七块（只含顶层函数声明，靠提升生效）。
-       必须排在 app.js 之前：app.js 的加载期语句会直接调它们。 -->
+  <!-- 经典脚本共享全局作用域。分片只注册函数和钩子，app.js 最后初始化状态和启动页面。 -->
+  <script src="app-api.js"></script>
+  <script src="app-cache.js"></script>
+  <script src="app-bookmarks.js"></script>
+  <script src="app-playback.js"></script>
+  <script src="app-catalog.js"></script>
+  <script src="app-settings.js"></script>
   <script src="app-search.js"></script>
   <script src="app-render.js"></script>
   <script src="app-route.js"></script>

@@ -1480,6 +1480,11 @@ async function runSpider(spiderPath, options) {
   result.hasFixtures = resolver.hasDir();
   result.fixtureDir = resolver.dir;
   result.fixtureFiles = resolver.listed();
+  // 共享根目录包含其他源的子目录，只统计当前源声明的文件。
+  if (profile.dir === '.' && profile.fixtures) {
+    result.fixtureFiles = result.fixtureFiles.filter(name => Object.hasOwn(profile.fixtures, name));
+    result.hasFixtures = result.fixtureFiles.length > 0;
+  }
 
   const caps = capsFor(profile);
   const only = opts.only && opts.only.length ? new Set(opts.only) : null;
@@ -1534,6 +1539,12 @@ async function runSpider(spiderPath, options) {
     if (checks.length === 0 && Object.keys(args).length === 0) {
       entry.status = 'not-configured';
       entry.note = '未配置';
+      continue;
+    }
+
+    if (profile.dir === '.' && profile.fixtures && !result.fixtureFiles.length) {
+      entry.status = 'no-fixtures';
+      entry.note = '缺少本地夹具';
       continue;
     }
 
@@ -1691,6 +1702,10 @@ function main(argv) {
         console.error('· ' + cap + ' 未实现');
         continue;
       }
+      if (entry.status === 'no-fixtures') {
+        console.error('⚠ ' + cap + ' ' + entry.note);
+        continue;
+      }
       if (entry.status === 'not-configured') {
         console.error('· ' + cap + ' 未配置');
         continue;
@@ -1735,7 +1750,7 @@ function main(argv) {
     }
 
     if (!ran) {
-      console.error('这个源还没有配断言（' + site.id + '）');
+      console.error('未执行断言（' + site.id + '）');
       process.exit(0);
     }
 

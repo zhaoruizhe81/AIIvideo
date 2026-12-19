@@ -21,11 +21,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * spider 源仓库：先找热更包里的 {@code ui/spiders/*.js}，再回落到 APK 的
- * {@code assets/spiders/*.js}，并在这一层做 ABI 门禁。
- *
- * <p>阶段 0 的源是硬编码读 assets 的（`_dev-hello.js`）。阶段 1 让它来自热更包 ——
- * 那才是「加源不发版」真正落地的一步：新源写一份 JS、打进热更包，壳不用动。
+ * 管理用户安装的 spider 脚本，读取时检查 ABI 兼容性。
  *
  * <p>══ 为什么元信息靠正则、不靠执行 ══
  * 要拿 {@code id/version/requires} 只需要读文件头。执行一遍得先建 WebView（几百毫秒
@@ -37,33 +33,19 @@ import java.util.regex.Pattern;
  * 放进 JS 里判断就变成了「跑起来之后才发现」，而那时用户已经看到空白页了。
  * 所以门禁在读文件的时候就判，判不过的源连注入都不做。
  *
- * <p>没有缓存：热更会换目录、换文件，缓存要配一套失效逻辑，而失效逻辑写错的症状
- * （「源更新了但界面还是旧的」）极难查。一次扫描读几个 10KB 的文件，不值得为它
- * 引入那类 bug。
+ * <p>每次扫描直接读文件，安装、替换或删除后立即生效。
  */
 final class SpiderStore {
 
     private static final String TAG = "HG.Spider";
 
-    /**
-     * 用户自己装的源（应用私有目录下的 {@code files/spiders/}）。
-     *
-     * <p>这是「像 TVBox 那样贴一个地址就能加源」的落点：地址指向一个 js 文件，
-     * 下回来校验、落盘，之后就当一个普通源用。优先级最高 —— 用户手动装的版本
-     * 应该盖过热更下发的同名源，否则他改了也没用，排错时会疯。
-     */
+    /** 应用私有目录下的 {@code files/spiders/}。 */
     private static final String INSTALL_DIR = "spiders";
 
     /** 安装时的下载超时。源文件很小，20 秒足够；再久就是站点或代理出了问题。 */
     private static final int INSTALL_TIMEOUT_S = 20;
 
-    /**
-     * 单份源码的上限 2MB。
-     *
-     * <p>正常的源是几 KB 到几十 KB；2MB 已经能装下最离谱的站。设上限是为了防
-     * 「热更包里混进一个大文件把内存吃光」—— 热更包是有签名的，但它也可能是
-     * 发版时手滑打进去的东西，而这道闸门只要一行。
-     */
+    /** 限制单份脚本大小，避免读取时耗尽内存。 */
     private static final long MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 
     private static final Comparator<File> FILE_BY_NAME = new Comparator<File>() {
@@ -79,13 +61,10 @@ final class SpiderStore {
     // ── 对外入口 ──────────────────────────────────────────────────────
 
     /**
-     * 列出所有能找到的源（含被拒绝的），按「热更在前、assets 在后」的顺序。
-     *
-     * <p>被拒绝的源也列出来，而且带 reason：设置页要能告诉用户「这个源要新版应用」，
-     * 而不是让它凭空消失 —— 消失的话用户只会觉得「热更没生效」。
+     * 按文件名列出已安装的源，保留不兼容原因供设置页展示。
      *
      * @return 每项 {@code {id, name, version, requires, source, ok, reason}}，
-     *         {@code source} 取值 {@code "hot"} / {@code "apk"}
+     *         {@code source} 为 {@code "user"}。
      */
     static List<JSONObject> list(Context ctx) {
         List<Entry> entries = scan(ctx);
@@ -286,7 +265,7 @@ final class SpiderStore {
                 .put("reason", "");
     }
 
-    /** 删掉一个用户装的源。热更/内置的不能删（它们不归用户管）。 */
+    /** 删除用户安装的源。 */
     static boolean remove(Context ctx, String spiderId) throws Exception {
         return removeFrom(installDir(ctx), spiderId);
     }
@@ -341,17 +320,6 @@ final class SpiderStore {
 
     // ── 扫描 ──────────────────────────────────────────────────────────
 
-    /**
-     * 现在只有一个来源：**用户自己装的**。
-     *
-     * <p>2026-10-19 撤掉了另外两条（热更包 {@code ui/spiders/}、APK assets
-     * {@code spiders/}）。留着它们的时候，「这个源哪来的」每加一个源都要解释一遍，
-     * 而且三条来源的优先级规则会咬人：用户装了 v1、热更推了 v2，谁赢？
-     * 现在答案只有一句：谁装的就是谁的。
-     *
-     * <p>代价是出厂不带任何源 —— 这是有意的，和「不带任何内容」是同一条线：
-     * 壳只提供运行环境，源由用户自己决定装什么。
-     */
     private static List<Entry> scan(Context ctx) {
         List<Entry> out = new ArrayList<Entry>();
         File[] files = installDir(ctx).listFiles();

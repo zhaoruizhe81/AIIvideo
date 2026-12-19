@@ -1,7 +1,7 @@
 # AIIvideo 账号后端：PostgreSQL + Parse 兼容 API。
 #
 # 端口只绑 127.0.0.1：外面进来的一律走 Caddy（它用的是 host 网络，
-# 能直接看到这个回环端口），数据库那 5432 一步都不出 compose 网络。
+# 能直接看到这个回环端口）。账号库只向宿主机回环发布，供后台访问。
 #
 # 起：docker compose up -d --build
 # 看：docker compose logs -f api
@@ -14,6 +14,8 @@ services:
       POSTGRES_DB: aii
       POSTGRES_USER: aii
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 没设，先 cp .env.example .env}
+    ports:
+      - "127.0.0.1:${ACCOUNT_DB_PORT:-5432}:5432"
     volumes:
       - ./pgdata:/var/lib/postgresql/data
     healthcheck:

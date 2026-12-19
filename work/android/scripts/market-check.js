@@ -121,7 +121,7 @@ function loadSpider(source, expectId) {
       continue;
     }
 
-    // id 从地址末段推 —— 和 app.js 的 spiderIdOf 同一套规则
+    // id 从地址末段推，与 app-api.js 的 spiderIdOf 保持一致。
     const expectedId = spider.replace(/[?#].*$/, '').replace(/\/+$/, '')
       .split('/').pop().replace(/\.js$/i, '');
     let loaded;

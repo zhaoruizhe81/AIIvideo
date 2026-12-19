@@ -15,32 +15,18 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 内置免费节点池的**热更新**。
- *
- * ── 为什么必须有 ──
- * 免费节点是会死的。assets/free-nodes.json 打进 APK，用户装的是哪天那一份，
- * 那些公开节点大概活不过几周。等节点死光了，用户看到的是「12 个全不通」，
- * 而维护者唯一的补救办法是发一个新版本让所有用户重新下载 —— 46MB 的 APK，
- * 为了换几十行 JSON。这条路径不可接受。
+ * 独立刷新内置节点池，节点数据随时可能过期。
  *
  * ── 三级回退 ──
  *   1. 本地缓存  filesDir/free-nodes.json （上次成功拉到的）
  *   2. 远端      Endpoints.NODES_MANIFEST 里逐个试
  *   3. assets    打进包里的那份（永远存在的兜底）
  *
- * 永远有东西可用：缓存坏了用 assets，网络断了用缓存。不会出现「一个节点都没有」。
- *
- * ── 格式 ──
- * 和 assets 里那份**完全一致**：{updated, links:[...]}。维护者改节点就是编辑
- * 这一个 JSON、提交、推送，App 下次检查时自己拿到。不需要版本号，不需要签名 ——
- * 因为它只影响"用哪些公开节点"，不执行任何代码。
- *
- * （热更那套签名机制是给 ui/*.js 用的：那是会被执行的代码。节点列表是纯数据，
- * 拿到最坏情况也就是连不上，没有引入新的攻击面。）
+ * 远端和本地共用 {@code {updated, links:[...]}} 格式。
  */
 final class NodesFeed {
 
-    /** 缓存文件名。放在 filesDir 根下而不是 hot-updates 里 —— 那份目录会被热更回滚逻辑整体接管。 */
+    /** 缓存位于 filesDir 根目录。 */
     static final String CACHE_NAME = "free-nodes.json";
 
     /** 元信息。和节点数据分开存：数据是文件（可能几万字），元信息是几个标量。 */
