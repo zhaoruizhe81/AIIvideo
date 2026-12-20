@@ -676,22 +676,19 @@ html[data-theme=dark] .hero-slide:not(.hero-campaign)::before {
     linear-gradient(90deg,rgba(8,11,13,.46) 0%,rgba(8,11,13,.14) 54%,transparent 76%),
     linear-gradient(0deg,rgba(8,11,13,.34),transparent 48%);
 }
-/* ── iOS 观感层（2026-10-17）──────────────────────────────────────────
-   目标：苹果那种感觉。只换「材质和颜色」，不碰任何布局尺寸、滚动和手势：
-   - 系统字体栈（-apple-system / PingFang SC）
-   - iOS 中性灰面板 + 分组列表语义，浅底 #f2f2f7、深底纯黑
-   - 强调色收成 iOS 蓝（浅 #007aff / 深 #0a84ff），替换全部琥珀金
-   - 分隔线、玻璃底栏、按压态都按 iOS 的灰阶和透明度来 */
+/* 系统字体与分组控件。主题也供 #app 同级的首次设置面板使用。 */
 #app,body {
     font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue","Noto Sans CJK SC",sans-serif;
 }
-#app {
-    --bg:#f2f2f7;
+:root,#app {
+    --bg:#f7f8fa;
     --panel:#ffffff;
-    --dock:rgba(249,249,249,.92);
-    --text:#1c1c1e;
-    --muted:#8e8e93;
-    --accent:#007aff;
+    --dock:#ffffff;
+    --text:#17191e;
+    --muted:#616672;
+    --surface:#e9ebef;
+    --accent:#ffca45;
+    --brand-ink:#805500;
     --line:rgba(60,60,67,.14);
     --field:#ffffff;
     --field-edge:rgba(60,60,67,.16);
@@ -699,13 +696,14 @@ html[data-theme=dark] .hero-slide:not(.hero-campaign)::before {
     --shadow-dock:0 -0.5px 0 rgba(60,60,67,.2);
     background:var(--bg);
 }
-html[data-theme=dark] #app {
-    --bg:#000;
-    --panel:#1c1c1e;
-    --dock:rgba(28,28,30,.9);
-    --text:#f5f5f7;
-    --muted:#98989f;
-    --accent:#0a84ff;
+html[data-theme=dark],html[data-theme=dark] #app {
+    --bg:#101114;
+    --panel:#1c1e23;
+    --dock:#181a1f;
+    --text:#f7f8fa;
+    --muted:#adb1bc;
+    --surface:#282b31;
+    --brand-ink:#ffce55;
     --line:rgba(84,84,88,.4);
     --field:#1c1c1e;
     --field-edge:rgba(84,84,88,.5);

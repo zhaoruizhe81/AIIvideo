@@ -316,23 +316,45 @@ function stopBannerAuto() {
 }
 function scheduleBannerAuto() {
   stopBannerAuto();
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   if (!isBannerRoute() || document.hidden || bannerSlides().length < 2 || !content.querySelector('.hero')) return;
   bannerTimer = setTimeout(() => {
     bannerTimer = null;
     if (!isBannerRoute() || document.hidden) return;
     const count = bannerSlides().length;
+    if (content.querySelector('.hero:focus-within') || scroll.scrollTop > 360) { scheduleBannerAuto(); return; }
     if (count > 1) changeBanner((bannerIndex() + 1) % count, 1, true);
-  }, 3000);
+  }, 6500);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopBannerAuto();
   else scheduleBannerAuto();
 });
+async function playFeatured(id) {
+  const token = routeToken + 1, source = window.HG_SOURCE_KEY;
+  const pending = goDetail(id);
+  if (state.detailLoading || !detailEpisodes().length) await pending;
+  if (!currentDetail(id, token, source) || state.detailLoading || !detailEpisodes().length) return;
+  state.playerDetail = { id, source, top:0 };
+  feedPlayer.open(id);
+}
+function syncHeroMark() {
+  if (state.route !== 'home') return;
+  content.querySelectorAll('[data-hero-save]').forEach(button => {
+    const saved = markState(bookmark, button.value);
+    button.setAttribute('aria-pressed', String(saved));
+    button.setAttribute('aria-label', saved ? '取消收藏' : '收藏');
+    button.disabled = !!bookmark.entries.get(button.value)?.writing;
+  });
+}
 function heroSlide(item, index, count) {
+  if (!count) return '';
   if (item.kind === 'campaign') return campaignSlide(item, index, count);
   return `<div class="hero-slide" data-index="${index}"><img class="hero-image" data-cover="${esc(item.cover || '')}" alt=""><button class="hero-cover-button" type="button" data-open-id="${esc(item.id || '')}" aria-label="查看${esc(item.title || '作品')}详情"></button><div class="hero-shade"></div>
-    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2><p>${esc(item.description || item.episodeLabel || '')}</p><button class="hero-action" data-open-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
-    <div class="hero-index"><b>${String(index + 1).padStart(2, '0')}</b> / ${String(count).padStart(2, '0')}</div></div>`;
+    <div class="hero-copy"><h2>${esc(item.title || '为你推荐')}</h2><p>${esc(item.episodeLabel || item.description || '')}</p>
+    <div class="hero-actions"><button class="hero-action" data-hero-play value="${esc(item.id)}" type="button">${icon('play')} 播放</button>
+    <button type="button" data-hero-save value="${esc(item.id)}" aria-label="收藏">${icon('star')}</button>
+    <button type="button" data-open-id="${esc(item.id)}">详情 ${icon('arrow')}</button></div></div></div>`;
 }
 async function changeBanner(targetIndex, direction, automatic = false) {
   const slides = bannerSlides();
@@ -362,12 +384,13 @@ async function changeBanner(targetIndex, direction, automatic = false) {
     incoming = template.content.firstElementChild;
     incoming.slideMarkup = markup;
     const image = incoming.querySelector('img');
-    image.src = data;
+    if (data && image) image.src = data;
     incoming.style.transform = `translateX(${direction > 0 ? 100 : -100}%)`;
     hero.appendChild(incoming);
-    await image.decode();
+    syncHeroMark();
+    if (data && image?.decode) await image.decode();
     if (!currentRoute()) { incoming.remove(); return; }
-    if (route === 'home' && item.kind !== 'campaign') cover.applyPalette(image);
+    if (data && image && route === 'home' && item.kind !== 'campaign') cover.applyPalette(image);
     const current = hero.querySelector('.hero-slide:not(:last-child)');
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     incoming.classList.add('animating');
@@ -382,7 +405,7 @@ async function changeBanner(targetIndex, direction, automatic = false) {
       if (route === 'category') state.categoryBanner = targetIndex;
       else state.banner = targetIndex;
     }
-    hero.nextElementSibling?.querySelectorAll('[data-slide]').forEach(dot => dot.classList.toggle('active', Number(dot.dataset.slide) === targetIndex));
+    updateBannerDots(hero.nextElementSibling, targetIndex);
   } catch (error) {
     incoming?.remove();
     hero.querySelectorAll('.hero-slide').forEach(slide => { slide.classList.remove('animating'); slide.style.transform = ''; });
@@ -390,28 +413,34 @@ async function changeBanner(targetIndex, direction, automatic = false) {
   }
   finally { bannerChanging = false; scheduleBannerAuto(); }
 }
-function continueWatchingItem() {
-  // 要在当前源里挑。不挑的话，换源之后首页那张「继续观看」卡片还是上一个源的
-  // 片子，点下去就是「找不到这个 id」—— 和历史列表同一个坑。
-  return asArray(state.library?.progress).find(sameSource) || null;
+function updateBannerDots(dots, index) {
+  Array.from(dots.children).forEach((dot, i) => {
+    dot.classList.toggle('active', i === index);
+    dot.setAttribute('aria-pressed', String(i === index));
+  });
 }
 function continueWatchingMarkup() {
-  const item = continueWatchingItem();
-  if (!item) return '';
+  const items = asArray(state.library?.progress).filter(sameSource).slice(0, 6);
+  if (!items.length) return '';
+  return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2><button type="button" class="more" data-all-history="1">全部历史 ${icon('arrow')}</button></div><div class="continue-strip film-row">${items.map(continueCardMarkup).join('')}</div></section>`;
+}
+function continueCardMarkup(item) {
   const episode = Math.max(1, Number(item.episode) || 1);
   const total = Number(item.episodeCount) || 0;
   const episodes = detailEpisodes(readCache(`detail:${item.id}`)?.data || null);
   const target = episodes.includes(episode) ? window.HGFeedPlayer.episodeTarget(episodes, episode, item.completed) : null;
   const seconds = Math.floor(Math.max(0, Number(item.position) || 0) / 1000);
   const time = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-  return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2><button type="button" class="more" data-all-history="1">全部历史 ${icon('arrow')}</button></div>
-    <button type="button" class="continue-card" data-continue-id="${esc(item.id)}" aria-label="${esc(item.title)}，${target?.action || '继续观看'}">
+  const percent = item.completed ? 100 : item.duration > 0 ? Math.min(100, Math.floor(seconds * 100000 / item.duration)) : 0;
+  return `<button type="button" class="continue-card" data-continue-id="${esc(item.id)}" aria-label="${esc(item.title)}，${target?.action || '继续观看'}">
       <span class="continue-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span>
       <span class="continue-copy"><strong>${esc(item.title || '影片')}</strong><span>已看到第 ${episode} 集${total ? ` · 共 ${total} 集` : ''}</span><span class="continue-time">${item.completed ? '本集已看完' : `上次看到 ${time}`}</span></span>
       <span class="continue-action">${icon('play')}${target?.action || (item.completed ? '继续看' : '续播')}</span>
-    </button></section>`;
+      <span class="resume-meter" aria-hidden="true"><i style="width:${percent}%"></i></span>
+    </button>`;
 }
 function updateContinueWatching(loadImages = true) {
+  syncHeroMark();
   const host = content.querySelector('.home-continue');
   if (!host) return;
   const markup = continueWatchingMarkup();
@@ -429,8 +458,8 @@ async function refreshHomeHistory() {
   } catch (_) { }
 }
 async function resumeFromHome(id) {
-  const item = continueWatchingItem();
-  if (!item || String(item.id) !== id) return;
+  const item = asArray(state.library?.progress).find(row => sameSource(row) && String(row.id) === id);
+  if (!item) return;
   return resumeEpisode(id, item.episode, item.completed);
 }
 
@@ -454,9 +483,10 @@ function patchBanner(page, slides, index, images) {
   }
   if (hero.hidden !== !markup) hero.hidden = dots.hidden = !markup;
   if (dots.children.length !== slides.length) {
-    dots.innerHTML = slides.map((_, i) => `<i data-slide="${i}"></i>`).join('');
+    dots.innerHTML = slides.map((_, i) => `<button type="button" data-slide="${i}" aria-label="第 ${i+1} 张海报"></button>`).join('');
   }
-  Array.from(dots.children).forEach((dot, i) => dot.classList.toggle('active', i === index));
+  dots.hidden = slides.length < 2;
+  updateBannerDots(dots, index);
   const urls = slides.map(item => item.cover).filter(Boolean);
   const key = JSON.stringify(urls);
   if (page.preloadedSlides !== key) {

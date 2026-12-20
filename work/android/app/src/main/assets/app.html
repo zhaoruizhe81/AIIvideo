@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f5f2e9" id="theme-color">
+  <meta name="theme-color" content="#f7f8fa" id="theme-color">
   <!-- ── 内容安全策略 ────────────────────────────────────────────────────
        把各处注释一直声称的「connect-src 'none'、网络一律走 Java」落成事实。
        页面跑在 https://appassets.androidplatform.net（WebViewAssetLoader），'self' 即它。
@@ -52,6 +52,7 @@
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="player.css">
   <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="cinema.css">
   <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="detail-local.css">
@@ -145,7 +146,7 @@
   </script>
   <div id="app">
     <header class="app-top">
-      <strong class="welcome-brand">AIIvideo</strong>
+      <strong class="welcome-brand"><svg viewBox="0 0 30 26" fill="none" aria-hidden="true"><path d="M1 22 10 4q1-2 3 0l9 18H1Z" fill="var(--accent)"/><path d="m9 11 7 4-7 4Z" fill="#18191b"/><path d="m19 5 8 16" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg>AIIvideo</strong>
       <form id="search-form" class="search-form" role="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
         <input id="search-input" class="search-input" type="search" placeholder="搜索剧名或 #标签" autocomplete="off" aria-label="搜索剧名或标签">

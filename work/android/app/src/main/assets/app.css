@@ -32,28 +32,12 @@ svg {
 #app {
     --status-bar-height:0px;
     --detail-art-height:calc(385px + var(--status-bar-height));
-    --bg:#f5f2e9;
-    --panel:#e9e4d8;
-    --text:#222019;
-    --muted:#69665e;
-    --accent:#d69c04;
-    --dock:#fffcf4;
-    --line:#e1dbcd;
     position:relative;
     width:100%;
     height:100%;
     height:100dvh;
     background:var(--bg);
     color:var(--text);
-}
-html[data-theme=dark] #app {
-    --bg:#171b1d;
-    --panel:#293034;
-    --text:#f5f1e7;
-    --muted:#c4beb1;
-    --accent:#ffd45b;
-    --dock:#22282b;
-    --line:#4a5254;
 }
 .app-top {
     height:calc(65px + var(--status-bar-height));
@@ -2269,17 +2253,14 @@ html[data-theme=dark] #app {
 .category-carousel+.hero-dots {
     margin:12px 0 0;
 }
-/* Settings has its own heading and back button, shared by both content modes. */
-#app[data-route=settings]>.app-top {
+/* 设置及其子页自带返回栏，隐藏影片搜索框。 */
+#app[data-route$=settings]>.app-top {
     display:none;
 }
-#app[data-route=settings]>#scroll {
+#app[data-route$=settings]>#scroll {
     height:100%;
 }
-#app[data-route=settings] .settings-page {
-    padding-top:calc(19px + var(--status-bar-height));
-}
-#app[data-route=settings]>.back-preview {
+#app[data-route$=settings]>.back-preview {
     inset:0;
 }
 /* Homepage shelves show two rows while retaining horizontal browsing. */

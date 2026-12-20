@@ -3,10 +3,13 @@ package com.huangguo.mobile;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.util.AttributeSet;
 import android.view.Gravity;
@@ -26,7 +29,7 @@ import android.widget.TextView;
  * ── 为什么从 Activity 里拿出来 ──────────────────────────────────────
  * 2026-10-18 之前，{@code VlcPlayerActivity.buildUi()} 从 651 行铺到 1030 行：
  * 270 行纯 UI 搭建，外加一整套自制控件（{@code IconButton} 用 Canvas 画图标、
- * {@code makeIconButton}、{@code makeButton}、{@code styleSeekBar}、{@code scrim}、
+ * {@code makeIconButton}、{@code styleSeekBar}、{@code scrim}、
  * {@code rounded}、{@code animateBar}）。等于把一套 mini UI 框架焊死在播放器里，
  * 而播放器本身还背着 libVLC 生命周期、RecyclerView 翻页、JS 桥、进度落盘。
  *
@@ -38,6 +41,13 @@ import android.widget.TextView;
  * 所以 {@link IconButton} 用 Canvas 画几何图形。这条是踩出来的，别改回字符。
  */
 final class VlcControlsView {
+    private static final int ACCENT = 0xFFFFCA45;
+    private static final int PANEL = 0xED121315;
+    private static final int FLOATING = 0x85000000;
+    private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private LinearLayout timeGroup;
+    private TextView durationView, separator;
+    private String lastClock;
 
     /**
      * 控件要回调宿主的事。刻意只有「用户做了什么」，
@@ -135,11 +145,11 @@ final class VlcControlsView {
         // 上下永远压着两道暗带 —— 「画面上半截发黑」就是它。
         topScrim = scrim(true);
         topScrim.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(130), Gravity.TOP));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120), Gravity.TOP));
         root.addView(topScrim);
         bottomScrim = scrim(false);
         bottomScrim.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(170), Gravity.BOTTOM));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(176), Gravity.BOTTOM));
         root.addView(bottomScrim);
 
         // 错误时不黑屏 —— 黑着屏最说不清是「在缓冲」还是「已经死了」。
@@ -147,7 +157,8 @@ final class VlcControlsView {
         errorView.setTextColor(0xFFE9E9EC);
         errorView.setTextSize(14f);
         errorView.setGravity(Gravity.CENTER);
-        errorView.setBackground(rounded(0xE6171720, 18));
+        errorView.setBackground(rounded(PANEL, 16));
+        errorView.setLineSpacing(dp(3), 1f);
         errorView.setPadding(dp(26), dp(20), dp(26), dp(20));
         errorView.setVisibility(View.GONE);
         FrameLayout.LayoutParams errorParams = new FrameLayout.LayoutParams(
@@ -156,6 +167,7 @@ final class VlcControlsView {
         root.addView(errorView, errorParams);
 
         spinner = new ProgressBar(activity);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
         spinner.setLayoutParams(new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         root.addView(spinner);
 
@@ -163,7 +175,8 @@ final class VlcControlsView {
         hintView.setTextColor(0xFFFFFFFF);
         hintView.setTextSize(14f);
         hintView.setGravity(Gravity.CENTER);
-        hintView.setBackground(rounded(0xB3000000, 20));
+        hintView.setTypeface(medium);
+        hintView.setBackground(rounded(0xDA101113, 14));
         hintView.setPadding(dp(20), dp(11), dp(20), dp(11));
         hintView.setVisibility(View.GONE);
         hintView.setLayoutParams(new FrameLayout.LayoutParams(
@@ -172,43 +185,58 @@ final class VlcControlsView {
 
         buildTopBar(root, title);
         buildBottomBar(root);
-        buildSpeedPanel(root);
         buildLockButton(root);
         buildRightRail(root);
+        buildSpeedPanel(root);
+        if (root.getWidth() > 0) adaptLayout(root.getWidth(), root.getHeight());
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) adaptLayout(r - l, b - t);
+        });
 
         if (interactive && touch != null) root.setOnTouchListener(touch);
         setVisible(true);
     }
 
-    /** 顶栏：返回（圆钮）+ 标题 + 编码信息。整条透明，靠渐变压暗。 */
+    // 宿主旋转时保留原视图，按实际窗口尺寸切换排布。
+    private void adaptLayout(int width, int height) {
+        boolean wide = width >= dp(520);
+        int inset = dp(wide ? 28 : 12);
+        topBar.setPadding(inset, dp(wide ? 8 : 14), inset, dp(6));
+        bottomBar.setPadding(inset, 0, inset, dp(wide ? 10 : 18));
+        boolean stacked = width < dp(480 * Math.max(1f, activity.getResources().getConfiguration().fontScale));
+        timeGroup.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        separator.setVisibility(stacked ? View.GONE : View.VISIBLE);
+        // 短边不足以容纳竖排按钮时，避开底部拖动区。
+        rightRail.setOrientation(height < dp(416) ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+    }
+
+    /** 顶栏：返回 + 标题 + 编码信息。 */
     private void buildTopBar(FrameLayout root, String title) {
         topBar = new LinearLayout(activity);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(14), dp(10), dp(18), dp(10));
 
-        TextView back = new TextView(activity);
-        back.setText("←");
-        back.setTextSize(19f);
-        back.setTextColor(0xFFFFFFFF);
-        back.setGravity(Gravity.CENTER);
-        back.setBackground(rounded(0x33000000, 24));
+        IconButton back = new IconButton(activity);
+        back.setIcon(IconButton.BACK);
+        back.setBackground(feedback(0, 24));
         back.setContentDescription("返回");
         back.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { host.onBack(); }
         });
-        topBar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        topBar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout titles = new LinearLayout(activity);
         titles.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleParams.setMargins(dp(14), 0, 0, 0);
+        titleParams.setMargins(dp(6), 0, 0, 0);
         titles.setLayoutParams(titleParams);
 
         titleView = new TextView(activity);
         titleView.setTextColor(0xFFFFFFFF);
-        titleView.setTextSize(15.5f);
+        titleView.setTextSize(16f);
+        titleView.setTypeface(medium);
         titleView.setSingleLine(true);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleView.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
@@ -216,8 +244,9 @@ final class VlcControlsView {
         titles.addView(titleView);
 
         metaView = new TextView(activity);
-        metaView.setTextColor(0xB3FFFFFF);
-        metaView.setTextSize(11.5f);
+        metaView.setTextColor(0xDAFFFFFF);
+        metaView.setTextSize(12f);
+        metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         metaView.setSingleLine(true);
         titles.addView(metaView);
         topBar.addView(titles);
@@ -235,18 +264,21 @@ final class VlcControlsView {
         seekBar = new SeekBar(activity);
         styleSeekBar(seekBar);
         bottomBar.addView(seekBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(2), dp(4), dp(2), 0);
-
-        clockView = new TextView(activity);
-        clockView.setTextColor(0xFFFFFFFF);
-        clockView.setTextSize(12f);
-        clockView.setText("00:00 / --:--");
-        row.addView(clockView, new LinearLayout.LayoutParams(0,
+        timeGroup = new LinearLayout(activity);
+        timeGroup.setGravity(Gravity.CENTER_VERTICAL);
+        timeGroup.setPadding(dp(8), 0, 0, 0);
+        clockView = timeLabel(0xFFFFFFFF, 14);
+        separator = timeLabel(0x90FFFFFF, 12);
+        separator.setText("  /  ");
+        durationView = timeLabel(0xCCFFFFFF, 12);
+        lastClock = null;
+        setClock("00:00 / --:--");
+        row.addView(timeGroup, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         // 中间一组要真正居中：左右各放一个等重占位
@@ -265,14 +297,21 @@ final class VlcControlsView {
         }));
         row.addView(group);
 
-        speedButton = makeButton("1×", new View.OnClickListener() {
-            @Override public void onClick(View v) { host.onSpeedToggle(); }
-        });
+        speedButton = new TextView(activity);
+        speedButton.setText("1×");
+        speedButton.setTextSize(14f);
+        speedButton.setTypeface(medium);
+        speedButton.setTextColor(0xFFFFFFFF);
+        speedButton.setSingleLine(true);
+        speedButton.setMinWidth(dp(56));
+        speedButton.setPadding(dp(8), 0, dp(8), 0);
+        speedButton.setBackground(new android.graphics.drawable.InsetDrawable(feedback(0x26FFFFFF, 18), 0, dp(6), 0, dp(6)));
+        speedButton.setOnClickListener(v -> host.onSpeedToggle());
         speedButton.setGravity(Gravity.CENTER);
         // 倍速是胶囊，不能被 weight 拉宽 —— 外面包一个等重容器、靠右放
         FrameLayout speedSlot = new FrameLayout(activity);
         speedSlot.addView(speedButton, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48),
                 Gravity.END | Gravity.CENTER_VERTICAL));
         row.addView(speedSlot, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -284,9 +323,9 @@ final class VlcControlsView {
         // 进度条拖动：拖动期间不跟着播放头跳，松手才 seek。
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (!fromUser || host.durationMs() <= 0) return;
-                clockView.setText(fmt(host.durationMs() * progress / 1000)
-                        + " / " + fmt(host.durationMs()));
+                if (!fromUser) return;
+                long duration = host.durationMs();
+                if (duration > 0) displayClock(fmt(duration * progress / 1000) + " / " + fmt(duration));
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { host.onScrubStart(); }
             @Override public void onStopTrackingTouch(SeekBar bar) {
@@ -308,7 +347,7 @@ final class VlcControlsView {
         lockButton = new IconButton(activity);
         lockButton.setIcon(IconButton.UNLOCK);
         lockButton.setContentDescription("锁定屏幕");
-        lockButton.setBackground(rounded(0x40000000, 22));
+        lockButton.setBackground(feedback(FLOATING, 24));
         // 锁定态要「双击」才解开：单击只提示一次。锁的存在意义是防误触，
         // 单击即解等于把防误触反过来用在解锁上 —— 手指蹭一下屏幕就解开了。
         lockButton.setOnClickListener(new View.OnClickListener() {
@@ -325,7 +364,7 @@ final class VlcControlsView {
                 flashLockPrompt();
             }
         });
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(44), dp(44),
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.START | Gravity.CENTER_VERTICAL);
         params.setMargins(dp(10), 0, 0, 0);
         root.addView(lockButton, params);
@@ -335,10 +374,10 @@ final class VlcControlsView {
         // 锁定态轻触时浮现的小提示（非常驻）。文案随浮现场景变化。
         lockChip = new TextView(activity);
         lockChip.setText("双击解锁");
-        lockChip.setTextColor(0xE6FFFFFF);
-        lockChip.setTextSize(11f);
+        lockChip.setTextColor(ACCENT);
+        lockChip.setTextSize(12f);
         lockChip.setGravity(Gravity.CENTER);
-        lockChip.setBackground(rounded(0x66000000, 12));
+        lockChip.setBackground(rounded(PANEL, 12));
         lockChip.setPadding(dp(10), dp(5), dp(10), dp(5));
         FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -356,9 +395,11 @@ final class VlcControlsView {
      */
     void flashLockPrompt() {
         if (!locked || lockButton == null) return;
+        lockButton.animate().cancel();
         lockButton.setVisibility(View.VISIBLE);
         lockButton.setAlpha(1f);
         if (lockChip != null) {
+            lockChip.animate().cancel();
             lockChip.setText("双击解锁");
             lockChip.setVisibility(View.VISIBLE);
             lockChip.setAlpha(1f);
@@ -381,7 +422,7 @@ final class VlcControlsView {
     private void buildRightRail(FrameLayout root) {
         rightRail = new LinearLayout(activity);
         rightRail.setOrientation(LinearLayout.VERTICAL);
-        rightRail.setGravity(Gravity.CENTER_HORIZONTAL);
+        rightRail.setGravity(Gravity.CENTER);
         rightRail.setVisibility(View.GONE);
 
         railDetailButton = new CoverAvatarView(activity);
@@ -405,10 +446,10 @@ final class VlcControlsView {
 
     private RailButton addRailButton(int icon, String label, View.OnClickListener click) {
         RailButton button = new RailButton(activity, icon, label);
-        button.setBackground(rounded(0x40000000, 24));
+        button.setBackground(feedback(FLOATING, 24));
         button.setOnClickListener(click);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
-        params.topMargin = dp(8);
+        params.setMargins(dp(2), dp(4), dp(2), dp(4));
         rightRail.addView(button, params);
         return button;
     }
@@ -429,7 +470,7 @@ final class VlcControlsView {
     }
 
     /**
-     * 抖音式圆形封面头像：圆形裁切显示封面 Bitmap，右下角叠红底白「+」小角标（纯装饰，
+     * 圆形裁切显示封面 Bitmap，右下角叠「+」小角标（纯装饰，
      * 不单独响应点击 —— 点整个圈都是进详情）。无图时画纯色圆兜底，不崩。
      */
     static final class CoverAvatarView extends View {
@@ -437,18 +478,19 @@ final class VlcControlsView {
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path clipPath = new Path();
         private final RectF oval = new RectF();
+        private final android.graphics.Rect src = new android.graphics.Rect();
         private android.graphics.Bitmap cover;
 
         CoverAvatarView(Context context) {
             super(context);
-            // 半透明黑底（沿用原 railDetailButton 的 0x40000000）—— 无图时就是纯色圆。
+            paint.setFilterBitmap(true);
             ringPaint.setStyle(Paint.Style.STROKE);
             ringPaint.setStrokeWidth(context.getResources().getDisplayMetrics().density * 1.5f);
             ringPaint.setColor(0x66FFFFFF);   // 细白描边，抖音观感
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);   // clip 圆路径在软件层最稳
         }
 
         void setCover(android.graphics.Bitmap bmp) {
+            if (cover == bmp) return;
             this.cover = bmp;
             invalidate();
         }
@@ -463,7 +505,7 @@ final class VlcControlsView {
 
             // 底圆（无图时的纯色兜底，也是头像圆底）。
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0x40000000);
+            paint.setColor(FLOATING);
             canvas.drawCircle(cx, cy, r, paint);
 
             if (cover != null && !cover.isRecycled()) {
@@ -476,25 +518,23 @@ final class VlcControlsView {
                 float side = Math.min(cover.getWidth(), cover.getHeight());
                 float sx = (cover.getWidth() - side) / 2f;
                 float sy = (cover.getHeight() - side) / 2f;
-                android.graphics.Rect src = new android.graphics.Rect(
-                        (int) sx, (int) sy, (int) (sx + side), (int) (sy + side));
-                android.graphics.RectF dst = new android.graphics.RectF(cx - r, cy - r, cx + r, cy + r);
-                canvas.drawBitmap(cover, src, dst, paint);
+                src.set((int) sx, (int) sy, (int) (sx + side), (int) (sy + side));
+                paint.setAlpha(255);
+                canvas.drawBitmap(cover, src, oval, paint);
                 canvas.restore();
             }
 
             // 细白环。
             canvas.drawCircle(cx, cy, r, ringPaint);
 
-            // 右下角红底白「+」小角标（装饰）。角标直径约半径的 55%，压在下边缘。
+            // 小角标收在触控区内，避免裁边。
             float badgeR = r * 0.30f;
             float bx = cx + r * 0.66f;
             float by = cy + r * 0.66f;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xFFFF2A4D);   // 抖音红
+            paint.setColor(ACCENT);
             canvas.drawCircle(bx, by, badgeR, paint);
-            // 白色「+」
-            paint.setColor(0xFFFFFFFF);
+            paint.setColor(0xFF151515);
             paint.setStrokeWidth(Math.max(1.5f, badgeR * 0.28f));
             paint.setStyle(Paint.Style.STROKE);
             canvas.drawLine(bx - badgeR * 0.5f, by, bx + badgeR * 0.5f, by, paint);
@@ -580,18 +620,43 @@ final class VlcControlsView {
     private void buildSpeedPanel(FrameLayout root) {
         speedPanel = new LinearLayout(activity);
         speedPanel.setOrientation(LinearLayout.VERTICAL);
-        speedPanel.setBackground(rounded(0xE6202128, 14));
+        speedPanel.setBackground(rounded(PANEL, 16));
+        speedPanel.setClickable(true);
         speedPanel.setPadding(dp(6), dp(6), dp(6), dp(6));
         speedPanel.setVisibility(View.GONE);
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
-                dp(120), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.BOTTOM);
-        panelParams.setMargins(0, 0, dp(20), dp(96));
+                dp(228), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.BOTTOM);
+        panelParams.setMargins(0, 0, dp(16), dp(116));
         root.addView(speedPanel, panelParams);
     }
 
     // ── 状态写入 ──────────────────────────────────────────────────────
 
-    void setClock(String text) { if (clockView != null) clockView.setText(text); }
+    private TextView timeLabel(int color, int size) {
+        TextView label = new TextView(activity);
+        label.setTextColor(color);
+        label.setTypeface(medium);
+        label.setTextSize(size);
+        label.setFontFeatureSettings("tnum");
+        label.setIncludeFontPadding(false);
+        label.setSingleLine(true);
+        timeGroup.addView(label, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return label;
+    }
+
+    void setClock(String text) {
+        if (seekBar == null || !seekBar.isPressed()) displayClock(text);
+    }
+
+    private void displayClock(String text) {
+        if (clockView == null || text == null || text.equals(lastClock)) return;
+        lastClock = text;
+        int split = text.indexOf(" / ");
+        clockView.setText(split < 0 ? text : text.substring(0, split));
+        String duration = split < 0 ? "" : text.substring(split + 3);
+        if (!duration.contentEquals(durationView.getText())) durationView.setText(duration);
+    }
 
     void setTitle(String text) { if (titleView != null && text != null) titleView.setText(text); }
 
@@ -599,7 +664,11 @@ final class VlcControlsView {
 
     void setPlayIcon(int icon) { if (playButton != null) playButton.setIcon(icon); }
 
-    void setSpeedLabel(String text) { if (speedButton != null) speedButton.setText(text); }
+    void setSpeedLabel(String text) {
+        if (speedButton == null) return;
+        speedButton.setText(text);
+        speedButton.setTextColor("1×".equals(text) ? 0xFFFFFFFF : ACCENT);
+    }
 
     void setError(String text) {
         if (errorView == null) return;
@@ -656,6 +725,7 @@ final class VlcControlsView {
         }
         // 未锁定：锁按钮只是普通控件，跟着控制栏一起显/隐。
         if (lockButton != null) {
+            lockButton.animate().cancel();
             lockButton.setAlpha(1f);
             lockButton.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
         }
@@ -686,20 +756,25 @@ final class VlcControlsView {
             return;
         }
         speedPanel.removeAllViews();
+        LinearLayout row = null;
         for (final float rate : choices) {
+            if (row == null || row.getChildCount() == 3) {
+                row = new LinearLayout(activity);
+                speedPanel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+            }
             final boolean on = Math.abs(rate - current) < 0.01f;
             TextView item = new TextView(activity);
             item.setText(trimRate(rate) + "×");
             item.setTextSize(14f);
-            item.setTextColor(on ? 0xFF4C8DFF : 0xFFF2F2F5);
-            item.getPaint().setFakeBoldText(on);
+            item.setTextColor(on ? ACCENT : 0xFFF2F2F5);
+            item.setTypeface(medium);
+            item.setBackground(feedback(on ? 0x21FFCA45 : 0, 12));
+            item.setSelected(on);
             item.setGravity(Gravity.CENTER);
-            item.setPadding(dp(10), dp(13), dp(10), dp(13));
             item.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { picker.onPick(rate); }
             });
-            speedPanel.addView(item, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            row.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
         speedPanel.setVisibility(View.VISIBLE);
     }
@@ -737,30 +812,33 @@ final class VlcControlsView {
         view.setBackground(new android.graphics.drawable.GradientDrawable(
                 fromTop ? android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM
                         : android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0xD9000000, 0x00000000}));
+                fromTop ? new int[]{0xE0000000, 0xAF000000, 0x60000000, 0x1D000000, 0}
+                        : new int[]{0xEE000000, 0xC6000000, 0x91000000, 0x38000000, 0}));
         return view;
+    }
+
+    private RippleDrawable feedback(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), rounded(color, radius),
+                rounded(0xFFFFFFFF, radius));
     }
 
     private IconButton makeIconButton(int icon, View.OnClickListener click) {
         IconButton button = new IconButton(activity);
         button.setIcon(icon);
-        button.setContentDescription(icon == IconButton.PAUSE ? "暂停"
-                : icon == IconButton.PLAY ? "播放"
-                : icon == IconButton.REW ? "快退" : "快进");
+        if (icon == IconButton.REW || icon == IconButton.FWD) {
+            button.setContentDescription(icon == IconButton.REW ? "快退 10 秒" : "快进 10 秒");
+        }
+        button.setBackground(feedback(icon == IconButton.PAUSE ? ACCENT : 0, 24));
         button.setOnClickListener(click);
-        button.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         return button;
     }
 
     private void styleSeekBar(SeekBar bar) {
-        // 轨道和圆点共用一个半径：两端才不是「差不多圆」，而是和圆点同心的弧。
-        // 半径 = 圆点半径（7dp）要求轨道本身也有 14dp 高 —— 细轨道的圆角最大只能
-        // 到「高度的一半」，那样两端是 2dp 的小圆角，跟圆点并排看着就是方头。
-        final int knobSize = dp(14);
-        final int radius = knobSize / 2;
-
-        final RoundedTrack trackBg = new RoundedTrack(0x40FFFFFF, radius);
-        final RoundedTrack trackPro = new RoundedTrack(0xFFFFFFFF, radius);
+        // 细轨道在 48dp 触控区内居中，背景层始终铺满。
+        final int radius = dp(7);
+        final RoundedTrack trackBg = new RoundedTrack(0x60FFFFFF, dp(4), false);
+        final RoundedTrack trackPro = new RoundedTrack(ACCENT, dp(4), true);
 
         // 进度层必须是「按 level 自己改宽度」的 drawable，系统那套 <clip> 不行。
         //
@@ -774,18 +852,24 @@ final class VlcControlsView {
         layers.setId(1, android.R.id.progress);
         bar.setProgressDrawable(layers);
 
-        // 圆点：白底 + 半透明黑描边，压在白色进度上也能看出边界。
+        // 清除主题默认色，避免系统为自绘轨道和滑块二次着色。
+        bar.setProgressTintList(null);
+        bar.setProgressBackgroundTintList(null);
+        bar.setThumbTintList(null);
         android.graphics.drawable.GradientDrawable knob = new android.graphics.drawable.GradientDrawable();
         knob.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        knob.setColor(0xFFFFFFFF);
-        knob.setStroke(dp(1), 0x55000000);
-        knob.setSize(knobSize, knobSize);
+        knob.setColor(new ColorStateList(new int[][]{
+                {android.R.attr.state_pressed}, {android.R.attr.state_focused}, {}
+        }, new int[]{ACCENT, ACCENT, 0xFFFFFFFF}));
+        knob.setStroke(dp(2), ACCENT);
+        knob.setSize(radius * 2, radius * 2);
         bar.setThumb(knob);
-        bar.setThumbOffset(0);
+        bar.setThumbOffset(radius);
+        bar.setBackground(null);
         // 不分段：默认会在圆点位置把轨道划开一道缝，两端圆弧就断了。
         bar.setSplitTrack(false);
         // 左右各留一个半径，0% / 100% 时圆点正好落在两端半圆的圆心上，不被切。
-        bar.setPadding(radius, dp(6), radius, dp(6));
+        bar.setPadding(radius, 0, radius, 0);
 
         // 满值必须是 1000 —— 全链路用的都是千分比：
         // VlcPlayerActivity 里两处 setProgress 都是 {@code time*1000/durationMs}，
@@ -805,19 +889,21 @@ final class VlcControlsView {
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.RectF rect = new android.graphics.RectF();
 
-        RoundedTrack(int color, int radius) {
-            paint.setColor(color);
-            this.radius = radius;
-        }
+        private final float radius;
+        private final boolean progress;
 
-        private final int radius;
+        RoundedTrack(int color, int thickness, boolean progress) {
+            paint.setColor(color);
+            this.radius = thickness / 2f;
+            this.progress = progress;
+        }
 
         @Override public void draw(android.graphics.Canvas canvas) {
             final android.graphics.Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) return;
-            final int w = Math.max(0, Math.round(b.width() * (getLevel() / 10000f)));
+            final float w = progress ? b.width() * (getLevel() / 10000f) : b.width();
             if (w <= 0) return;
-            rect.set(b.left, b.top, b.left + w, b.bottom);
+            rect.set(b.left, b.exactCenterY() - radius, b.left + w, b.exactCenterY() + radius);
             canvas.drawRoundRect(rect, radius, radius, paint);
         }
 
@@ -827,28 +913,10 @@ final class VlcControlsView {
 
         /** level 变了要重画（默认实现只标记 dirty，不会通知重绘）。 */
         @Override protected boolean onLevelChange(int level) {
+            if (!progress) return false;
             invalidateSelf();
             return true;
         }
-    }
-
-    private TextView makeButton(String text, View.OnClickListener click) {
-        return makeButton(text, click, false);
-    }
-
-    private TextView makeButton(String text, View.OnClickListener click, boolean primary) {
-        TextView button = new TextView(activity);
-        button.setText(text);
-        button.setTextSize(primary ? 15f : 12.5f);
-        button.setTextColor(0xFFFFFFFF);
-        button.setGravity(Gravity.CENTER);
-        button.setBackground(primary ? rounded(0x30FFFFFF, 24) : rounded(0x1FFFFFFF, 19));
-        button.setOnClickListener(click);
-        button.setPadding(primary ? dp(8) : dp(14), dp(9), primary ? dp(8) : dp(14), dp(9));
-        button.setLayoutParams(new LinearLayout.LayoutParams(
-                primary ? dp(48) : ViewGroup.LayoutParams.WRAP_CONTENT,
-                primary ? dp(48) : ViewGroup.LayoutParams.WRAP_CONTENT));
-        return button;
     }
 
     /** 沉浸式全屏。上滑调出系统栏是系统行为，不拦。 */
@@ -948,57 +1016,71 @@ final class VlcControlsView {
     static class IconButton extends View {
         static final int PAUSE = 0, PLAY = 1, REW = 2, FWD = 3, LOCK = 4, UNLOCK = 5, PERSON = 6, STAR = 7;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private int icon = PLAY;
-        static final int HEART = 8;
+        private final Path path = new Path();
+        private int icon = -1;
+        static final int HEART = 8, BACK = 9;
 
         IconButton(Context context) { super(context); }
         IconButton(Context context, AttributeSet attrs) { super(context, attrs); }
 
-        void setIcon(int which) { icon = which; invalidate(); }
+        void setIcon(int which) {
+            if (icon == which) return;
+            icon = which;
+            if (which == PLAY || which == PAUSE) setContentDescription(which == PLAY ? "播放" : "暂停");
+            invalidate();
+        }
 
         @Override protected void onDraw(Canvas canvas) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
-            float u = getWidth() / 12f;
-            paint.setColor(0xFFFFFFFF);
+            float u = Math.min(getWidth(), getHeight()) / 12f;
+            path.rewind();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setColor(icon == PLAY || icon == PAUSE ? 0xFF191713
+                    : icon == LOCK || isSelected() ? ACCENT : 0xFFFFFFFF);
             if (icon == PAUSE) {
-                float w = u;
-                canvas.drawRect(cx - u * 1.5f - w / 2, cy - u * 2f, cx - u * 1.5f + w / 2, cy + u * 2f, paint);
-                canvas.drawRect(cx + u * 1.5f - w / 2, cy - u * 2f, cx + u * 1.5f + w / 2, cy + u * 2f, paint);
+                for (int side = -1; side <= 1; side += 2) {
+                    float x = cx + side * 1.15f * u;
+                    canvas.drawRoundRect(x - .6f*u, cy - 2.2f*u, x + .6f*u, cy + 2.2f*u, .35f*u, .35f*u, paint);
+                }
             } else if (icon == PLAY) {
-                Path path = new Path();
-                path.moveTo(cx - u * 1.2f, cy - u * 2f);
-                path.lineTo(cx + u * 1.8f, cy);
-                path.lineTo(cx - u * 1.2f, cy + u * 2f);
+                paint.setStyle(Paint.Style.FILL_AND_STROKE);
+                paint.setStrokeWidth(.6f * u);
+                path.moveTo(cx - u * 1.35f, cy - u * 2.1f);
+                path.lineTo(cx + u * 2.25f, cy);
+                path.lineTo(cx - u * 1.35f, cy + u * 2.1f);
                 path.close();
                 canvas.drawPath(path, paint);
-            } else if (icon == LOCK || icon == UNLOCK) {
-                // 挂锁：锁体一个圆角方块，锁梁一段圆弧。UNLOCK 时锁梁向右上张开，
-                // 并且整体往左下挪一点，形状上直接和 LOCK 区分开。
-                float bodyW = u * 2.6f, bodyH = u * 2.1f;
-                float bx = cx - bodyW / 2f, by = cy - u * 0.1f;
-                RectF body = new RectF(bx, by, bx + bodyW, by + bodyH);
-                canvas.drawRoundRect(body, u * 0.5f, u * 0.5f, paint);
+            } else if (icon == BACK || icon == REW || icon == FWD) {
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(u * 0.55f);
-                RectF shackle;
-                if (icon == LOCK) {
-                    shackle = new RectF(cx - u * 1.05f, cy - u * 2.6f, cx + u * 1.05f, cy + u * 0.4f);
-                    canvas.drawArc(shackle, 180f, 180f, false, paint);
-                } else {
-                    // 左半边固定在锁体上，右半边往上掀开
-                    shackle = new RectF(cx - u * 0.35f, cy - u * 2.8f, cx + u * 1.75f, cy + u * 0.2f);
-                    canvas.drawArc(shackle, 200f, 150f, false, paint);
-                    canvas.drawLine(cx - u * 0.35f, cy - u * 1.3f, cx - u * 0.35f, cy, paint);
+                paint.setStrokeWidth(.58f * u);
+                float direction = icon == FWD ? 1 : -1;
+                float half = (icon == BACK ? 2.25f : 1.8f) * u;
+                for (int i = 0; i < (icon == BACK ? 1 : 2); i++) {
+                    float x = cx + (icon == BACK ? 0 : (i - .5f) * 2.2f * u);
+                    float dx = direction * half * .48f;
+                    path.moveTo(x - dx, cy - half);
+                    path.lineTo(x + dx, cy);
+                    path.lineTo(x - dx, cy + half);
                 }
-                paint.setStyle(Paint.Style.FILL);
+                canvas.drawPath(path, paint);
+            } else if (icon == LOCK || icon == UNLOCK) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(.48f * u);
+                canvas.drawRoundRect(cx - 2*u, cy - .45f*u, cx + 2*u, cy + 2.4f*u, .5f*u, .5f*u, paint);
+                float r = 1.25f * u;
+                canvas.drawArc(cx - r, cy - 2*r, cx + r, cy, 180, 180, false, paint);
+                canvas.drawLine(cx - r, cy - r, cx - r, cy - .45f*u, paint);
+                if (icon == LOCK) canvas.drawLine(cx + r, cy - r, cx + r, cy - .45f*u, paint);
+                canvas.drawPoint(cx, cy + u, paint);
             } else if (icon == PERSON) {
                 // 头像式「进主页/合集」：一个圆头 + 半圆肩。
                 canvas.drawCircle(cx, cy - u * 1.1f, u * 1.3f, paint);
-                Path shoulders = new Path();
-                shoulders.addArc(new RectF(cx - u * 2.4f, cy + u * 0.1f, cx + u * 2.4f, cy + u * 4.9f),
+                path.addArc(cx - u * 2.4f, cy + u * 0.1f, cx + u * 2.4f, cy + u * 4.9f,
                         180f, 180f);
-                shoulders.close();
-                canvas.drawPath(shoulders, paint);
+                path.close();
+                canvas.drawPath(path, paint);
             } else if (icon == STAR) {
                 // 收藏星标：五角星。filled=实心（已收藏），否则描边（未收藏）。
                 drawStar(canvas, cx, cy, u * 2.6f, u * 1.1f, isSelected());
@@ -1006,7 +1088,7 @@ final class VlcControlsView {
                 canvas.save();
                 canvas.translate(cx, cy);
                 canvas.scale(u, u);
-                Path heart = new Path();
+                Path heart = path;
                 heart.moveTo(0, 2.6f);
                 heart.cubicTo(-1, 1.8f, -3, 0.4f, -3, -1);
                 heart.cubicTo(-3, -2.8f, -1, -3.2f, 0, -1.9f);
@@ -1015,32 +1097,14 @@ final class VlcControlsView {
                 heart.close();
                 paint.setStyle(isSelected() ? Paint.Style.FILL : Paint.Style.STROKE);
                 paint.setStrokeWidth(0.45f);
-                if (isSelected()) paint.setColor(0xFFFF4565);
                 canvas.drawPath(heart, paint);
                 canvas.restore();
-            } else {
-                boolean fwd = icon == FWD;
-                for (int i = 0; i < 2; i++) {
-                    float off = (fwd ? 1 : -1) * (i == 0 ? u * 0.6f : u * 2.6f);
-                    Path path = new Path();
-                    if (fwd) {
-                        path.moveTo(cx + off - u * 1.1f, cy - u * 1.6f);
-                        path.lineTo(cx + off + u * 0.9f, cy);
-                        path.lineTo(cx + off - u * 1.1f, cy + u * 1.6f);
-                    } else {
-                        path.moveTo(cx + off + u * 1.1f, cy - u * 1.6f);
-                        path.lineTo(cx + off - u * 0.9f, cy);
-                        path.lineTo(cx + off + u * 1.1f, cy + u * 1.6f);
-                    }
-                    path.close();
-                    canvas.drawPath(path, paint);
-                }
             }
         }
 
         /** 画五角星。filled=实心（金色），否则描边（白色细线）。 */
         private void drawStar(Canvas canvas, float cx, float cy, float outer, float inner, boolean filled) {
-            Path star = new Path();
+            Path star = path;
             double start = -Math.PI / 2;   // 顶点朝上
             for (int i = 0; i < 10; i++) {
                 double r = (i % 2 == 0) ? outer : inner;
@@ -1050,18 +1114,9 @@ final class VlcControlsView {
                 if (i == 0) star.moveTo(x, y); else star.lineTo(x, y);
             }
             star.close();
-            if (filled) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0xFFFFC107);   // 金色
-                canvas.drawPath(star, paint);
-                paint.setColor(0xFFFFFFFF);   // 复原，别污染后续绘制
-            } else {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(Math.max(1f, outer * 0.09f));
-                paint.setColor(0xFFFFFFFF);
-                canvas.drawPath(star, paint);
-                paint.setStyle(Paint.Style.FILL);
-            }
+            paint.setStyle(filled ? Paint.Style.FILL : Paint.Style.STROKE);
+            paint.setStrokeWidth(outer * .17f);
+            canvas.drawPath(star, paint);
         }
     }
 }

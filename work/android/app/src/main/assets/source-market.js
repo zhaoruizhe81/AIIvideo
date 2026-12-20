@@ -298,15 +298,15 @@ function renderSourceSettings() {
     <section class="settings-card" aria-label="添加源">
       <div class="settings-row is-static">
         <span class="settings-icon">${icon('market')}</span>
-        <span class="settings-body"><strong>添加一个源</strong><small>贴 .json 配置或 .js 源码，按后缀自动分流</small></span>
+        <span class="settings-body"><strong>通过地址添加</strong><small>粘贴源配置或脚本的链接</small></span>
       </div>
       <form id="source-form" class="source-entry-form settings-form">
         <input id="source-value" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/source.json 或 …/source.js" aria-label="源地址">
         <input id="source-alias" type="text" maxlength="40" autocomplete="off" placeholder="备注（可留空），比如「量子」" aria-label="备注">
         <p id="source-error" class="form-error" role="alert" hidden></p>
-        <button type="submit">添加并切换</button>
+        <button type="submit">确认添加</button>
       </form>
-      <p class="settings-form-hint">.json 是源配置（切换并重启）；.js 是 spider 源码（装进运行时，不切换源）。</p>
+      <p class="settings-form-hint">添加 .json 配置后会重启并切换内容源。添加 .js 只安装脚本，保留当前源。</p>
     </section>
 
   </div>`;

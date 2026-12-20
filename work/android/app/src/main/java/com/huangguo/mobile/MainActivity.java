@@ -265,7 +265,7 @@ public final class MainActivity extends Activity {
 
     private void applyTheme() {
         boolean darkMode = dark();
-        this.root.setBackgroundColor(Color.parseColor(darkMode ? "#171B1D" : "#F5F2E9"));
+        this.root.setBackgroundColor(ThemeBridge.background(darkMode));
         applySystemBars();
         WebView webView = this.webView;
         if (webView != null) {
@@ -283,7 +283,7 @@ public final class MainActivity extends Activity {
     public void applySystemBars() {
         boolean darkMode = dark();
         getWindow().setStatusBarColor(0);
-        getWindow().setNavigationBarColor(Color.parseColor(darkMode ? "#171B1D" : "#F5F2E9"));
+        getWindow().setNavigationBarColor(ThemeBridge.background(darkMode));
         if (Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
         }

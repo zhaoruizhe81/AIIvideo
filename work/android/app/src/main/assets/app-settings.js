@@ -14,7 +14,7 @@ function appearanceSection() {
     <div class="settings-seg" role="radiogroup" aria-label="界面主题">${choices.map(([value, label]) => `
       <button type="button" role="radio" aria-checked="${mode === value}" class="settings-seg-item ${mode === value ? 'selected' : ''}" data-theme-mode="${value}">
         <span class="theme-swatch swatch-${value}" aria-hidden="true"><i></i><b></b></span>
-        <span class="settings-seg-label">${label}</span>
+        <span class="settings-seg-label">${label}</span>${icon('check')}
       </button>`).join('')}</div>
   </section>`;
 }
@@ -159,7 +159,7 @@ function localDataSection() {
   return `<div class="settings-page settings-local">
     <button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
     <h1>本机数据管理</h1>
-    ${window.HGSetup?.unconfigured ? '<p class="local-message">添加对应的内容源后，即可查看和管理该源的记录。</p>' : `<section class="settings-card" aria-label="按内容源清空">
+    ${window.HGSetup?.unconfigured ? `<section class="settings-card" aria-label="内容源">${settingsRow('data-add-source', 'source', '添加内容源', '添加对应的内容源后，可在这里管理观看和搜索记录。')}</section>` : `<section class="settings-card" aria-label="按内容源清空">
     <div class="local-heading"><strong>${esc(localSourceName() || '当前内容源')}</strong>
       <small>清空仅影响这个来源，其他来源的记录会保留。</small></div>
     ${error ? `<div class="local-read-error" role="alert"><span>读取失败 · ${esc(error)}</span><button type="button" class="settings-mini" data-local-retry ${disabled}>重试</button></div>`
@@ -282,7 +282,7 @@ function renderSettings() {
   }
   localPage = null;
   const player = playerChip();
-  const source = state.sourceName || '还没有源';
+  const source = state.sourceName || '扫码、导入文件或填写地址';
   const badge = state.sourceName ? (state.sourceCount > 1 ? `${state.sourceCount} 个` : '已启用') : '未配置';
   const sourceTone = state.sourceName ? 'is-ok' : 'is-warn';
   if (settingsMain && settingsMain.debug === !!window.__hgDebugBuild) {
@@ -311,11 +311,14 @@ function renderSettings() {
     <button type="button" class="listing-back" data-back="1">${icon('back')} 返回我的</button>
     <h1>设置</h1>
 
-    <section class="settings-card" aria-label="内容">
+    <section class="settings-card" aria-label="片库来源">
       ${settingsRow('data-source-settings="1"', 'source', '内容源', source, badge, sourceTone)}
-      ${settingsRow('data-market="1"', 'market', '源市场')}
+      ${settingsRow('data-market="1"', 'market', '源市场', '通过清单浏览和添加内容源')}
+    </section>
+
+    <section class="settings-card" aria-label="播放与数据">
       ${settingsRow('data-player-settings="1"', 'player', '播放器', '', player.text, player.tone)}
-      ${settingsRow('data-local-data="1"', 'library', '本机数据管理', '清空记录、备份与恢复、缓存和重置')}
+      ${settingsRow('data-local-data="1"', 'library', '本机数据管理', '记录、备份与恢复、缓存和重置')}
     </section>
 
     ${appearanceSection()}
@@ -333,13 +336,6 @@ function renderSettings() {
   }
 }
 
-/**
- * 设置页的一行。整行是一个按钮：左边类别图标，中间标题，右边状态胶囊 + 箭头。
- *
- * 这里刻意不留说明段落 —— 原来每一块都是「h2 + 三行解释 + 按钮」，一屏塞不下，
- * 用户得读三段话才知道点哪儿。状态改用胶囊（已连接 / 未配置 / 硬解）直接说结论，
- * 解释挪进 aria-label 和二级页。
- */
 function settingsRow(attributes, iconName, title, sub, chip, tone) {
   return `<button type="button" class="settings-row" ${attributes}>
     <span class="settings-icon">${icon(iconName)}</span>
@@ -360,7 +356,7 @@ function renderPlayerSettings() {
   const cacheHint = prefs.cache === 800 ? '起播最快，网络一抖就容易卡。'
     : prefs.cache === 3000 ? '最抗抖动，但拖进度条要等更久才出画面。'
       : '起播和抗抖动之间的折中，大多数情况够用。';
-  const seg = (key, items, current) => `<div class="settings-seg-control" role="radiogroup">${items.map(([value, label]) =>
+  const seg = (key, name, items, current) => `<div class="settings-seg-control" role="radiogroup" aria-label="${name}">${items.map(([value, label]) =>
     `<button type="button" role="radio" aria-checked="${current === value}" class="settings-seg-pill ${current === value ? 'selected' : ''}" data-player-set="${key}:${value}">${label}</button>`).join('')}</div>`;
 
   content.innerHTML = `<div class="settings-page">
@@ -370,10 +366,10 @@ function renderPlayerSettings() {
     <section class="settings-card" aria-label="刷视频">
       <div class="settings-row is-static">
         <span class="settings-icon">${icon('play')}</span>
-        <span class="settings-body"><strong>刷视频模式</strong><small>开启后点列表里的卡片进入抖音式上下滑刷视频，关闭则维持普通浏览。</small></span>
+        <span class="settings-body"><strong>刷视频模式</strong><small>开启后，点列表里的影片直接播放，上下滑动切换影片。</small></span>
       </div>
       <div class="settings-row is-action">
-        ${seg('feedMode', [['0', '关'], ['1', '开']], feedModeEnabled() ? '1' : '0')}
+        ${seg('feedMode', '刷视频模式', [['0', '关'], ['1', '开']], feedModeEnabled() ? '1' : '0')}
       </div>
     </section>
 
@@ -383,7 +379,7 @@ function renderPlayerSettings() {
         <span class="settings-body"><strong>解码方式</strong><small>${esc(decodeHint)}</small></span>
       </div>
       <div class="settings-row is-action">
-        ${seg('decode', [['auto', '自动'], ['sw', '一律软解']], prefs.decode)}
+        ${seg('decode', '解码方式', [['auto', '自动'], ['sw', '一律软解']], prefs.decode)}
       </div>
     </section>
 
@@ -393,7 +389,7 @@ function renderPlayerSettings() {
         <span class="settings-body"><strong>网络缓存</strong><small>${esc(cacheHint)}</small></span>
       </div>
       <div class="settings-row is-action">
-        ${seg('cache', [['800', '小'], ['1500', '中'], ['3000', '大']], String(prefs.cache))}
+        ${seg('cache', '网络缓存', [['800', '小'], ['1500', '中'], ['3000', '大']], String(prefs.cache))}
       </div>
     </section>
 

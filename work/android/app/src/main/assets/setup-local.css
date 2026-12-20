@@ -3,31 +3,34 @@
 .setup-open #toast-host { z-index: 42; width: max-content; max-width: 92%; }
 .setup-open .toast { white-space: normal; overflow-wrap: anywhere; }
 
+.home-page.source-welcome {
+    max-width: 420px;
+    padding: 48px 18px 20px;
+    padding-top: clamp(20px, 10vh, 112px);
+    text-align: center;
+    color: var(--text);
+}
+.source-welcome #welcome-title { margin: 20px 0 10px; font-size: 26px; letter-spacing: 0; }
+.home-page.source-welcome button { min-height: 50px; margin: 10px 0; border-radius: 12px; font-size: 15px; }
+.home-page.source-welcome [data-source-file=scan] { background: var(--accent); color: #171307; }
+.home-page.source-welcome [data-source-file=import] { background: var(--panel); border: 1px solid var(--line); }
+.home-page.source-welcome [data-add-source] { color: var(--brand-ink); }
+.home-page.source-welcome small { font-size: 13px; margin-top: 8px; }
+.home-page.source-welcome button:active { opacity: .78; }
+
 #setup-overlay {
-    --bg: #f2f2f7;
-    --panel: #fff;
-    --text: #1c1c1e;
-    --muted: #595961;
-    --line: #d5d5dd;
-    --link: #005ebf;
     --error: #b72b22;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
     bottom: var(--kb, 0px);
-    padding: 28px 16px;
+    padding: 28px 18px;
     padding-top: max(28px, env(safe-area-inset-top));
     padding-bottom: max(20px, env(safe-area-inset-bottom));
     background: var(--bg);
     transition: none;
 }
 html[data-theme=dark] #setup-overlay {
-    --bg: #000;
-    --panel: #1c1c1e;
-    --text: #f5f5f7;
-    --muted: #b9b9c2;
-    --line: #48484f;
-    --link: #79b8ff;
     --error: #ff958c;
     color-scheme: dark;
 }
@@ -36,7 +39,9 @@ html[data-theme=dark] #setup-overlay {
     width: 100%;
     max-width: 460px;
     margin: auto;
-    padding: 24px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
     background: var(--panel);
     color: var(--text);
     box-shadow: none;
@@ -49,11 +54,13 @@ html[data-theme=dark] #setup-overlay {
     height: 36px;
     margin: 0 12px 0 0;
     border-radius: 10px;
+    background: var(--accent);
+    color: #171307;
     font-size: 21px;
     line-height: 36px;
     text-align: center;
 }
-#setup-title { margin: 0 0 12px; line-height: 36px; font-size: 23px; outline: none; }
+#setup-title { margin: 0 0 12px; line-height: 36px; font-size: 24px; outline: none; }
 #setup-overlay p, #setup-overlay .setup-market-copy small {
     margin: 0;
     color: var(--muted);
@@ -63,14 +70,15 @@ html[data-theme=dark] #setup-overlay {
 #setup-overlay summary {
     cursor: pointer;
     padding: 12px 0;
-    color: var(--link);
+    color: var(--brand-ink);
     font-size: 14px;
     line-height: 20px;
 }
-#setup-overlay .setup-help { margin-bottom: 12px; }
+#setup-overlay .setup-help { padding-bottom: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+#setup-overlay .setup-help[open] { padding-bottom: 14px; }
 #setup-overlay .setup-label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
 #setup-overlay #setup-input {
-    background: var(--bg);
+    background: var(--surface);
     color: var(--text);
     border-color: var(--line);
     font-size: 16px;
@@ -79,13 +87,24 @@ html[data-theme=dark] #setup-overlay {
 #setup-input::placeholder { color: var(--muted); }
 #setup-overlay #setup-hint, #setup-overlay #setup-restore-note { font-size: 13px; margin-top: 6px; }
 #setup-overlay #setup-error { margin-top: 10px; color: var(--error); }
-#setup-overlay .setup-market-item { background: var(--bg); border-color: var(--line); }
-#setup-overlay .setup-market-copy small { font-size: 13px; }
+#setup-overlay #setup-market .setup-market-item {
+    min-height: 48px;
+    background: var(--bg);
+    color: var(--text);
+    border-color: var(--line);
+    border-radius: 10px;
+}
+#setup-overlay .setup-market-check { accent-color: var(--accent); padding: 0; margin: 0; }
+#setup-overlay .setup-market-check:checked + .setup-market-copy strong { color: var(--brand-ink); }
+#setup-overlay #setup-market .setup-market-item:has(input:checked) { border-color: var(--accent); }
+#setup-overlay #setup-market .setup-market-copy small { font-size: 13px; color: var(--muted); }
 #setup-overlay button, #setup-overlay #setup-market-apply {
     height: auto;
     min-height: 46px;
     padding: 10px;
-    background: #0665cc;
+    margin-top: 12px;
+    background: var(--accent);
+    color: #171307;
     font-size: 15px;
     font-weight: 600;
 }
@@ -94,29 +113,30 @@ html[data-theme=dark] #setup-overlay {
     width: auto;
     margin: -8px 0 6px -10px;
     background: transparent;
-    color: var(--link);
+    color: var(--muted);
 }
 #setup-back::before { content: '‹'; margin-right: 6px; font-size: 20px; vertical-align: -1px; }
 #setup-overlay #setup-import-file, #setup-overlay #setup-scan {
-    background: var(--bg);
-    color: var(--link);
+    background: var(--surface);
+    color: var(--text);
 }
 #setup-overlay #setup-restore {
     background: transparent;
-    color: var(--link);
+    color: var(--brand-ink);
     border-radius: 0;
     border-top: 1px solid var(--line);
     padding: 16px 0 4px;
     text-align: left;
 }
 #setup-overlay input:focus, #setup-overlay summary:focus, #setup-overlay button:focus {
-    outline: 2px solid var(--link);
+    outline: 2px solid var(--brand-ink);
     outline-offset: 2px;
 }
 @media (max-width: 370px), (max-height: 500px) {
-    #setup-overlay { padding-inline: 10px; }
-    #setup-overlay .setup-panel { padding: 16px; }
-    #setup-title { font-size: 20px; }
+    #setup-overlay .setup-panel { padding: 14px; }
+    #setup-title { font-size: 22px; }
+    .home-page.source-welcome { padding-top: 16px; }
+    .home-page.source-welcome svg { width: 66px; height: 56px; }
 }
 @media (prefers-reduced-motion: no-preference) {
     #setup-overlay button { transition: opacity .14s ease; }

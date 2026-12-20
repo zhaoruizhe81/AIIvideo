@@ -1,10 +1,14 @@
 'use strict';
 
 const librarySections = [
-  { tab:'history', list:'progress', label:'观看历史', icon:'history', empty:'播放作品后，可以在这里继续观看' },
-  { tab:'likes', list:'likes', label:'我的喜欢', icon:'heart', empty:'在详情页点爱心，喜欢的作品会出现在这里' },
-  { tab:'bookmarks', list:'bookmarks', label:'我的收藏', icon:'star', empty:'在详情页点星标，把想看的作品加入收藏' }
+  { tab:'history', list:'progress', label:'观看历史', icon:'history', title:'还没有观看记录', empty:'播放影片后，回到这里就能接着看。' },
+  { tab:'likes', list:'likes', label:'我的喜欢', icon:'heart', title:'还没有喜欢的影片', empty:'在影片详情页点爱心，把喜欢的影片留在这里。' },
+  { tab:'bookmarks', list:'bookmarks', label:'我的收藏', icon:'star', title:'收藏夹还是空的', empty:'在影片详情页点星标，收藏想看的影片。' }
 ];
+
+function libraryEmpty({icon:symbol, title, empty}, setup = false) {
+  return `<div class="empty-state">${icon(symbol)}<h2>${title}</h2><p>${empty}</p>${setup ? '<button type="button" data-add-source>添加内容源</button>' : ''}</div>`;
+}
 
 function libraryStatus() {
   if (state.libraryError) return `<div class="search-feedback search-feedback--error" role="alert"><span>本机片单读取失败${state.library ? '，显示上次记录' : ''}：${esc(state.libraryError)}</span><button type="button" data-retry="library">重试</button></div>`;
@@ -125,6 +129,11 @@ function appendLibraryBatch(view, group) {
 }
 
 function renderLibrary() {
+  if (window.HGSetup?.unconfigured) {
+    if (libraryEdit) setLibraryEdit(null);
+    content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>媒体库</h1></div>${libraryEmpty({icon:'library', title:'添加内容源后查看片单', empty:'观看记录、喜欢和收藏按内容源分别保存。'}, true)}</div>`;
+    return;
+  }
   if (state.library?.source && state.library.source !== (window.HG_SOURCE_KEY || 'hongguo')) {
     if (libraryEdit) setLibraryEdit(null);
     content.innerHTML = '<div class="library-page"><div class="search-feedback search-feedback--error" role="alert"><span>内容源已切换，请重新读取片单</span><button type="button" data-retry="library">重试</button></div></div>';
@@ -147,12 +156,12 @@ function renderLibrary() {
     const sections = groups.map(({section}) => `<section data-group="${section.tab}">${query ? '<h2></h2>' : ''}
       <div class="${section.tab === 'history' ? 'history-list' : 'search-grid library-bookmark-grid'}"></div>
       <button type="button" data-lib="more" hidden>加载更多${section.label}</button>
-      ${query ? '<p class="library-no-match">没有匹配的作品</p>' : `<div class="empty-state">${section.empty}</div>`}</section>`).join('');
+      ${query ? '' : libraryEmpty(section)}</section>`).join('');
     content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>媒体库</h1><span class="library-edit"></span></div>
       <p class="library-count">${esc(source)}</p>
       ${query ? '' : `<div class="segmented library-tabs" role="tablist" aria-label="我的片单分类">${tabs}</div>`}
       <div class="library-status">${status}</div><div class="library-tools" hidden><button type="button" data-lib="all">全选</button><span aria-live="polite"></span><button type="button" data-lib="delete" disabled>删除</button></div>
-      ${query ? `<div class="library-results">${sections}</div>` : sections}</div>`;
+      ${query ? `<div class="library-results">${sections}${libraryEmpty({icon:'library', title:'没有匹配的影片', empty:'试试更短的片名，或清空搜索查看全部片单。'})}</div>` : sections}</div>`;
     page = content.firstElementChild;
     view = page.libraryView = {key, groups, query, source:sourceKey, status, tabs, name:source, label:'', managing:false};
     for (const group of groups) {
@@ -182,10 +191,12 @@ function renderLibrary() {
     libraryDepth.counts[section.tab] = group.count;
     group.more.hidden = group.count === items.length;
     list.hidden = !items.length;
-    root.querySelector('.empty-state, .library-no-match').hidden = !!items.length;
+    if (query) root.hidden = !items.length;
+    else root.querySelector('.empty-state').hidden = !!items.length;
     if (patchLibraryCards(group)) hydrate = true;
     if (!query && !group.more.hidden) bindLibraryScroll();
   }
+  if (query) page.querySelector('.library-results .empty-state').hidden = !state.library || view.groups.some(group => group.count);
   const edit = libraryEdit;
   const label = manageableSection() && !libraryDeleting ? (edit ? '完成' : '管理') : '';
   if (view.label !== label) {
@@ -209,11 +220,14 @@ function historyCard(item, featured = false) {
   const completed = Boolean(item.completed);
   const percentage = completed ? 100 : Math.max(0, Math.min(100, item.duration ? item.position / item.duration * 100 : 0));
   const action = completed ? '继续播放或重播' : '继续观看';
-  const seconds = Math.floor((Number(item.position) || 0) / 1000);
-  const hint = completed ? '本集已看完' : `上次看到 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  return `<button type="button" class="history-card${featured ? ' library-featured' : ''}" data-history-id="${esc(item.id)}" data-history-episode="${episode}" data-history-completed="${completed}" aria-label="${esc(item.title)}，第 ${episode} 集，${action}">
-    <span class="history-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span><span class="history-copy"><span class="history-status"><span class="library-action">${action}</span><span class="library-selection">${hint}</span> · 第 ${episode} 集</span>
-    <strong>${esc(item.title || '影片')}</strong><span class="progress"><i style="width:${percentage}%"></i></span><span class="history-hint"><span class="library-action">${hint}</span><span class="library-selection">${Math.floor(percentage)}%</span></span></span>${featured ? icon('play') : ''}</button>`;
+  const seconds = Math.max(0, Math.floor((Number(item.position) || 0) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const elapsed = minutes < 60 ? String(minutes) : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
+  const hint = completed ? '本集已看完' : `看到 ${elapsed}:${String(seconds % 60).padStart(2, '0')}`;
+  return `<button type="button" class="history-card${featured ? ' library-featured' : ''}" data-history-id="${esc(item.id)}" data-history-episode="${episode}" data-history-completed="${completed}" aria-label="${esc(item.title || '影片')}，第 ${episode} 集，${hint}，${action}">
+    <span class="history-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt="">${featured ? icon('play') : ''}</span>
+    <span class="history-copy">${featured ? `<span class="history-status">${action}</span>` : ''}<strong>${esc(item.title || '影片')}</strong>
+    <span class="history-hint">第 ${episode} 集 · ${hint}</span><span class="progress"><i style="width:${percentage}%"></i></span></span></button>`;
 }
 
 function syncLibrarySelection(edit, changed) {

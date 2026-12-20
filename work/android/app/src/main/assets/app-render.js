@@ -78,7 +78,7 @@ function detailEpisodeMark(episode, row) {
   const percent = row?.duration > 0 ? Math.max(0, Math.min(99, Math.floor(100 * row.position / row.duration))) : 0;
   const status = row?.completed ? '已看完' : percent ? `已看 ${percent}%` : '';
   const progress = row?.completed ? '<span class="episode-done" aria-hidden="true">✓</span>'
-    : percent ? `<span class="episode-progress" style="width:${percent}%"></span>` : '';
+    : percent ? `<span class="episode-progress" aria-hidden="true"><i style="width:${percent}%"></i></span>` : '';
   return { label: `第 ${episode} 集${status ? '，' + status : ''}`, progress };
 }
 
@@ -87,10 +87,15 @@ function detailEpisodeButton(episode, selected) {
   return `<button type="button" data-episode="${episode}" class="${selected ? 'active' : ''}" aria-current="${selected}" aria-label="${mark.label}">${episode}${mark.progress}</button>`;
 }
 
+function detailEpisodeSummary(count, completed) {
+  return completed ? `已看完 ${completed} / ${count} 集` : `共 ${count} 集`;
+}
+
 function detailChoices(loading, episodes, target) {
   if (loading) return '<div class="detail-loading" role="status">正在获取选集…</div>';
   if (!target) return '';
-  return `<h2>选集</h2><div class="episode-grid">${episodes.map(number => detailEpisodeButton(number, number === target.episode)).join('')}</div>`;
+  const completed = episodes.reduce((sum, number) => sum + (state.detailProgress?.get(number)?.completed ? 1 : 0), 0);
+  return `<h2>选集<span class="episode-summary">${detailEpisodeSummary(episodes.length, completed)}</span></h2><div class="episode-grid">${episodes.map(number => detailEpisodeButton(number, number === target.episode)).join('')}</div>`;
 }
 
 function patchDetailChoices(page, previous, next) {
@@ -102,6 +107,7 @@ function patchDetailChoices(page, previous, next) {
   }
   if (loading || !target || previous.progress === progress) return;
   const buttons = page.querySelector('.episode-grid').children;
+  let completed = 0;
   episodes.forEach((number, i) => {
     const selected = number === target.episode;
     if (selected !== (number === previous.target.episode)) {
@@ -109,12 +115,15 @@ function patchDetailChoices(page, previous, next) {
       buttons[i].setAttribute('aria-current', String(selected));
     }
     const row = progress?.get(number);
+    if (row?.completed) completed += 1;
     if (previous.progress?.get(number) === row) return;
     const mark = detailEpisodeMark(number, row);
     if (buttons[i].getAttribute('aria-label') === mark.label) return;
     buttons[i].setAttribute('aria-label', mark.label);
     buttons[i].innerHTML = number + mark.progress;
   });
+  const summary = page.querySelector('.episode-summary');
+  if (summary) patchText(summary, detailEpisodeSummary(episodes.length, completed));
 }
 
 function renderDetail() {
@@ -131,7 +140,8 @@ function renderDetail() {
   const next = { loading, rows: data.episodes, episodes, target, progress, cover: data.cover || '' };
   const busy = loading || Boolean(state.detailProgressRequest);
   const label = loading ? '正在加载…' : !target ? '暂无选集' : `${target.action}第 ${target.episode} 集`;
-  const info = loading ? '正在获取内容…' : `${data.score ?? ''} ${data.episodeLabel ?? ''}`;
+  const info = loading ? '正在获取内容…' : String(data.episodeLabel ?? '').trim();
+  next.score = loading ? '' : String(data.score ?? '').trim();
   const art = () => next.cover || loading ? `<img data-cover="${esc(next.cover)}" alt="">` : '';
   if (previous) {
     if (previous.cover !== next.cover || (!next.cover && previous.loading !== loading)) {
@@ -141,6 +151,7 @@ function renderDetail() {
     }
     patchText(page.querySelector('.detail-copy h1'), data.title);
     patchText(page.querySelector('.detail-copy p'), info);
+    if (previous.score !== next.score) patchText(page.querySelector('.detail-score'), next.score);
     patchText(page.querySelector('.detail-description'), data.description);
     const play = page.querySelector('.detail-play');
     patchText(play, label);
@@ -157,7 +168,9 @@ function renderDetail() {
   }
   window.AndroidHost?.setDetailMode?.(true);
   content.innerHTML = `<div class="detail-page"><button class="detail-back" type="button" data-back="1">${icon('back')} 返回</button>
-    <div class="detail-art">${art()}</div><div class="detail-copy"><h1>${esc(data.title)}</h1><p>${esc(info)}</p><p class="detail-description">${esc(data.description || '')}</p>
+    <div class="detail-art">${art()}</div><div class="detail-copy"><h1>${esc(data.title)}</h1>
+    <div class="detail-meta"><span class="detail-score">${esc(next.score)}</span><p>${esc(info)}</p></div>
+    <p class="detail-description">${esc(data.description || '')}</p>
     <div class="detail-buttons">
       <button class="detail-play" type="button" data-play="1" ${busy || !target ? 'disabled' : ''}>${label}</button>
       <button class="bookmark-button" type="button" data-like="1" aria-label="喜欢" aria-pressed="${Boolean(state.liked)}" ${loading ? 'disabled' : ''}>${icon('heart')}</button>
@@ -200,6 +213,9 @@ function performRetry(retry) {
 function friendlyError(error) {
   const raw = (error?.message || '').trim();
   const m = raw.toLowerCase();
+  if (/找不到\s*spider/.test(m)) {
+    return { icon:'gone', title:'当前源缺少脚本', detail:'请重新导入完整的源文件，或切换到其他内容源。', raw:'', source:true };
+  }
   if (/404|not found|不存在|查不到/.test(m)) {
     return { icon: 'gone', title: '内容不见了', detail: '这条内容可能已下架，或当前源没有收录它。', raw };
   }
@@ -209,7 +225,7 @@ function friendlyError(error) {
   if (/为空|缺少|no data|invalid|格式|parse|json/.test(m)) {
     return { icon: 'gone', title: '源站返回了看不懂的数据', detail: '多半是源站接口变了或这条内容是空的，可以重试或换个源。', raw };
   }
-  return { icon: 'alert', title: '加载失败', detail: '出了点小问题，重试一次；总不行就到设置里换个源。', raw };
+  return { icon: 'alert', title: '内容加载失败', detail: '请稍后重试，或到设置中切换内容源。', raw };
 }
 
 function renderError(error, retry) {
@@ -240,7 +256,7 @@ function renderError(error, retry) {
     <div class="error-footer">
       <p>${esc(info.detail)}</p>
       ${info.raw ? `<p class="error-raw">${esc(info.raw)}</p>` : ''}
-      ${escape}<button type="button" data-retry="${esc(retry)}">重试</button>
+      ${escape}${info.source ? '<button type="button" data-source-settings>管理内容源</button>' : `<button type="button" data-retry="${esc(retry)}">重试</button>`}
     </div>
   </div>`;
 }

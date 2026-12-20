@@ -107,15 +107,15 @@ function runFrame() {
   fn();
 }
 const writes = [];
-function row(length, width, fit) {
+function row(length, width, fit, strip = false) {
   return { children: { length }, get clientWidth() {
     assert.equal(writes.length, 0, '测量前已改动网格');
     return width;
-  }, classList: { contains: () => fit, toggle(name, value) {
+  }, classList: { contains: name => name === 'is-fit' ? fit : name === 'continue-strip' && strip, toggle(name, value) {
     assert.equal(name, 'is-fit'); fit = value; writes.push(value);
   } } };
 }
-const rows = [row(0, 0, true), row(4, 247, false), row(4, 246, true), row(2, 300, true)];
+const rows = [row(0, 0, true), row(4, 247, false), row(4, 246, true), row(2, 300, true), row(2, 300, false, true)];
 content.querySelectorAll = () => rows;
 ctx.getComputedStyle = () => ({ paddingLeft: '10px', paddingRight: '10px', columnGap: '10px' });
 ctx.filmFitTimer = 0;

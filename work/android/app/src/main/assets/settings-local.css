@@ -7,23 +7,12 @@
     white-space:normal;
     overflow-wrap:anywhere;
 }
-.settings-page .listing-back,
-.settings-page .settings-mini,
-.settings-page .settings-seg-pill,
-.settings-page .settings-danger-button {
-    min-height:44px;
-    min-width:44px;
-}
-.settings-page .settings-mini {
-    padding:0 14px;
-    font-size:14px;
-    border-radius:12px;
-}
 .settings-main .settings-row,
 .settings-local .settings-row {
-    min-height:52px;
-    padding:8px 14px;
+    min-height:56px;
+    padding:11px var(--row-inset);
 }
+.settings-local .settings-row.is-action { padding-top:0; }
 .settings-main .settings-body small,
 .settings-local .settings-body small,
 .settings-main #update-check-tail .settings-chip,
@@ -39,16 +28,10 @@
     height:auto;
     padding:5px 9px;
 }
-.settings-local {
-    --local-danger:#b42324;
-}
-html[data-theme=dark] .settings-local {
-    --local-danger:#ff9994;
-}
 .settings-local .local-heading {
     display:grid;
     gap:5px;
-    padding:15px 15px 12px;
+    padding:16px var(--row-inset) 14px;
     font-size:16px;
     overflow-wrap:anywhere;
 }
@@ -66,7 +49,7 @@ html[data-theme=dark] .settings-local {
 }
 .settings-local .local-message,
 .settings-local .local-read-error {
-    padding:0 15px 12px;
+    padding:0 var(--row-inset) 12px;
     overflow-wrap:anywhere;
 }
 .settings-local .local-read-error {
@@ -74,7 +57,7 @@ html[data-theme=dark] .settings-local {
     align-items:center;
     justify-content:space-between;
     gap:10px;
-    color:var(--local-danger);
+    color:var(--danger-ink);
 }
 .settings-local .local-read-error button {
     flex:none;
@@ -83,12 +66,13 @@ html[data-theme=dark] .settings-local {
     display:grid;
     grid-template-columns:repeat(2,minmax(0,1fr));
     gap:10px;
-    padding:0 14px 14px;
+    padding:0 var(--row-inset) 14px;
 }
 .settings-local .local-actions button {
-    background:var(--field);
+    background:var(--surface);
     white-space:normal;
 }
+.settings-local [data-backup=export-data] { color:#171307; background:var(--accent); }
 .settings-local .settings-tail {
     font-variant-numeric:tabular-nums;
     gap:12px;
@@ -96,30 +80,15 @@ html[data-theme=dark] .settings-local {
 .settings-local .settings-body strong {
     white-space:normal;
 }
-.settings-local .is-danger strong,
 .settings-local [data-clear]:enabled {
-    color:var(--local-danger);
-}
-.settings-local .settings-danger-button,
-html[data-theme=dark] .settings-local .settings-danger-button {
-    color:var(--local-danger);
-    background:rgba(220,50,45,.12);
-    min-height:48px;
+    color:var(--danger-ink);
 }
 .settings-page button,
 .settings-page button:active {
     transition:none;
     transform:none;
 }
-.settings-local button:enabled:active {
-    background:rgba(118,118,128,.21);
-}
 @media (max-width:360px) {
-    .settings-main .settings-row,
-    .settings-local .settings-row {
-        gap:8px;
-        padding-inline:10px;
-    }
     .settings-local .settings-tail {
         gap:6px;
     }

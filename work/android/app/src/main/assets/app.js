@@ -416,7 +416,7 @@ function applyTheme(mode = themeMode(), darkOverride) {
   root.dataset.themePref = mode;
   root.style.colorScheme = dark ? 'dark' : 'light';
   const meta = document.getElementById('theme-color');
-  if (meta) meta.setAttribute('content', dark ? '#171b1d' : '#f5f2e9');
+  if (meta) meta.setAttribute('content', dark ? '#101114' : '#f7f8fa');
   window.HG_THEME_DARK = dark;
 }
 function syncNativeTheme(mode = themeMode()) {
@@ -746,14 +746,14 @@ document.addEventListener('submit', async event => {
     }
     if (kind === 'spider') {
       button.disabled = true;
-      button.textContent = '正在安装源码…';
+      button.textContent = '正在安装脚本…';
       let hint = '';
       try {
         const meta = await installSpiderSource(url);
         const name = meta?.name || meta?.id || '源';
-        hint = '已装源码 ' + name + '。它不会自己切换 —— 再贴这份源对应的 .json 配置（里面写着 web.spider）才会用上。';
+        hint = `已安装「${name}」脚本。添加对应的 .json 配置即可使用。`;
         input.value = '';
-        toast('已装 spider 源码 ' + name, true);
+        toast('已安装脚本 ' + name);
       } catch (problem) {
         hint = '安装失败：' + (problem.message || problem);
       }
@@ -762,7 +762,7 @@ document.addEventListener('submit', async event => {
       const fresh = document.getElementById('source-error');
       if (fresh) { fresh.textContent = hint; fresh.hidden = false; }
       const freshButton = document.querySelector('#source-form button[type="submit"]');
-      if (freshButton) { freshButton.disabled = false; freshButton.textContent = '添加并切换'; }
+      if (freshButton) { freshButton.disabled = false; freshButton.textContent = '确认添加'; }
       return;
     }
     button.disabled = true;
@@ -777,12 +777,12 @@ document.addEventListener('submit', async event => {
       restartAfterSource(() => {
         if (error) { error.textContent = '已切换，但没能自动重开，请退出后重新打开'; error.hidden = false; }
         button.disabled = false;
-        button.textContent = '添加并切换';
+        button.textContent = '确认添加';
       });
     } catch (problem) {
       if (error) { error.textContent = problem.message; error.hidden = false; }
       button.disabled = false;
-      button.textContent = '添加并切换';
+      button.textContent = '确认添加';
     }
     return;
   }
@@ -1003,6 +1003,19 @@ document.addEventListener('click', async event => {
   if (tagChoice) { goTag(tagChoice.dataset.tagSlug, tagChoice.dataset.tagName); return; }
   const sub = event.target.closest('[data-sub]');
   if (sub) { goCategory(state.tab, Number(sub.dataset.sub), !!sub.closest('#compact-category')); return; }
+  const featured = event.target.closest('[data-hero-play],[data-hero-save]');
+  if (featured) {
+    if (performance.now() < heroSuppressClickUntil || state.route !== 'home') return;
+    const item = homeSlides()[Number(featured.closest('.hero-slide').dataset.index)];
+    if (!item || String(item.id) !== featured.value) return;
+    if (featured.hasAttribute('data-hero-save')) {
+      const entry = toggleMark(bookmark, item.id, item, false);
+      syncHeroMark();
+      entry.done?.then(syncHeroMark);
+    } else if (feedModeEnabled()) openFeedFrom('home', featured.value);
+    else playFeatured(featured.value);
+    return;
+  }
   const card = event.target.closest('[data-open-id]');
   if (card?.dataset.openId) {
     if (card.closest('.hero') && performance.now() < heroSuppressClickUntil) return;

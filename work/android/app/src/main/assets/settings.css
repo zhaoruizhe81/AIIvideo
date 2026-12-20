@@ -1,89 +1,259 @@
-/* ── 分组卡片 ─────────────────────────────────────────────────────── */
+/* 设置主页和二级页共享行高、文字起点和操作区。 */
 .settings-page {
-    padding:0 16px 30px;
+    --danger-ink:#ad2824;
+    --ok-ink:#176742;
+    --row-inset:14px;
+    --row-gap:12px;
+    padding:0 18px 30px;
 }
-.settings-page h1 {
-    font-size:32px;
-    letter-spacing:-.028em;
-    margin:14px 0 18px;
-    font-weight:800;
-}
+html[data-theme=dark] .settings-page { --danger-ink:#ff9994; --ok-ink:#80dfad; }
+#app[data-route$=settings] #content { padding-bottom:150px; }
+#app[data-route$=settings] .settings-page { padding-top:calc(6px + var(--status-bar-height,0px)); }
+.settings-page .listing-back { min-height:44px; font-size:14px; color:var(--muted); }
+.settings-page .listing-back svg { width:18px; height:18px; }
+.settings-page h1 { font-size:27px; line-height:1.35; margin:6px 0 20px; letter-spacing:0; }
 .settings-page .settings-card {
-    margin:0 0 14px;
+    margin:0 0 16px;
     padding:0;
     border:1px solid var(--line);
-    border-radius:18px;
+    border-radius:12px;
     background:var(--panel);
     overflow:hidden;
-    /* 旧规则 .settings-page section 给了 padding 和上边框，这里必须收掉 ——
-         卡片自己的圆角会把那条直线上边框切出两个直角。 */
-    border-top:1px solid var(--line);
 }
-.settings-page .settings-card.is-danger {
-    border-color:rgba(255,59,48,.28);
-}
-html[data-theme=dark] .settings-page .settings-card {
-    background:#1c1c1e;
-    border-color:rgba(84,84,88,.5);
-}
-html[data-theme=dark] .settings-page .settings-card.is-danger {
-    border-color:rgba(255,69,58,.36);
-}
-/* ── 一行 = 一个按钮 ─────────────────────────────────────────────── */
+.settings-page button { min-height:44px; min-width:44px; touch-action:manipulation; }
+.settings-page .settings-danger-button { min-height:48px; }
+.settings-page button:focus-visible { outline:2px solid var(--brand-ink); outline-offset:-3px; }
+.settings-page button:enabled:active { opacity:.75; }
 .settings-row {
     position:relative;
     display:flex;
     align-items:center;
-    gap:13px;
+    gap:var(--row-gap);
     width:100%;
-    min-height:60px;
-    padding:12px 14px;
+    min-height:56px;
+    padding:13px var(--row-inset);
     margin:0;
-    border:0;
+    border:none;
     background:transparent;
     color:var(--text);
     text-align:left;
     font:inherit;
-    /* 行与行之间那条线：只画在「不是第一行」的上面，且缩进到文字起点。 */
-    transition:background-color .16s ease;
 }
-.settings-row+.settings-row,.settings-row+.settings-seg {
-    border-top:1px solid var(--line);
+.settings-row + .settings-row:not(.is-action)::before {
+    content:'';
+    position:absolute;
+    top:0;
+    left:calc(var(--row-inset) + 24px + var(--row-gap));
+    right:0;
+    height:1px;
+    background:var(--line);
 }
-html[data-theme=dark] .settings-row+.settings-row,
-html[data-theme=dark] .settings-row+.settings-seg {
-    border-top-color:rgba(84,84,88,.42);
-}
-.settings-row.is-static {
-    cursor:default;
-}
-.settings-row.is-action {
-    padding:10px 14px 14px;
-}
-.settings-row.source-files {
+.settings-row.is-action { padding:0 var(--row-inset) 14px; }
+button.settings-row:active { background:var(--surface); }
+.settings-icon {
+    flex:none;
     display:flex;
-    flex-wrap:wrap;
-    gap:8px;
+    width:24px;
+    justify-content:center;
+    color:var(--brand-ink);
 }
-.source-files button {
-    flex:1 1 8em;
+.settings-icon svg { width:22px; height:22px; }
+.settings-body {
+    display:flex;
+    flex:1;
     min-width:0;
-    padding:8px 4px;
+    flex-direction:column;
+    gap:3px;
     overflow-wrap:anywhere;
-    min-height:44px;
+}
+.settings-body strong { font-size:16px; font-weight:600; line-height:1.4; }
+.settings-body small { font-size:13px; line-height:1.5; color:var(--muted); }
+.settings-main [data-source-settings] small {
+    display:-webkit-box;
+    -webkit-box-orient:vertical;
+    -webkit-line-clamp:2;
+    overflow:hidden;
+}
+.settings-tail { display:flex; align-items:center; gap:6px; color:var(--muted); }
+.settings-tail > svg { width:16px; height:16px; flex:none; }
+.settings-chip {
+    padding:4px 8px;
+    background:var(--surface);
+    color:var(--muted);
+    border-radius:7px;
+    font-size:12px;
+    font-weight:600;
+    line-height:1.4;
+    white-space:nowrap;
+}
+.settings-chip.is-ok { color:var(--ok-ink); background:rgba(54,169,110,.12); }
+.settings-chip.is-warn { color:var(--brand-ink); background:rgba(226,157,0,.12); }
+.settings-mini,.settings-quiet,.settings-danger-button,.source-files button,.source-note-actions button {
+    padding:8px 12px;
     border:0;
     border-radius:10px;
-    background:var(--bg);
+    background:var(--surface);
     color:var(--text);
     font-size:14px;
     font-weight:600;
+    overflow-wrap:anywhere;
 }
-.source-preview .confirm-panel {
+.settings-page button:disabled:not(.source-pick) { opacity:.5; }
+.settings-mini.is-primary,.settings-page .source-note-actions button[type=submit],
+#source-form button[type=submit],#market-form button[type=submit],.source-files [data-source-file=scan] {
+    background:var(--accent);
+    color:#171307;
+}
+.settings-quiet { width:100%; background:none; color:var(--brand-ink); }
+.settings-card.is-danger .settings-icon,.settings-card.is-danger strong,.settings-danger-button { color:var(--danger-ink); }
+.settings-danger-button { width:100%; background:rgba(220,50,45,.12); }
+.settings-row .settings-tail .update-progress { width:auto; gap:8px; }
+.settings-row .settings-tail .update-progress small { max-width:90px; overflow-wrap:anywhere; }
+
+/* 主题预览始终展示对应的明暗配色，只有选中标记跟随当前主题。 */
+.settings-seg {
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:8px;
+    padding:0 var(--row-inset) 14px;
+}
+.settings-seg-item {
+    position:relative;
+    padding:4px 4px 7px;
+    border:2px solid transparent;
+    border-radius:10px;
+    background:var(--surface);
+    color:var(--text);
+}
+.settings-seg-item .theme-swatch { border-radius:6px; height:44px; margin-bottom:6px; }
+.settings-seg-item .swatch-light { background:#f7f8fa; }
+.settings-seg-item .swatch-light b { background:#e2e5eb; }
+.settings-seg-item .swatch-dark { background:#101114; }
+.settings-seg-item .swatch-dark b { background:#282b31; }
+.settings-seg-item .swatch-system { background:linear-gradient(90deg,#f7f8fa 50%,#101114 50%); }
+.settings-seg-item .swatch-system b { background:linear-gradient(90deg,#e2e5eb 50%,#282b31 50%); }
+.settings-seg-item .theme-swatch i { background:var(--accent); width:40%; }
+.settings-seg-item .theme-swatch b { height:14px; bottom:7px; }
+.settings-seg-label { font-size:13px; font-weight:600; line-height:1.4; }
+.settings-seg-item.selected { border-color:var(--accent); color:var(--brand-ink); }
+.settings-seg-item > svg { display:none; }
+.settings-seg-item.selected > svg {
+    display:block;
+    position:absolute;
+    top:6px;
+    right:6px;
+    width:20px;
+    height:20px;
+    padding:2px;
+    border-radius:50%;
+    background:var(--accent);
+    color:#171307;
+    stroke-width:2.5;
+}
+.settings-seg-control { display:flex; width:100%; padding:3px; background:var(--surface); border-radius:12px; }
+.settings-seg-pill {
+    flex:1;
+    padding:4px;
+    font-size:14px;
+    font-weight:600;
+    border:0;
+    border-radius:9px;
+    color:var(--muted);
+    background:transparent;
+}
+.settings-seg-pill.selected { background:var(--accent); color:#171307; }
+
+/* 源名称与地址可以压缩，备注、删除始终保留完整触区。 */
+.settings-card .source-list { padding:0 var(--row-inset); margin:0; gap:8px; }
+.settings-card .source-row { gap:6px; align-items:center; }
+.settings-card .source-pick {
+    min-width:0;
+    gap:6px;
+    padding:10px;
+    border-radius:10px;
+    background:var(--surface);
+    border:1px solid transparent;
+    color:var(--text);
+}
+.settings-card .source-pick svg { flex:none; width:16px; height:16px; color:var(--muted); }
+.settings-card .source-pick strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:15px; }
+.settings-card .source-pick small { font-size:12px; }
+.settings-card .source-row.is-active .source-pick,
+html[data-theme=dark] .settings-card .source-row.is-active .source-pick {
+    opacity:1;
+    color:var(--text);
+    border-color:var(--accent);
+    background:rgba(230,165,0,.08);
+}
+.settings-page .settings-card .source-row.is-active .source-pick small { color:var(--muted); }
+.settings-page .settings-card .source-row.is-active .source-pick em {
+    flex:none;
+    color:#171307;
+    background:var(--accent);
+    border:none;
+    padding:3px 6px;
+    font-size:12px;
+    border-radius:6px;
+}
+.settings-card .source-note,.settings-card .source-drop {
+    flex:none;
+    width:44px;
+    padding:0;
+    border:none;
+    border-radius:9px;
+    background:var(--surface);
+    color:var(--text);
+    font-size:13px;
+}
+.settings-card .source-drop { font-size:22px; color:var(--danger-ink); background:none; }
+.settings-card .source-drop:active { background:rgba(220,50,45,.12); }
+.settings-row.source-files { flex-wrap:wrap; gap:8px; }
+.source-files button { flex:1 1 8em; padding:8px 4px; }
+.source-note-form,.settings-card .settings-form,#market-form {
     display:flex;
     flex-direction:column;
+    width:100%;
     min-width:0;
-    background:var(--panel);
+    gap:10px;
+    padding:0 var(--row-inset,14px);
 }
+.source-note-form,#market-form { padding:14px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+.source-note-form label,#market-form label { margin:0; font-size:14px; font-weight:600; }
+.source-note-form input,.settings-form input,#market-form input {
+    width:100%;
+    min-width:0;
+    height:48px;
+    padding:0 12px;
+    margin:0;
+    background:var(--surface);
+    color:var(--text);
+    border:1px solid var(--line);
+    border-radius:10px;
+    font-size:15px;
+}
+.settings-page input::placeholder,#market-form input::placeholder { color:var(--muted); }
+.settings-page input:focus,#market-form input:focus { outline:2px solid var(--brand-ink); outline-offset:1px; }
+.source-note-actions { display:flex; gap:6px; }
+.source-note-actions button { flex:1; padding:6px 2px; }
+.settings-page .settings-form-hint,#market-form .field-hint {
+    margin:0;
+    padding:10px var(--row-inset,14px) 14px;
+    font-size:13px;
+    color:var(--muted);
+    line-height:1.55;
+    overflow-wrap:anywhere;
+}
+.settings-form .form-error,#market-form .form-error { margin:0; overflow-wrap:anywhere; color:var(--danger-ink,#ad2824); }
+#app[data-route=market] .listing-page { padding-inline:18px; --danger-ink:#ad2824; }
+html[data-theme=dark] #app[data-route=market] .listing-page { --danger-ink:#ff9994; }
+#market-form .field-hint { padding:0; }
+.market-list .market-item { border-radius:12px; padding:14px; }
+.market-list .market-add { min-height:44px; color:#171307; background:var(--accent); padding:0 12px; font-size:14px; }
+.market-list .market-add:disabled { background:var(--surface); color:var(--muted); opacity:1; }
+.market-copy strong,.market-footnote,.market-loading { overflow-wrap:anywhere; }
+.market-list .market-copy small { font-size:13px; white-space:normal; overflow-wrap:anywhere; }
+.market-loading button,.market-footnote .market-change { min-height:44px; color:var(--brand-ink); font-size:14px; }
+.source-preview .confirm-panel { display:flex; flex-direction:column; min-width:0; background:var(--panel); }
 .source-preview #confirm-message {
     overflow-y:auto;
     white-space:pre-line;
@@ -92,800 +262,14 @@ html[data-theme=dark] .settings-row+.settings-seg {
     font-size:14px;
     line-height:1.65;
 }
-.source-preview .confirm-buttons {
-    margin-top:14px;
-    flex:none;
-}
+.source-preview .confirm-buttons { margin-top:14px; flex:none; }
 .source-preview #confirm-cancel { background:var(--bg); }
-button.settings-row:active {
-    background:rgba(118,118,128,.13);
-}
-html[data-theme=dark] button.settings-row:active {
-    background:rgba(118,118,128,.22);
-}
-/* 图标：一个 30px 的圆角方块，浅灰底，图标本身用强调色。
-   它不是装饰 —— 每一类的符号固定，扫一眼就知道这行管什么。 */
-.settings-icon {
-    display:grid;
-    place-items:center;
-    flex:none;
-    width:30px;
-    height:30px;
-    border-radius:9px;
-    background:rgba(118,118,128,.13);
-    color:var(--text);
-}
-.settings-icon svg {
-    width:17px;
-    height:17px;
-}
-html[data-theme=dark] .settings-icon {
-    background:rgba(118,118,128,.24);
-}
-.settings-card.is-danger .settings-icon {
-    background:rgba(255,59,48,.12);
-    color:#ff3b30;
-}
-html[data-theme=dark] .settings-card.is-danger .settings-icon {
-    color:#ff6961;
-}
-.settings-body {
-    display:flex;
-    flex-direction:column;
-    gap:2px;
-    min-width:0;
-    flex:1;
-}
-.settings-body strong {
-    font-size:15px;
-    font-weight:600;
-    letter-spacing:-.01em;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-body small {
-    font-size:12px;
-    color:var(--muted);
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-card .backup-summary small,.settings-card.is-danger .settings-body small {
-    white-space:normal;
-    line-height:1.45;
-}
-.settings-card .search-feedback {
-    margin:8px 14px;
-    overflow-wrap:anywhere;
-}
-.settings-tail {
-    display:flex;
-    align-items:center;
-    gap:8px;
-    flex:none;
-    color:var(--muted);
-}
-.settings-tail>svg {
-    width:15px;
-    height:15px;
-    opacity:.55;
-}
-/* 状态胶囊：已连接 / 未配置 / 硬解。文字压到 2~4 个字，颜色承担语义。 */
-.settings-chip {
-    display:inline-flex;
-    align-items:center;
-    height:22px;
-    padding:0 8px;
-    border-radius:11px;
-    background:rgba(118,118,128,.14);
-    color:var(--muted);
-    font-size:11px;
-    font-weight:600;
-    white-space:nowrap;
-}
-.settings-chip.is-ok {
-    background:rgba(52,199,89,.16);
-    color:#1a8f3f;
-}
-.settings-chip.is-warn {
-    background:rgba(255,159,10,.16);
-    color:#a35c00;
-}
-html[data-theme=dark] .settings-chip {
-    background:rgba(118,118,128,.26);
-}
-html[data-theme=dark] .settings-chip.is-ok {
-    background:rgba(48,209,88,.2);
-    color:#5be07c;
-}
-html[data-theme=dark] .settings-chip.is-warn {
-    background:rgba(255,159,10,.22);
-    color:#ffb340;
-}
-/* 状态点：给「版本」那行用，一个 7px 的圆，绿色 = 有新东西待应用。 */
-.settings-dot {
-    width:7px;
-    height:7px;
-    flex:none;
-    border-radius:50%;
-    background:var(--line);
-    transition:background-color .25s ease,box-shadow .25s ease;
-}
-.settings-dot.is-ready {
-    background:#34c759;
-    box-shadow:0 0 0 3px rgba(52,199,89,.18);
-}
-.settings-dot.is-bad {
-    background:#ff453a;
-    box-shadow:0 0 0 3px rgba(255,69,58,.16);
-}
-.settings-state {
-    font-size:11px;
-    color:var(--muted);
-    white-space:nowrap;
-    max-width:38vw;
-    overflow:hidden;
-    text-overflow:ellipsis;
-}
-.settings-note {
-    flex:1;
-    min-width:0;
-    font-size:12px;
-    color:var(--muted);
-    line-height:1.45;
-}
-.settings-note.is-bad {
-    color:#ff3b30;
-}
-html[data-theme=dark] .settings-note.is-bad {
-    color:#ff6961;
-}
-/* 行内小按钮：清历史 / 清收藏 / 清理 / 检查更新。 */
-.settings-mini {
-    min-height:30px;
-    padding:0 11px;
-    border:1px solid var(--line);
-    border-radius:15px;
-    background:transparent;
-    color:var(--text);
-    font-size:12px;
-    font-weight:600;
-    white-space:nowrap;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease,opacity .16s ease;
-}
-.settings-mini:active {
-    transform:scale(.94);
-    background:rgba(118,118,128,.16);
-}
-.settings-mini:disabled {
-    opacity:.36;
-}
-.settings-mini.is-primary {
-    background:#007aff;
-    border-color:#007aff;
-    color:#fff;
-}
-.settings-mini.is-primary:active {
-    background:#0a6fe0;
-}
-html[data-theme=dark] .settings-mini.is-primary {
-    background:#0a84ff;
-    border-color:#0a84ff;
-}
-/* 整行宽的强调按钮：立即应用新界面 / 去更新应用。 */
-.settings-cta {
-    width:100%;
-    min-height:42px;
-    border:0;
-    border-radius:12px;
-    background:#007aff;
-    color:#fff;
-    font-size:14px;
-    font-weight:700;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease;
-}
-.settings-cta:active {
-    transform:scale(.985);
-    background:#0a6fe0;
-}
-html[data-theme=dark] .settings-cta {
-    background:#0a84ff;
-}
-/* 弱化按钮：检查界面更新。它排在版本那行下面，不该抢「检查更新」的位置。 */
-.settings-quiet {
-    min-height:28px;
-    padding:0;
-    border:0;
-    background:none;
-    color:var(--muted);
-    font-size:12px;
-    font-weight:500;
-    text-decoration:underline;
-    text-underline-offset:3px;
-    text-decoration-color:rgba(118,118,128,.4);
-}
-.settings-quiet:active {
-    color:var(--text);
-}
-.settings-quiet:disabled {
-    opacity:.5;
-}
-/* ── 外观：三个色块，选中态是勾 + 描边 ───────────────────────────── */
-.settings-seg {
-    display:grid;
-    grid-template-columns:repeat(3,minmax(0,1fr));
-    gap:8px;
-    padding:0 14px 14px;
-}
-.settings-seg-item {
-    position:relative;
-    display:flex;
-    flex-direction:column;
-    gap:7px;
-    min-width:0;
-    padding:8px;
-    border:1.5px solid transparent;
-    border-radius:14px;
-    background:rgba(118,118,128,.1);
-    color:var(--text);
-    font:inherit;
-    transition:transform .16s var(--ease-out,ease),border-color .2s ease,background-color .2s ease;
-}
-.settings-seg-item:active {
-    transform:scale(.96);
-}
-.settings-seg-item.selected {
-    border-color:#007aff;
-    background:rgba(0,122,255,.08);
-    box-shadow:0 0 0 3px rgba(0,122,255,.1);
-}
-html[data-theme=dark] .settings-seg-item {
-    background:rgba(118,118,128,.22);
-}
-html[data-theme=dark] .settings-seg-item.selected {
-    border-color:#0a84ff;
-    background:rgba(10,132,255,.16);
-    box-shadow:0 0 0 3px rgba(10,132,255,.16);
-}
-.settings-seg-item .theme-swatch {
-    height:38px;
-    border-radius:9px;
-}
-.settings-seg-label {
-    font-size:11.5px;
-    font-weight:600;
-    text-align:center;
-    letter-spacing:-.01em;
-}
-.settings-seg-item.selected .settings-seg-label {
-    color:#007aff;
-}
-html[data-theme=dark] .settings-seg-item.selected .settings-seg-label {
-    color:#409cff;
-}
-/* 勾：选中才有，落在这个色块右上角，动画从 0.6 缩放弹出来。 */
-.settings-seg-item.selected:after {
-    content:"";
-    position:absolute;
-    top:6px;
-    right:6px;
-    width:15px;
-    height:15px;
-    border-radius:50%;
-    background:#007aff;
-    animation:seg-check .26s cubic-bezier(.2,.9,.3,1.2) both;
-    /* data URI 必须写在一行里。断成两行（换行落在引号内部）是 CSS 语法错误，
-       Chrome 会把这个字符串连同后面的一大片规则一起丢掉 —— 那天「备注」按钮
-       长成浏览器默认灰块、源列表 v2 那套样式全没生效，都是这一行造成的。 */
-    background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.6 4 4 8-9'/%3E%3C/svg%3E");
-    background-size:11px 11px;
-    background-position:center;
-    background-repeat:no-repeat;
-}
-html[data-theme=dark] .settings-seg-item.selected:after {
-    background-color:#0a84ff;
-}
-@keyframes seg-check {
-    from {
-        transform:scale(.4);
-        opacity:0;
-    }
-    to {
-        transform:scale(1);
-        opacity:1;
-    }
-}
-/* ── 危险动作 ─────────────────────────────────────────────────────── */
-.settings-danger-button {
-    width:100%;
-    min-height:42px;
-    border:1px solid rgba(255,59,48,.35);
-    border-radius:12px;
-    background:rgba(255,59,48,.08);
-    color:#ff3b30;
-    font-size:14px;
-    font-weight:700;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease;
-}
-.settings-danger-button:active {
-    transform:scale(.985);
-    background:rgba(255,59,48,.16);
-}
-.settings-danger-button:disabled {
-    opacity:.6;
-}
-.settings-danger-button.is-loading {
-    display:inline-flex;
-    align-items:center;
-    justify-content:center;
-    gap:9px;
-}
-.settings-danger-button.is-loading:before {
-    content:"";
-    width:15px;
-    height:15px;
-    flex:none;
-    border:2px solid currentColor;
-    border-right-color:transparent;
-    border-radius:50%;
-    animation:unlock-spin .7s linear infinite;
-}
-html[data-theme=dark] .settings-danger-button {
-    color:#ff6961;
-    border-color:rgba(255,69,58,.45);
-}
-@media(prefers-reduced-motion:reduce) {
-    .settings-danger-button.is-loading:before {
-        animation:none;
-    }
-}
-@media(prefers-reduced-motion:reduce) {
-    .settings-seg-item.selected:after {
-        animation:none;
-    }
-}
-/* ── 旧设置页遗留选择器的收口 ─────────────────────────────────────
-   旧结构（h2 + p + 散按钮）已经不再渲染，但 `.settings-page section` 那条
-   「padding 18px 0 + 上边框」还在，会作用到新的卡片上，把圆角切出直角。
-   这里只针对卡片本身收掉，二级页（播放器/内容源）仍沿用那套间距。 */
-.settings-page>.settings-card {
-    padding:0;
-    border-top:1px solid var(--line);
-}
-/* 设置页行内按钮和错误提示 */
-.settings-row .settings-mini {
-    min-height:30px;
-    padding:0 11px;
-}
-.settings-row .settings-body small.is-bad {
-    color:#ff3b30;
-}
-html[data-theme=dark] .settings-row .settings-body small.is-bad {
-    color:#ff6961;
-}
-.update-settings .update-check-area button {
-    min-height:40px;
-}
-.settings-row .settings-tail .update-progress {
-    width:auto;
-    gap:8px;
-}
-.settings-row .settings-tail .update-progress small {
-    max-width:90px;
-}
-/* ── 设置页 v2 · 底部留白 ───────────────────────────────────────────
-   #content 的 padding-bottom 是 110px，那是给旧设置页（最后一块是
-   「恢复出厂设置」的说明段落）算的。新页面最后一张卡是危险动作卡，
-   加上 #dock 是 62px + 12px 的浮层，110px 只够露出半行 —— 真机上
-   「缓存」和「恢复出厂设置」被底栏压住了。这里单独给设置页加到 150px。 */
-#app[data-route=settings] #content {
-    padding-bottom:150px;
-}
-/* ── 设置页 v2 · 二级页的分段控件 ──────────────────────────────────
-   播放器页的解码 / 缓存是一个「二选一 / 三选一」，不是一排并列按钮。
-   用 iOS 那种分段控件：整条一个灰底，选中项浮起来成白胶囊，点哪个哪块
-   滑过去 —— 位置本身就是反馈，不用再写「已选择」。
-   滑块用 background 的伪元素做，避免额外 DOM。 */
-.settings-seg-control {
-    display:grid;
-    grid-auto-flow:column;
-    grid-auto-columns:1fr;
-    gap:3px;
-    padding:3px;
-    border-radius:11px;
-    background:rgba(118,118,128,.14);
-    width:100%;
-}
-html[data-theme=dark] .settings-seg-control {
-    background:rgba(118,118,128,.26);
-}
-.settings-seg-pill {
-    position:relative;
-    min-height:34px;
-    padding:0 10px;
-    border:0;
-    border-radius:9px;
-    background:transparent;
-    color:var(--text);
-    font-size:13px;
-    font-weight:600;
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    transition:background-color .2s cubic-bezier(.2,.72,.2,1),color .2s ease,box-shadow .2s ease,transform .14s ease;
-}
-.settings-seg-pill:active {
-    transform:scale(.96);
-}
-.settings-seg-pill.selected {
-    background:#fff;
-    color:#1c1c1e;
-    box-shadow:0 3px 8px rgba(0,0,0,.14),0 1px 1px rgba(0,0,0,.04);
-}
-html[data-theme=dark] .settings-seg-pill.selected {
-    background:#636366;
-    color:#fff;
-    box-shadow:0 3px 8px rgba(0,0,0,.5);
-}
-.settings-seg-pill.selected:active {
-    transform:scale(.96);
-}
-@media(prefers-reduced-motion:reduce) {
-    .settings-seg-pill {
-        transition:none;
-    }
-    .settings-seg-pill:active,.settings-seg-pill.selected:active {
-        transform:none;
-    }
-}
-.settings-form {
-    display:flex;
-    flex-direction:column;
-    gap:0;
-    padding:2px 14px 14px;
-}
-.settings-form label {
-    margin:0 0 7px;
-    font-size:12px;
-    font-weight:600;
-    color:var(--muted);
-}
-.settings-form input {
-    height:42px;
-    margin:0 0 10px;
-    padding:0 12px;
-    border:1px solid var(--line);
-    border-radius:11px;
-    background:rgba(118,118,128,.1);
-    color:var(--text);
-    font-size:13px;
-    transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease;
-}
-.settings-form input::placeholder {
-    color:var(--muted);
-    font-size:12px;
-}
-.settings-form input:focus {
-    outline:none;
-    border-color:#007aff;
-    background:rgba(0,122,255,.06);
-    box-shadow:0 0 0 3px rgba(0,122,255,.12);
-}
-html[data-theme=dark] .settings-form input {
-    background:rgba(118,118,128,.2);
-}
-html[data-theme=dark] .settings-form input:focus {
-    border-color:#0a84ff;
-    background:rgba(10,132,255,.12);
-    box-shadow:0 0 0 3px rgba(10,132,255,.18);
-}
-.settings-form button[type=submit] {
-    min-height:42px;
-    border:0;
-    border-radius:11px;
-    background:#007aff;
-    color:#fff;
-    font-size:14px;
-    font-weight:700;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease;
-}
-.settings-form button[type=submit]:active {
-    transform:scale(.985);
-    background:#0a6fe0;
-}
-.settings-form button[type=submit]:disabled {
-    opacity:.55;
-}
-html[data-theme=dark] .settings-form button[type=submit] {
-    background:#0a84ff;
-}
-.settings-form-hint {
-    padding:0 14px 12px;
-    margin:0!important;
-    font-size:12px;
-    line-height:1.5;
-    color:var(--muted);
-}
-.settings-form-hint.is-bad {
-    color:#ff3b30;
-}
-.settings-row.is-static:has(> .settings-note) {
-    min-height:0;
-    padding-top:10px;
-    padding-bottom:10px;
-    align-items:flex-start;
-}
-.settings-row.is-static:has(> .settings-note) .settings-note {
-    line-height:1.55;
-}
-/* ── 设置页 v2 · 内容源列表 ────────────────────────────────────────
-   源列表是「一张卡片里的几行」，不是一组独立按钮。缩进对齐到图标右边缘，
-   每行之间用一条细线，选中项整行染成蓝色调（不是实心块 —— 实心块在这一页
-   会和上面的卡片撞色）。 */
-.settings-card .source-list {
-    list-style:none;
-    margin:0;
-    padding:0 14px 6px;
-    display:flex;
-    flex-direction:column;
-    gap:6px;
-}
-.settings-card .source-row {
-    display:flex;
-    align-items:stretch;
-    gap:6px;
-}
-.settings-card .source-pick {
-    flex:1;
-    min-width:0;
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-    gap:10px;
-    padding:10px 12px;
-    border:1px solid var(--line);
-    border-radius:12px;
-    background:rgba(118,118,128,.08);
-    color:var(--text);
-    text-align:left;
-    font:inherit;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease;
-}
-.settings-card .source-pick:active {
-    transform:scale(.99);
-    background:rgba(118,118,128,.16);
-}
-.settings-card .source-pick span {
-    min-width:0;
-    display:flex;
-    flex-direction:column;
-    gap:2px;
-}
-.settings-card .source-pick strong {
-    font-size:13.5px;
-    font-weight:600;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-card .source-pick small {
-    font-size:11px;
-    color:var(--muted);
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-card .source-pick em {
-    font-style:normal;
-    font-size:11px;
-    font-weight:700;
-    color:#007aff;
-    white-space:nowrap;
-}
-.settings-card .source-row.is-active .source-pick {
-    border-color:rgba(0,122,255,.4);
-    background:rgba(0,122,255,.1);
-}
-html[data-theme=dark] .settings-card .source-row.is-active .source-pick {
-    border-color:rgba(10,132,255,.5);
-    background:rgba(10,132,255,.14);
-}
-html[data-theme=dark] .settings-card .source-row.is-active .source-pick em {
-    color:#409cff;
-}
-.settings-card .source-note,.settings-card .source-drop {
-    flex:0 0 auto;
-    min-width:44px;
-    padding:0 8px;
-    border:1px solid var(--line);
-    border-radius:12px;
-    background:rgba(118,118,128,.08);
-    color:var(--muted);
-    font-size:12px;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease,color .16s ease;
-}
-.settings-card .source-drop {
-    min-width:40px;
-    font-size:17px;
-    line-height:1;
-}
-.settings-card .source-note:active,.settings-card .source-drop:active {
-    transform:scale(.94);
-    background:rgba(118,118,128,.2);
-    color:var(--text);
-}
-.settings-card .source-drop:active {
-    background:rgba(255,59,48,.16);
-    color:#ff3b30;
-}
-/* ── 就地改备注 ────────────────────────────────────────────────────
-   这一块之前一条样式都没有，点开就会看到浏览器的默认按钮（灰底、方角、
-   系统字），跟整页完全不是一套。做成一张「正在编辑的卡片」：占住原来那一行
-   的位置，标签在上、输入框在中间、三个动作在右下角。 */
-.settings-card .source-row.is-editing {
-    gap:0;
-}
-.settings-card .source-note-form {
-    flex:1;
-    min-width:0;
-    display:flex;
-    flex-direction:column;
-    gap:7px;
-    margin:0;
-    padding:10px 12px 11px;
-    border:1px solid rgba(0,122,255,.45);
-    border-radius:12px;
-    background:rgba(0,122,255,.07);
-}
-.settings-card .source-note-form label {
-    font-size:11px;
-    font-weight:600;
-    letter-spacing:.02em;
-    color:var(--muted);
-}
-.settings-card .source-note-form input {
-    width:100%;
-    min-height:34px;
-    padding:0 10px;
-    border:1px solid var(--line);
-    border-radius:9px;
-    background:rgba(118,118,128,.14);
-    color:var(--text);
-    font-size:13.5px;
-    -webkit-appearance:none;
-    appearance:none;
-}
-.settings-card .source-note-form input::placeholder {
-    color:var(--muted);
-    opacity:.7;
-}
-.settings-card .source-note-form input:focus {
-    outline:none;
-    border-color:#0a84ff;
-    background:rgba(118,118,128,.2);
-}
-.settings-card .source-note-actions {
-    display:flex;
-    justify-content:flex-end;
-    gap:7px;
-}
-.settings-card .source-note-actions button {
-    min-height:29px;
-    padding:0 13px;
-    border:1px solid var(--line);
-    border-radius:15px;
-    background:transparent;
-    color:var(--muted);
-    font-size:12.5px;
-    transition:transform .14s var(--ease-out,ease),background-color .16s ease,color .16s ease;
-}
-.settings-card .source-note-actions button[type=submit] {
-    border-color:transparent;
-    background:#007aff;
-    color:#fff;
-    font-weight:600;
-}
-.settings-card .source-note-actions button:active {
-    transform:scale(.95);
-    background:rgba(118,118,128,.22);
-    color:var(--text);
-}
-.settings-card .source-note-actions button[type=submit]:active {
-    background:#0068d6;
-    color:#fff;
-}
-.settings-card .source-note-actions button:disabled {
-    opacity:.4;
-}
-html[data-theme=dark] .settings-card .source-note-form {
-    border-color:rgba(10,132,255,.5);
-    background:rgba(10,132,255,.1);
-}
-html[data-theme=dark] .settings-card .source-note-form input {
-    background:rgba(118,118,128,.18);
-}
-html[data-theme=dark] .settings-card .source-note-form input:focus {
-    background:rgba(118,118,128,.26);
-}
-.settings-card .source-empty {
-    padding:14px;
-    border:1px dashed var(--line);
-    border-radius:12px;
-    color:var(--muted);
-    font-size:12.5px;
-    text-align:center;
-    margin:0 14px 8px;
-}
-/* TVBox 导入那一块也是同一套卡片。 */
-.settings-card .tvbox-block {
-    padding:0 14px 14px;
-}
-.settings-card .tvbox-block h2 {
-    font-size:14px;
-    margin:0 0 4px;
-}
-.settings-card .tvbox-block>p {
-    margin:0 0 10px;
-    font-size:12px;
-    color:var(--muted);
-    line-height:1.5;
-}
-/* TVBox 那一块挪进卡片之后，列表也要跟着缩进。 */
-.settings-card .tvbox-list {
-    list-style:none;
-    margin:0;
-    padding:0 14px 12px;
-    display:flex;
-    flex-direction:column;
-    gap:6px;
-}
-.settings-card .tvbox-item {
-    display:flex;
-    align-items:center;
-    gap:10px;
-    padding:10px 12px;
-    border-radius:12px;
-    background:rgba(118,118,128,.08);
-}
-.settings-card .tvbox-copy {
-    display:flex;
-    flex-direction:column;
-    gap:2px;
-    min-width:0;
-    flex:1;
-}
-.settings-card .tvbox-copy strong {
-    font-size:13px;
-    font-weight:600;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-card .tvbox-copy small {
-    font-size:11px;
-    color:var(--muted);
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-.settings-card .tvbox-add {
-    flex:none;
-    min-height:30px;
-    padding:0 11px;
-    border:0;
-    border-radius:15px;
-    background:#007aff;
-    color:#fff;
-    font-size:12px;
-    font-weight:600;
-}
-.settings-card .tvbox-add:active {
-    background:#0a6fe0;
-}
-.settings-card .field-hint {
-    padding:0 14px 12px;
-    margin:0!important;
-    font-size:12px;
-    color:var(--muted);
+@media (max-width:360px) {
+    .settings-page { --row-inset:10px; --row-gap:8px; }
+    .settings-seg { gap:5px; }
+    .settings-seg-label { font-size:12px; }
+    .settings-card .source-pick { padding:8px 6px; }
+    .settings-card .source-row { gap:4px; }
+    .settings-card .source-row.is-active .source-pick { flex-direction:column; align-items:flex-start; }
+    .settings-card .source-pick span { max-width:100%; }
 }

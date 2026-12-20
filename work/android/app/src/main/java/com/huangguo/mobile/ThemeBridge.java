@@ -46,7 +46,7 @@ public final class ThemeBridge {
     private static void applyNow(Activity activity, boolean dark) {
         Window window = activity.getWindow();
         if (window == null) return;
-        int background = Color.parseColor(dark ? "#171B1D" : "#F5F2E9");
+        int background = background(dark);
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(background);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -64,5 +64,8 @@ public final class ThemeBridge {
         decor.setSystemUiVisibility(flags);
         View content = activity.findViewById(android.R.id.content);
         if (content != null) content.setBackgroundColor(background);
+    }
+    static int background(boolean dark) {
+        return dark ? 0xff101114 : 0xfff7f8fa;
     }
 }

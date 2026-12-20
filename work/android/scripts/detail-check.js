@@ -207,9 +207,16 @@ async function run() {
   assert.match(content.innerHTML, /接着看第 40 集/);
   assert.equal(state.detail, detail);
 
+  const featured = page();
+  featured.w.rows = [];
+  await featured.w.playFeatured(id); await tick();
+  assert.equal(featured.opened[0].episode, 9);
+  assert.equal(featured.w.friendlyError(new Error('找不到 spider：sample')).source, true);
   for (const [episode, completed, expected] of [[9,true,2], [40,true,40], [2,false,2], [3,false,null]]) {
     const p = page();
-    p.w.rows = p.state.library.progress = [progress(episode, 1, completed, 57000)];
+    p.w.rows = [progress(episode, 1, completed, 57000)];
+    p.state.library.progress = [{...progress(9, 3), id:'another'}, ...p.w.rows];
+    assert.match(p.w.continueWatchingMarkup(), /data-continue-id="0007_番剧"/);
     await p.w.resumeFromHome(id); await tick();
     assert.equal(p.opened[0]?.episode ?? null, expected);
     if (expected === 40) assert.equal(p.opened[0].start, 0);

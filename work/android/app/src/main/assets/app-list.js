@@ -50,6 +50,7 @@ function fitFilmRows() {
   if (!content) return;
   const changes = [];
   content.querySelectorAll('.film-row').forEach(row => {
+    if (row.classList.contains('continue-strip')) return;
     const columns = Math.ceil(row.children.length / 2);
     let fit = false;
     if (columns) {
