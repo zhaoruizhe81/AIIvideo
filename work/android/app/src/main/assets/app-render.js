@@ -195,6 +195,16 @@ function skeletonCards(count = 6) {
 }
 
 function renderSkeleton() {
+  if (state.route === 'home') {
+    const existing = content.querySelector('.source-loading');
+    if (existing) {
+      existing.classList.remove('boot-loading');
+      existing.textContent = '正在加载片库';
+    } else {
+      content.innerHTML = '<div class="source-loading" role="status">正在加载片库</div>';
+    }
+    return;
+  }
   content.innerHTML = '<div class="skeleton-home" role="status" aria-label="正在加载内容"><div class="skeleton skeleton-hero"></div><div class="skeleton skeleton-title"></div><div class="skeleton-row"><div class="skeleton skeleton-poster"></div><div class="skeleton skeleton-poster"></div><div class="skeleton skeleton-poster"></div></div><div class="skeleton skeleton-line"></div></div>';
 }
 

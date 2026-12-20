@@ -136,6 +136,13 @@ async function catalogDom() {
   assert.equal(content.querySelector('[data-episode="2"]'), button);
   assert.match(button.getAttribute('aria-label'), /已看完/);
 
+  w.routeToken++; state.route = 'home';
+  w.renderSkeleton();
+  const waiting = content.querySelector('.source-loading');
+  assert.equal(waiting.textContent, '正在加载片库');
+  assert.equal(content.querySelector('.skeleton-home'), null);
+  w.renderSkeleton();
+  assert.equal(content.firstElementChild, waiting);
   w.routeToken++; state.route = 'listing';
   state.listing = {kind:'newest', items:[], refreshing:true};
   w.renderListing();

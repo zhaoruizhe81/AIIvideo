@@ -508,7 +508,7 @@ async function runFactoryReset() {
     await sourceCommand('reset');
     await wipeWebStorage();
     toast('已恢复出厂设置，正在重启…');
-    restartAfterSource(() => { location.reload(); });
+    restartAfterSource(() => { location.reload(); }, '正在重新启动');
   } catch (error) {
     console.log('[reset] 重置中断：' + (error.message || error));
     toast('重置没做完：' + (error.message || error), true);

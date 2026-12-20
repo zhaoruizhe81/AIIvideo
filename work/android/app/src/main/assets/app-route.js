@@ -88,7 +88,7 @@ function updateBackEnabled() {
   // 在首页打开添加源面板时，也要让系统返回先关闭面板。
   const modalOpen = [unlockOverlay, confirmOverlay, document.getElementById('setup-overlay'), document.getElementById('search-history')]
     .some(overlay => overlay && !overlay.hidden);
-  window.AndroidHost?.setBackEnabled(modalOpen || !!window.libraryManaging?.() || !isRootColumn());
+  window.AndroidHost?.setBackEnabled(modalOpen || !!document.getElementById('source-wait')?.open || !!window.libraryManaging?.() || !isRootColumn());
 }
 
 function setRoute(route, returningNode) {

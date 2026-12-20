@@ -162,7 +162,7 @@
       </div>
       <div id="search-history-tags" class="search-history-tags"></div>
     </section>
-    <main id="scroll"><div id="content"></div></main>
+    <main id="scroll"><div id="content"><div class="source-loading boot-loading" role="status">正在打开片库</div></div></main>
     <div id="compact-category" aria-hidden="true"></div>
     <nav id="dock" aria-label="主导航">
       <button type="button" data-nav="home" class="active"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span><span>首页</span></button>
@@ -192,6 +192,10 @@
     </div>
   </div>
 
+  <dialog id="source-wait" aria-labelledby="source-stage">
+    <div id="source-stage" class="source-loading" role="status" aria-live="polite"></div>
+    <button type="button" id="source-minimize">收起</button>
+  </dialog>
   <div id="setup-overlay" hidden>
     <section class="setup-panel" role="dialog" aria-modal="true" aria-labelledby="setup-title">
       <div class="setup-symbol">A</div>

@@ -13,6 +13,7 @@ function fixture(configured) {
   const node = id => nodes[id] || (nodes[id] = {
     id, hidden: ['setup-overlay', 'setup-error', 'confirm-overlay'].includes(id), value: '',
     setAttribute() {}, insertAdjacentHTML() {}, scrollIntoView() {},
+    showModal() { assert.ok(!this.open); this.open = true; }, close() { this.open = false; },
     focus() { document.activeElement = this; },
     addEventListener(type, fn) { this['on' + type] = fn; },
     querySelector: node, querySelectorAll: () => [],
@@ -63,6 +64,22 @@ async function run() {
   assert.equal(node('setup-overlay').hidden, true);
   assert.equal(context.document.activeElement, entry);
   assert.deepEqual(backStates, [true, false]);
+  const wait = node('source-wait'), stage = node('source-stage');
+  const first = setup.showWait('正在导入');
+  assert.equal(wait.open, true);
+  assert.equal(setup.minimizeWait(), true);
+  assert.equal(setup.minimizeWait(), false);
+  first.update('正在安装');
+  assert.equal(wait.open, false);
+  assert.equal(setup.resumeWait(), true);
+  assert.equal(stage.textContent, '正在安装');
+  const second = setup.showWait('正在打开片库');
+  first.finish();
+  first.update('过期');
+  assert.equal(stage.textContent, '正在打开片库');
+  assert.equal(wait.open, true);
+  second.finish();
+  assert.equal(setup.resumeWait(), false);
   setup.open();
   const escape = () => context.document.onkeydown({key: 'Escape', preventDefault() {}});
   const confirm = node('confirm-overlay');
@@ -109,8 +126,11 @@ async function run() {
   assert.deepEqual(calls, ['get']);
   input.onkeydown(enter);
   input.onkeydown(enter);
+  assert.equal(wait.open, true);
+  assert.equal(stage.textContent, '正在读取内容源');
   assert.equal(restore.disabled, true);
   await tick();
+  assert.equal(wait.open, false);
   assert.equal(calls.filter(id => id.startsWith('set?')).length, 1);
   assert.equal(context.document.activeElement, node('check'));
   const apply = node('setup-market-apply');
@@ -119,7 +139,10 @@ async function run() {
   node('check').onchange();
   assert.equal(apply.disabled, false);
   context.bridgeCall = async () => { throw new Error('连接超时'); };
-  await apply.onclick();
+  const adding = apply.onclick();
+  assert.match(stage.textContent, /正在添加内容源 1\/1/);
+  await adding;
+  assert.equal(wait.open, false);
   assert.match(node('setup-error').textContent, /连接超时/);
   assert.equal(context.document.activeElement, apply);
   assert.equal(restore.disabled, false);

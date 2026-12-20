@@ -1,3 +1,51 @@
+/* 导入、重建和无缓存首页共用同一个画面，避免沿用详情页的占位海报。 */
+#source-wait {
+    position:fixed; top:0; right:0; bottom:0; left:0;
+    margin:0; padding:0; width:100%; height:100%; max-width:none; max-height:none;
+    border:0; background:var(--bg); color:var(--text);
+}
+#source-wait:not([open]) { display:none; }
+#source-wait::backdrop { background:var(--bg); }
+#source-minimize {
+    display:block; min-height:44px; margin:0 auto; padding:0 22px; border:none;
+    font-size:14px; background:transparent; color:var(--muted); border-radius:22px;
+}
+#source-minimize:active { background:var(--surface); }
+.source-loading {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:calc(100vh - 175px - var(--status-bar-height, 0px));
+    font-size:18px; font-weight:650; line-height:1.5; text-align:center; color:var(--text);
+    padding:18px; overflow:hidden;
+}
+#source-wait .source-loading { min-height:calc(100% - 96px); padding-top:96px; }
+.market-list .source-loading { min-height:calc(100vh - 355px); }
+.source-loading::before {
+    content:''; width:186px; height:124px; margin-bottom:14px;
+    background:url('source-landscape.svg') center / contain no-repeat;
+}
+.source-loading::after {
+    content:''; margin-top:20px; width:30px; height:4px; border-radius:4px;
+    background:var(--accent);
+}
+/* 首屏显示前不闪出内置的默认分类与搜索框。 */
+#app:not([data-route]) .app-top, #app:not([data-route]) #dock { visibility:hidden; }
+@media (prefers-reduced-motion:no-preference) {
+    .source-loading::before { animation:source-float 2.6s ease-in-out infinite; }
+    .source-loading::after { animation:source-frames 1.65s ease-in-out infinite; }
+    .boot-loading { animation:source-reveal .14s .16s both; }
+    @keyframes source-float { 50% { transform:translateY(-5px); } }
+    @keyframes source-frames {
+        0%,100% { transform:translateX(-30px) scaleX(.55); }
+        25%,75% { transform:translateX(0) scaleX(1.15); }
+        50% { transform:translateX(30px) scaleX(.55); }
+    }
+    @keyframes source-reveal { from { opacity:0; } to { opacity:1; } }
+}
+@media (max-height:480px) {
+    .source-loading::before { height:74px; margin-bottom:5px; }
+    .source-loading::after { margin-top:12px; }
+    #source-wait .source-loading { padding-top:36px; }
+}
 /* 添加源面板与 #app 同级，恢复确认和结果提示在 #app 内。 */
 .setup-open #confirm-overlay { z-index: 41; overflow-y: auto; }
 .setup-open #toast-host { z-index: 42; width: max-content; max-width: 92%; }

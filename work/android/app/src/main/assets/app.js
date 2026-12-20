@@ -70,12 +70,16 @@ async function sourceCommand(command) {
 // 这里刻意不 await：Java 那边先 post 到主线程、200ms 后才 recreate，等它的话页面
 // 会在被销毁前挂起，promise 永远不 resolve，界面就卡在「正在切换…」上。所以发出去
 // 就不管了，只留一个兜底 —— 2.5 秒后这个页面还在，说明重建没发生，把状态改成人话。
-function restartAfterSource(onStuck) {
+function restartAfterSource(onStuck, message = '正在打开片库') {
   clearFeedReturnContext();
   window.HGFeedPlayer.resetEpisodeUrls();
   sessionStorage.clear();
+  const progress = window.HGSetup.showWait(message);
   sourceCommand('restart').catch(() => {});
-  window.setTimeout(() => { if (typeof onStuck === 'function') onStuck(); }, 2500);
+  window.setTimeout(() => {
+    progress.finish();
+    if (typeof onStuck === 'function') onStuck();
+  }, 2500);
 }
 
 const scroll = document.getElementById('scroll');
@@ -480,7 +484,7 @@ function isRootColumn() { return ['home', 'category', 'library'].includes(state.
 window.hgPredictiveBackStart = fromRight => {
   clearPredictivePreview();
   window.HGMotion?.stop();
-  if (reducedMotionQuery?.matches || !document.getElementById('setup-overlay').hidden || !confirmOverlay.hidden || !unlockOverlay.hidden ||
+  if (reducedMotionQuery?.matches || document.getElementById('source-wait').open || !document.getElementById('setup-overlay').hidden || !confirmOverlay.hidden || !unlockOverlay.hidden ||
       window.localDataPageOpen?.() || window.libraryManaging?.() || !searchHistoryPanel.hidden) return false;
   if (state.route === 'detail' && detailCard && confirmOverlay.hidden && unlockOverlay.hidden) {
     detailCard.fromRight = fromRight;
@@ -606,6 +610,7 @@ let warming = false;
 const detailInflight = new Map();
 
 window.hgBack = () => {
+  if (window.HGSetup.minimizeWait()) return true;
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
   const setupOverlayForBack = document.getElementById('setup-overlay');
   if (setupOverlayForBack && !setupOverlayForBack.hidden) { window.HGSetup.close(); return true; }
@@ -731,6 +736,7 @@ searchHistoryTags.addEventListener('click', event => {
 document.addEventListener('submit', async event => {
   if (event.target.id === 'source-form') {
     event.preventDefault();
+    if (window.HGSetup.resumeWait()) return;
     const input = document.getElementById('source-value');
     const aliasInput = document.getElementById('source-alias');
     const error = document.getElementById('source-error');
@@ -748,6 +754,7 @@ document.addEventListener('submit', async event => {
     if (kind === 'spider') {
       button.disabled = true;
       button.textContent = '正在安装脚本…';
+      const progress = window.HGSetup.showWait('正在安装源脚本');
       let hint = '';
       try {
         const meta = await installSpiderSource(url);
@@ -757,7 +764,7 @@ document.addEventListener('submit', async event => {
         toast('已安装脚本 ' + name);
       } catch (problem) {
         hint = '安装失败：' + (problem.message || problem);
-      }
+      } finally { progress.finish(); }
       if (state.route === 'source-settings') renderSourceSettings();
       // 重画之后必须重新取节点：上面那个 `error` 已经随着旧 DOM 一起被换掉了。
       const fresh = document.getElementById('source-error');
@@ -769,6 +776,7 @@ document.addEventListener('submit', async event => {
     button.disabled = true;
     button.textContent = '正在拉取…';
     if (error) error.hidden = true;
+    const progress = window.HGSetup.showWait('正在添加内容源');
     try {
       // 新填进来的地址必然没有本地缓存，这一次一定要等网络（也就这一次）。
       await sourceCommand('use?url=' + encodeURIComponent(url));
@@ -784,7 +792,7 @@ document.addEventListener('submit', async event => {
       if (error) { error.textContent = problem.message; error.hidden = false; }
       button.disabled = false;
       button.textContent = '确认添加';
-    }
+    } finally { progress.finish(); }
     return;
   }
   if (event.target.id === 'market-form') {
@@ -852,6 +860,7 @@ document.addEventListener('click', async event => {
     renderPlayerSettings();
     return;
   }
+  if (event.target.closest('[data-add-source],[data-market-use],[data-source-use],[data-source-refetch],[data-source-forget]') && window.HGSetup.resumeWait()) return;
   if (event.target.closest('[data-add-source]')) { window.HGSetup.open(); return; }
   if (event.target.closest('[data-source-settings]')) { goSourceSettings(); return; }
   const fileButton = event.target.closest('[data-source-file]');
@@ -893,7 +902,8 @@ document.addEventListener('click', async event => {
     if (!refetchUrl || isFileSource(refetchUrl) || refetchButton.disabled) return;
     refetchButton.disabled = true;
     const status = document.getElementById('source-error');
-    if (status) { status.hidden = false; status.textContent = '正在重新拉取…'; }
+    if (status) status.hidden = true;
+    const progress = window.HGSetup.showWait('正在更新内容源');
     try {
       // 两步，顺序不能反。
       //
@@ -905,7 +915,7 @@ document.addEventListener('click', async event => {
       // 想一步到位得给 Java 加个新动作，那要同时改 MainActivity 的 packed-switch
       // 两张表 —— 本工程最容易出事的地方，为这点事不值得。
       await sourceCommand('refresh?url=' + encodeURIComponent(refetchUrl));
-      if (status) status.textContent = '已拉回来，正在应用…';
+      progress.update('正在应用新配置');
       // 配置拉完还得把脚本补上。
       //
       // 爬虫是刻意不随 APK 打包的（SpiderStore 只扫 files/spiders/），所以
@@ -915,21 +925,17 @@ document.addEventListener('click', async event => {
       // addOneSource 里已经写了「读 web.spider → 下载那份 js → 落盘」那一步，
       // 直接复用它，不另写一份。
       if (window.HGSetup && typeof window.HGSetup.addOneSource === 'function') {
-        await window.HGSetup.addOneSource(refetchUrl).catch(() => {});
+        await window.HGSetup.addOneSource(refetchUrl, progress).catch(() => {});
       }
-      const result = await sourceCommand('use?url=' + encodeURIComponent(refetchUrl));
-      const spent = Number(result && result.ms) || 0;
-      // use 走了缓存分支（cached=true）是**正常的**：新配置刚被 refresh 写进缓存，
-      // 这里就是要那份。所以不按「本地缓存/刚拉了」措辞，直接说清楚做过什么。
-      if (status) status.textContent = `已重新拉取并应用（${spent}ms），正在重启…`;
+      await sourceCommand('use?url=' + encodeURIComponent(refetchUrl));
       restartAfterSource(() => {
-        if (status) status.textContent = '已重新拉取，但没能自动重开，请退出后重新打开';
+        toast('已重新拉取，请退出后重新打开', true);
         refetchButton.disabled = false;
       });
     } catch (problem) {
-      if (status) status.textContent = problem.message;
+      toast(problem.message || '更新内容源失败', true);
       refetchButton.disabled = false;
-    }
+    } finally { progress.finish(); }
     return;
   }
   const noteEdit = event.target.closest('[data-source-note]');
@@ -956,7 +962,8 @@ document.addEventListener('click', async event => {
     if (!pickUrl || pickButton.disabled) return;
     pickButton.disabled = true;
     const status = document.getElementById('source-error');
-    if (status) { status.hidden = false; status.textContent = '正在切换…'; }
+    if (status) status.hidden = true;
+    const progress = window.HGSetup.showWait('正在切换内容源');
     try {
       // 走 addOneSource，不是裸 use。
       //
@@ -968,20 +975,19 @@ document.addEventListener('click', async event => {
       // set 和 use 在 Java 侧走的是同一条 applySource（SourceConfig:957），
       // 所以换走这条路不会丢切换语义。
       if (!isFileSource(pickUrl) && window.HGSetup && typeof window.HGSetup.addOneSource === 'function') {
-        const one = await window.HGSetup.addOneSource(pickUrl);
+        const one = await window.HGSetup.addOneSource(pickUrl, progress);
         if (!one || one.ok === false) throw new Error((one && one.error) || '切换失败');
       } else {
         await sourceCommand('use?url=' + encodeURIComponent(pickUrl));
       }
-      if (status) status.textContent = '已切换（含脚本），正在重启…';
       restartAfterSource(() => {
-        if (status) status.textContent = '已切换，但没能自动重开，请退出后重新打开';
+        toast('已切换，请退出后重新打开', true);
         pickButton.disabled = false;
       });
     } catch (problem) {
-      if (status) status.textContent = problem.message;
+      toast(problem.message || '切换内容源失败', true);
       pickButton.disabled = false;
-    }
+    } finally { progress.finish(); }
     return;
   }
   const nav = event.target.closest('[data-nav]');

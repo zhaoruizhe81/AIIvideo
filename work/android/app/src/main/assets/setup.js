@@ -16,6 +16,45 @@ function isFileSource(url) {
   const market = document.getElementById('setup-market');
   const apply = document.getElementById('setup-market-apply');
   const title = document.getElementById('setup-title');
+  const wait = document.getElementById('source-wait');
+  const stage = document.getElementById('source-stage');
+  const minimize = document.getElementById('source-minimize');
+  let currentWait;
+
+  // 收起只隐藏提示。桥已经开始写配置，仍由原入口处理返回值和失败提示。
+  function showWait(message) {
+    const task = {
+      update(text) { if (currentWait === task) stage.textContent = text; },
+      finish() {
+        if (currentWait !== task) return;
+        currentWait = null;
+        minimizeWait();
+      }
+    };
+    currentWait = task;
+    task.update(message);
+    resumeWait();
+    return task;
+  }
+
+  function minimizeWait() {
+    if (!wait.open) return false;
+    wait.close();
+    if (typeof updateBackEnabled === 'function') updateBackEnabled();
+    return true;
+  }
+  // 收起后重复点导入，只回到原来的进度页，不并发写入另一个源。
+  function resumeWait() {
+    if (!currentWait) return false;
+    if (!wait.open) {
+      document.activeElement?.blur?.();
+      wait.showModal();
+      if (typeof updateBackEnabled === 'function') updateBackEnabled();
+    }
+    return true;
+  }
+  minimize.onclick = minimizeWait;
+  wait.oncancel = event => { event.preventDefault(); minimizeWait(); };
   let restore;
   let importFile;
   let scan;
@@ -91,7 +130,7 @@ function isFileSource(url) {
   }
 
   function trapFocus(event) {
-    if (overlay.hidden || event.defaultPrevented) return;
+    if (overlay.hidden || wait.open || event.defaultPrevented) return;
     const confirm = document.getElementById('confirm-overlay');
     const root = confirm && !confirm.hidden ? confirm : overlay;
     if (event.key === 'Escape') {
@@ -110,6 +149,7 @@ function isFileSource(url) {
   }
 
   function setBusy(busy) {
+    overlay.setAttribute('aria-busy', String(busy));
     input.disabled = button.disabled = busy;
     if (restore) restore.disabled = busy;
     if (importFile) importFile.disabled = busy;
@@ -306,7 +346,7 @@ function isFileSource(url) {
    *
    * @return {ok, spider, installedJs, error}
    */
-  async function addOneSource(url) {
+  async function addOneSource(url, progress) {
     const target = String(url || '').trim();
     if (isFileSource(target)) return {ok: false, error: '请直接导入 .aiisource 文件'};
     const isJs = /\.js$/i.test(target.replace(/[?#].*$/, ''));
@@ -327,6 +367,7 @@ function isFileSource(url) {
     // 这份源码）。这比之前「去同目录猜 <id>.json」诚实 —— 猜得到是运气，
     // 猜不到是一句让人摸不着头脑的报错。
     if (isJs) {
+      progress?.update('正在安装源脚本');
       let meta = null;
       try {
         meta = await bridgeCall('spider', { op: 'install', url: target });
@@ -349,8 +390,6 @@ function isFileSource(url) {
     const result = typeof reply === 'string' ? JSON.parse(reply) : reply;
     if (!result || !result.ok) return { ok: false, error: (result && result.error) || '设置失败' };
 
-    // 装完配置再问一次它是不是 spider 源。取配置本身（不是合并后的），
-    // 因为 web.spider 就写在源文件里，不需要经过 SiteProfile。
     // 装完配置再问一次它是不是 spider 源。取配置本身（不是合并后的），
     // 因为 web.spider 就写在源文件里，不需要经过 SiteProfile。
     let spiderField = '';
@@ -377,6 +416,7 @@ function isFileSource(url) {
       ? spiderField
       : sibling(spiderField + '.js');
     let id = spiderField;
+    progress?.update('正在安装源脚本');
     try {
       const meta = await bridgeCall('spider', { op: 'install', url: jsUrl });
       id = String((meta && meta.id) || spiderField).trim();
@@ -394,13 +434,15 @@ function isFileSource(url) {
   // 逐个装 — 每一条都会加进源列表并切换为当前，最后一条留下生效。
   // 只在全部处理完后重启一次，避免每个源各重启一轮。
   async function addSelected(urls) {
-    if (!urls.length || apply.disabled) return;
+    if (!urls.length || apply.disabled || resumeWait()) return;
     const original = apply.textContent;
     showError('');
     setBusy(true);
     const failed = [];
+    const progress = showWait('正在添加内容源');
     for (let index = 0; index < urls.length; index += 1) {
       apply.textContent = `正在添加 ${index + 1}/${urls.length}…`;
+      progress.update(`正在添加内容源 ${index + 1}/${urls.length}`);
       try {
         const one = await addOneSource(urls[index]);
         if (!one.ok) failed.push(one.error || '设置失败');
@@ -411,6 +453,7 @@ function isFileSource(url) {
       }
     }
     if (failed.length === urls.length) {
+      progress.finish();
       showError('都没能加上：' + failed[0]);
       setBusy(false);
       apply.textContent = original;
@@ -418,6 +461,7 @@ function isFileSource(url) {
       return;
     }
     if (failed.length) {
+      progress.finish();
       // 部分成功也要把原因说出来 —— 尤其是「配置装了但源码没拉下来」，
       // 那种源点进去会是一片空白，用户不知道是网络还是源本身有问题。
       showError('有 ' + failed.length + ' 个没装上：' + failed[0]);
@@ -440,7 +484,7 @@ function isFileSource(url) {
   async function submit() {
     // 回车监听不看按钮的 disabled：点击提交进入「正在获取…」后再按回车，
     // 会并发跑第二条安装链路。入口先挡一道。
-    if (button.disabled) return;
+    if (button.disabled || resumeWait()) return;
     const url = (input.value || '').trim();
     if (!url) { input.focus(); showError('请粘贴内容源或清单地址'); return; }
     if (isFileSource(url)) { showError('请直接导入 .aiisource 文件'); return; }
@@ -451,12 +495,13 @@ function isFileSource(url) {
     const original = button.textContent;
     button.textContent = '正在获取…';
     showError('');
+    const progress = showWait('正在读取内容源');
 
     try {
       // 直接贴一个源地址也要走 addOneSource —— 它比单纯的 source set 多做一步：
       // 如果这份配置声明了 web.spider，把同目录的 <id>.js 也装进 SpiderStore。
       // 少了这一步，spider 源装完必报「找不到 spider: xxx」，而用户毫无办法。
-      const one = await addOneSource(url);
+      const one = await addOneSource(url, progress);
       if (!one.ok) {
         // 粘进来的可能不是「一个源」，而是「一份源清单」（市场）。这种情况别直接
         // 报错 —— 拉回来看看是不是 {sources:[…]}，是就把里面的源列出来让用户挑。
@@ -472,6 +517,7 @@ function isFileSource(url) {
           showError(message);
           return;
         }
+        if (marketMark) progress.update('正在读取源清单');
         const picked = await offerMarket(url, marketMark);
         if (picked) return;
         showError(marketMark
@@ -505,6 +551,7 @@ function isFileSource(url) {
       showError('设置失败：' + (error.message || error));
     } finally {
       if (!restarting) {
+        progress.finish();
         setBusy(false);
         button.textContent = original;
         if (!overlay.hidden && !market.hidden) market.querySelector('input').focus();
@@ -572,6 +619,9 @@ function isFileSource(url) {
   }
 
   window.HGSetup = {
+    showWait,
+    minimizeWait,
+    resumeWait,
     get session() { return session; },
     submitScanned,
     unconfigured: false,

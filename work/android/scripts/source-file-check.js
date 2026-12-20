@@ -7,10 +7,12 @@ const vm = require('node:vm');
 const assets = process.argv[2] || path.join(__dirname, '../app/src/main/assets');
 const calls = [], dialogs = [], notices = [];
 const nodes = new Map();
+let reveal;
 function node(id) {
   if (!nodes.has(id)) nodes.set(id, {
     id, value: '', hidden: true, querySelector: node, querySelectorAll: () => [],
     addEventListener() {}, setAttribute() {}, insertAdjacentHTML() {}, scrollIntoView() {},
+    showModal() { this.open = true; }, close() { this.open = false; },
     focus() { context.document.activeElement = this; },
   });
   return nodes.get(id);
@@ -19,11 +21,13 @@ const file = {name: '测试源', version: '1.0', author: '作者', origin: 'http
   hosts: ['a.example.org', 'b.example.org'], spiderId: 'test', installed: true, token: 'preview-only'};
 let selection = file, accept = false, saved = false, restarts = 0;
 const context = vm.createContext({
-  window: {}, document: {getElementById: node, addEventListener() {}, body: {classList: {toggle() {}}}},
+  setTimeout(fn) { reveal = fn; return fn; }, clearTimeout(fn) { if (reveal === fn) reveal = undefined; },
+  window: {}, document: {getElementById: node, addEventListener(type, cb) { this[type] = cb; },
+    removeEventListener(type, cb) { if (this[type] === cb) delete this[type]; }, body: {classList: {toggle() {}}}},
   content: {}, contentReady: Promise.resolve(), routeToken: 1, state: {},
   esc: String, icon: String, asArray: value => value,
   toast: text => notices.push(text), restartAfterSource() { restarts++; },
-  askConfirmation(...args) { dialogs.push(args); return accept; },
+  askConfirmation(...args) { assert.ok(!node('source-wait').open); dialogs.push(args); return accept; },
   async bridgeCall(action, args, timeout) {
     if (action === 'source' && args.id === 'get') return {ok: true, configured: false};
     calls.push([action, JSON.stringify(args), timeout]);
@@ -31,7 +35,11 @@ const context = vm.createContext({
     if (action === 'source-file-show') return true;
     if (action === 'source' && args.id.startsWith('set?')) return args.id.endsWith('a.json') ? {ok:true} : {ok: false, error: 'MARKET_SOURCES'};
     if (action === 'source' && args.id.startsWith('fetch?')) return {ok: true, body: JSON.stringify({sources: [{name:'清单条目', url:'https://example.org/a.json'}]})};
-    if (action === 'source-file-install') return {name: file.name};
+    if (action === 'source-file-install') {
+      assert.equal(node('source-wait').open, true);
+      assert.equal(node('source-stage').textContent, '正在导入内容源');
+      return {name: file.name};
+    }
     if (action === 'source-file-cancel') return true;
     if (action === 'source-file-export') return saved;
     throw new Error('意外的桥调用 ' + action);
@@ -49,9 +57,20 @@ async function run() {
   setup.open();
   const button = node('setup-import-file');
   const pending = button.onclick();
+  context.document.hidden = true;
+  context.document.visibilitychange();
+  assert.ok(!node('source-wait').open);
+  context.document.hidden = false;
+  context.document.visibilitychange();
+  assert.ok(!node('source-wait').open);
+  reveal();
+  assert.equal(node('source-wait').open, true);
   assert.equal(node('setup-submit').disabled, true);
   await button.onclick();
   await pending;
+  assert.equal(context.document.visibilitychange, undefined);
+  assert.equal(reveal, undefined);
+  assert.equal(node('source-wait').open, false);
   const open = ['source-file-open', '{}', 0];
   const token = JSON.stringify({token: file.token});
   assert.deepEqual(calls.splice(0), [open, ['source-file-cancel', token, 0]]);

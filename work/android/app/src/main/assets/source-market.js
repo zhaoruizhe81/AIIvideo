@@ -71,13 +71,14 @@ async function addSourceFromMarket(url) {
   // 置标志 + 按按钮一起放进 try：这是「一次安装会话」的开始，任一步同步抛错
   // 都得走下面的 catch 复位，否则 marketInstalling 永远停在 true —— 会话内点
   // 任何源都被『正在切换源』挡住，页面又不重载，只能刷新才解得开。
+  const progress = window.HGSetup.showWait('正在添加内容源');
   try {
     marketInstalling = true;
     // 入口只按住了被点的那颗；这里把整组按住，别的行不再可点。
     // 「使用中」那颗本来就该 disabled，整页重画时由 renderMarket 恢复。
     content.querySelectorAll('[data-market-use]').forEach(button => { button.disabled = true; });
     if (window.HGSetup && typeof window.HGSetup.addOneSource === 'function') {
-      const one = await window.HGSetup.addOneSource(url);
+      const one = await window.HGSetup.addOneSource(url, progress);
       if (!one || one.ok === false) throw new Error((one && one.error) || '设置失败');
       // 装的是「只有配置、脚本还没跟上」的源：把话说明白，别让人点进去撞空。
       if (one.needsConfig) throw new Error('这个地址是爬虫脚本，还需要一份对应的源配置');
@@ -87,9 +88,9 @@ async function addSourceFromMarket(url) {
     }
     // 到这里安装已成功、重启已排上；页面马上整体重载，标志不必（也不该）解开 ——
     // 重载后是全新一份模块状态。
-    toast('已切换到这个源，正在重启…');
     restartAfterSource(() => { try { location.reload(); } catch (error) {} });
   } catch (error) {
+    progress.finish();
     marketInstalling = false;
     // 按钮整组是我按住的，失败就得整组放开。整页重画最干净：
     // 「使用中」那颗本来就 disabled，不能被我一把 false 解了禁。
@@ -119,7 +120,7 @@ function renderMarket() {
     return;
   }
   const cards = m.loading
-    ? '<div class="market-loading"><span class="search-spinner" aria-hidden="true"></span><p>正在获取源清单…</p></div>'
+    ? '<li class="source-loading" role="status">正在读取源清单</li>'
     : m.error
       ? `<div class="market-loading"><p>${esc(m.error)}</p><button type="button" data-market-reload="1">重试</button></div>`
       : asArray(m.items).map(item => {
@@ -140,7 +141,7 @@ function renderMarket() {
 }
 
 function goMarket() {
-  state.marketReturn = captureScreen();
+  if (state.route !== 'market') state.marketReturn = captureScreen();
   state.market = { loading: Boolean(marketSource()) };
   setRoute('market');
   renderMarket();
@@ -195,7 +196,7 @@ function isHttpsSource(url) {
 
 // 仅安装源包并重启时返回 true。已确认的地址交给添加源面板处理，其余返回 false。
 async function transferSourceFile(mode) {
-  if (sourceFileBusy) return false;
+  if (window.HGSetup.resumeWait() || sourceFileBusy) return false;
   sourceFileBusy = true;
   const startRoute = routeToken, page = state.route, session = window.HGSetup.session;
   const current = () => routeToken === startRoute && state.route === page && window.HGSetup.session === session;
@@ -218,7 +219,22 @@ async function transferSourceFile(mode) {
       return false;
     }
     if (mode !== 'scan' && mode !== 'import') return false;
-    const file = await api(mode === 'scan' ? 'source-file-scan' : 'source-file-open', {}, 0);
+    // 选择器覆盖应用期间不显示提示，回到前台后若校验仍未完成再展示。
+    let reading, file, reveal;
+    const onVisible = () => {
+      clearTimeout(reveal);
+      if (!document.hidden && !reading) reveal = setTimeout(() => {
+        if (current()) reading = window.HGSetup.showWait('正在读取内容源');
+      }, 160);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    try {
+      file = await api(mode === 'scan' ? 'source-file-scan' : 'source-file-open', {}, 0);
+    } finally {
+      document.removeEventListener('visibilitychange', onVisible);
+      clearTimeout(reveal);
+      reading?.finish();
+    }
     if (!file) return false;
     if (mode === 'scan' && !file.token) {
       if (!current()) return false;
@@ -233,11 +249,13 @@ async function transferSourceFile(mode) {
       await api('source-file-cancel', {token}, 0);
       return false;
     }
-    const result = await api('source-file-install', {token}, 0);
-    if (!result || !result.name) throw new Error('未能安装内容源');
-    toast('已安装，正在重启…');
-    restartAfterSource(() => location.reload());
-    return true;
+    const progress = window.HGSetup.showWait('正在导入内容源');
+    try {
+      const result = await api('source-file-install', {token}, 0);
+      if (!result || !result.name) throw new Error('未能安装内容源');
+      restartAfterSource(() => location.reload());
+      return true;
+    } finally { progress.finish(); }
   } finally {
     sourceFileBusy = false;
   }
