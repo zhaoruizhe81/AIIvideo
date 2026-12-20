@@ -2,7 +2,7 @@
 
 36 秒产品宣传片。`AIIvideo` 是 1920 × 1080 横版，`Portrait` 是 1080 × 1920 竖版。两个版本均为 60 fps，采用同一首原创配乐，各自独立编排画面。中文用苹方，英文字标用 Helvetica Neue，在 macOS 上复现排版最准确。
 
-从 GitHub 下载 MP4：[横版](https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4) · [竖版](https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace-vertical.mp4)。首页的在线播放链接使用 jsDelivr，替换视频后需要同步更新链接中的提交号。
+从 GitHub 下载 MP4：[横版](https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4) · [竖版](https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace-vertical.mp4)。[首页播放器](../../README.md#宣传片)使用 GitHub 视频附件。替换成片时，重新上传附件，将生成的 `https://github.com/user-attachments/assets/…` 地址独占一段，前后各留空行。横版直接展示，竖版放在折叠区内。
 
 ## 预览和导出
 

@@ -1,13 +1,9 @@
 <h1 align="center">
-  <a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace.mp4"><img src="docs/screenshots/cinema/light-trace.jpg" width="100%" alt="AIIvideo 宣传片《光迹》 · 把影院装进口袋。点击打开 36 秒横版视频"></a>
+  <a href="#宣传片"><img src="docs/screenshots/cinema/light-trace.jpg" width="100%" alt="AIIvideo · 把影院装进口袋。点击定位到下方的《光迹》播放器"></a>
 </h1>
 
 <p align="center">
-  <strong>▶ 宣传片《光迹》</strong>　<a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace.mp4">横屏观看</a>　·　<a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace-vertical.mp4">竖屏观看</a>　<sub>36 秒 · 1080p · 60 帧/秒</sub>
-</p>
-
-<p align="center">
-  <strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
+  <strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>　·　<a href="#宣传片">宣传片</a>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
 </p>
 
 <p align="center">
@@ -19,6 +15,19 @@
 **AIIvideo 是一款可自选内容源的 Android 开源播放器。** 从首页接着看上次那一集，或上下滑动切集。喜欢、收藏和逐集进度按源分开保存在手机上，无需注册账号。
 
 > 应用不内置片库。首次打开可以先浏览「我的」、调整外观或恢复备份。宣传片中的动态码仅用于演示。截图和使用说明对应当前仓库源码，已发布 APK 的功能以 [Release 说明](https://github.com/zhaoruizhe81/AIIvideo/releases) 为准。
+
+## 宣传片
+
+**《光迹》**　36 秒 · 1080p · 60 帧/秒。点击播放器中的扬声器图标，开启原创配乐。
+
+https://github.com/user-attachments/assets/bdff2c2e-04d3-445f-9aaf-b53ecb2faae7
+
+<details>
+<summary><strong>展开观看竖屏版 · 9:16</strong></summary>
+
+https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
+
+</details>
 
 ## 添加内容源
 
