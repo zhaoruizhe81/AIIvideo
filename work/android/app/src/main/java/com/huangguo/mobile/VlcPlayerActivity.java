@@ -271,7 +271,7 @@ public class VlcPlayerActivity extends Activity {
     private static final String[] NO_ALTS = new String[0];
 
     /** 已销毁后迟到的后台回包一律丢弃，别再碰视图/会话。 */
-    private boolean destroyed;
+    private volatile boolean destroyed;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hideControls = new Runnable() {
@@ -599,10 +599,18 @@ public class VlcPlayerActivity extends Activity {
         }
     }
 
-    private String relayUrl(String url) {
-        if (url == null || url.length() == 0) return url;
-        String wrapped = VlcRelay.wrap(url);
-        return wrapped == null ? url : wrapped;
+    private final java.util.Map<MediaPlayer, RelayTrace> relayTraces = new java.util.WeakHashMap<>();
+    private RelayTrace singleTrace;
+
+    private String relayUrl(MediaPlayer target, String url) {
+        RelayTrace trace = RelayTrace.open();
+        if (feedMode) relayTraces.put(target, trace);
+        else singleTrace = trace;
+        return VlcRelay.playbackUrl(url, trace);
+    }
+
+    private RelayTrace currentTrace() {
+        return feedMode ? relayTraces.get(playerFor(curPos)) : singleTrace;
     }
 
     private void startVlc(String url) {
@@ -637,7 +645,7 @@ public class VlcPlayerActivity extends Activity {
     }
 
     private void playSingleLine(String url, float rate) {
-        Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
+        Media media = new Media(libVLC, Uri.parse(relayUrl(player, url)));
         // 有些站的 CDN 会校验 Referer/UA，缺了就只回一小段或直接 403。页面那边
         // 拿不到这两个头（同样是 WebView 的限制），在这里补上。
         String referer = payload.optString("referer", "");
@@ -1427,9 +1435,8 @@ public class VlcPlayerActivity extends Activity {
             props.put("msg", text == null ? "" : text);
             props.put("mode", progressMode(feedMode, feedListMode));
             props.put("ms", (int) Math.min(Math.max(0, System.currentTimeMillis() - playStartedAt), 600000L));
-            // 上游状态码：它把「源站这一集的地址没了」和「播放器解不了」分成两件事。
-            // playbackFailureText() 一直在用这个值说话，但从来没有作为数据留下过。
-            int up = VlcRelay.recentUpstreamFailure();
+            RelayTrace trace = currentTrace();
+            int up = trace == null ? 0 : trace.status();
             if (up > 0) props.put("up", up);
         } catch (Throwable ignored) {}
         Report.event("play", "play_error", props);
@@ -1524,21 +1531,9 @@ public class VlcPlayerActivity extends Activity {
         }
     }
 
-    /** 把当前视频轨的编码/分辨率写到副标题上 —— 排查「这台机器放不了」时最有用的一行。 */
-    /**
-     * 播放失败时该说的话。
-     *
-     * <p>中继知道上游回了什么，所以能分清两条完全不同的路：上游 404/403 是
-     * 源站这一集的地址没了（换一集就能看，重取多少次都一样）；其余才是
-     * 播放器解不了。真机实测：三国演义第 1 集三条备选全部指到一台整站 404 的
-     * CDN（连根路径都回 404），这时候再让人「回上一页重取」是白折腾。
-     */
     private String playbackFailureText() {
-        int up = VlcRelay.recentUpstreamFailure();
-        if (up == 404) return "在源站已经不存在（上游 404），换一集或者换个源试试。";
-        if (up == 403) return "被源站 CDN 拒了（上游 403），换一集或者换个源试试。";
-        if (up >= 400) return "源站返回 " + up + "，换一集或者换个源试试。";
-        return "内置播放器也解不了，回上一页重新取一次。";
+        RelayTrace trace = currentTrace();
+        return trace == null ? "播放中断，请重新获取地址。" : trace.message();
     }
 
     private void describeTrack() {
@@ -1697,7 +1692,7 @@ public class VlcPlayerActivity extends Activity {
                 android.util.Log.d("HG.Vlc", "同页重开前停流失败：" + e);
             }
         }
-        Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
+        Media media = new Media(libVLC, Uri.parse(relayUrl(mp, url)));
         media.setHWDecoderEnabled(hwDecode, false);
         String referer = payload.optString("referer", "");
         String agent = payload.optString("ua", "");
@@ -1854,7 +1849,7 @@ public class VlcPlayerActivity extends Activity {
                         // reset 已经清过 resolving，不能再误清/污染新会话。
                         if (destroyed || gen != session.generation()) return;
                         session.endResolve(target);
-                        if (resolved == null || !session.accept(target, resolved.url, resolved.alts, resolved.at)) {
+                        if (resolved == null || resolved.url.isEmpty() || !session.accept(target, resolved.url, resolved.alts, resolved.at)) {
                             session.markFailed(target);
                             if (target != curPos) return;
                             forgetEpisode(target);
@@ -1867,7 +1862,7 @@ public class VlcPlayerActivity extends Activity {
                             if (pv != null) {
                                 pv.spin.setVisibility(View.GONE);
                                 pv.error.setVisibility(View.VISIBLE);
-                                pv.error.setText("第 " + pageEpisode(target) + " 集取不到播放地址，滑到别的集再回来试试");
+                                pv.error.setText(resolutionError(pageEpisode(target), resolved));
                             }
                             return;
                         }
@@ -1963,7 +1958,7 @@ public class VlcPlayerActivity extends Activity {
         warmUrl = "";
         if (mp == playerA) pageA = target; else pageB = target;
 
-        Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
+        Media media = new Media(libVLC, Uri.parse(relayUrl(mp, url)));
         media.setHWDecoderEnabled(hwDecode, false);
         String referer = payload.optString("referer", "");
         String agent = payload.optString("ua", "");
@@ -2062,7 +2057,7 @@ public class VlcPlayerActivity extends Activity {
                     @Override public void run() {
                         if (destroyed || gen != session.generation()) return;
                         session.endResolve(pos);
-                        if (resolved != null && session.accept(pos, resolved.url, resolved.alts, resolved.at)) {
+                        if (resolved != null && !resolved.url.isEmpty() && session.accept(pos, resolved.url, resolved.alts, resolved.at)) {
                             // 用户可能在预取排队期间就滑到了这一页 —— 那时 activate
                             // 看到 resolving 里已有它就直接返回了，没人负责起播，
                             // 结果就是画面停在上一集、声音也还是上一集。这里补上。
@@ -2080,7 +2075,7 @@ public class VlcPlayerActivity extends Activity {
                                     skipDeadFeedItem(pos);
                                 } else {
                                     pv.error.setVisibility(View.VISIBLE);
-                                    pv.error.setText("第 " + pageEpisode(pos) + " 集取不到播放地址，滑到别的集再回来试试");
+                                    pv.error.setText(resolutionError(pageEpisode(pos), resolved));
                                 }
                             }
                         }
@@ -2102,7 +2097,7 @@ public class VlcPlayerActivity extends Activity {
         // 页面那个口子是同步的：有缓存当场给，没有就回去发起解析、返回空串。
         // 所以这里轮询——当前集一般第一击就中（网页播放器刚播过它），
         // 预取的邻集要等页面解析完，AGE 那条 wasm 线路最慢十几秒。
-        // 45 次 × 800ms ≈ 36 秒：宁可多等一会儿，也别让用户滑到一页看到「取不到地址」。
+        // 等待页面回调的时间也计入解析总时限。
         //
         // 页面钩子本身负责缓存/TTL，这里不再维护第二份 id:ep 表或 Promise 垫片，
         // 每次直接问它：拿到对象就 JSON.stringify 成字符串交给 Java 解析器；
@@ -2116,12 +2111,28 @@ public class VlcPlayerActivity extends Activity {
                 + "return typeof v === 'string' ? v : JSON.stringify(v);"
                 + "}catch(e){return '';}"
                 + "})()";
-        for (int attempt = 0; attempt < 45; attempt++) {
-            EpisodeResolution parsed = parseEpisodeResolution(askPageOnce(script));
+        long until = android.os.SystemClock.elapsedRealtime() + CatalogBudget.PLAYBACK_MS;
+        long left;
+        while (!destroyed && (left = until - android.os.SystemClock.elapsedRealtime()) > 0) {
+            EpisodeResolution parsed = parseEpisodeResolution(askPageOnce(script, Math.min(left, 5000)));
             if (parsed != null) return parsed;
-            try { Thread.sleep(800); } catch (InterruptedException e) { return null; }
+            left = until - android.os.SystemClock.elapsedRealtime();
+            if (left <= 0) break;
+            try { Thread.sleep(Math.min(500, left)); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
         }
-        return null;
+        return destroyed ? null : PARSE_TIMEOUT;
+    }
+
+    private static final EpisodeResolution PARSE_TIMEOUT = new EpisodeResolution("", null, 0);
+    private static final EpisodeResolution PARSE_PROXY = new EpisodeResolution("", null, 0);
+
+    static String resolutionError(int number, EpisodeResolution result) {
+        if (result == PARSE_PROXY) return "系统代理连接失败，请检查代理设置后重试。";
+        return "第 " + number + " 集" + (result == PARSE_TIMEOUT ? CatalogBudget.PLAYBACK_TIMEOUT : "取不到播放地址")
+                + "，滑到别的集再回来试试";
     }
 
     /** 一集解析结果：主地址 + 备选线路（可能为空表）。包内可见供单测直接构造/断言。 */
@@ -2162,6 +2173,8 @@ public class VlcPlayerActivity extends Activity {
         if (text.charAt(0) == '{') {
             try {
                 JSONObject obj = new JSONObject(text);
+                if ("timeout".equals(obj.optString("error"))) return PARSE_TIMEOUT;
+                if ("proxy".equals(obj.optString("error"))) return PARSE_PROXY;
                 Object urlValue = obj.opt("url");
                 if (!(urlValue instanceof String)) return null;
                 String url = (String) urlValue;
@@ -2204,6 +2217,10 @@ public class VlcPlayerActivity extends Activity {
 
     /** 在页面里跑一段同步脚本，拿回字符串（没有/失败都是空串）。 */
     private String askPageOnce(final String script) {
+        return askPageOnce(script, 5000);
+    }
+
+    private String askPageOnce(final String script, long waitMs) {
         try {
             MainActivity host = MainActivity.host;
             if (host == null) return "";
@@ -2216,7 +2233,7 @@ public class VlcPlayerActivity extends Activity {
                     reply.completeExceptionally(e);
                 }
             });
-            String raw = reply.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            String raw = reply.get(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
             if (raw == null || raw.length() < 2) return "";
             Object value = new org.json.JSONTokener(raw.trim()).nextValue();
             return value instanceof String ? (String) value : "";

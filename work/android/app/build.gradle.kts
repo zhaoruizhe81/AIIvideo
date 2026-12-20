@@ -31,8 +31,8 @@ android {
         applicationId = "com.huangguo.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30000
-        versionName = "3.0.0"
+        versionCode = 30001
+        versionName = "3.0.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -142,6 +142,18 @@ android {
     }
 }
 
+// Android libVLC 3.7.7 读进程代理时忽略 localhost 排除表。仅对构建副本隔离
+// 这两个属性，VLC 请求本机，真正的外网请求由中继按系统设置转发。
+val vlcArchive by configurations.creating { isTransitive = false }
+val localVlc = layout.buildDirectory.file("generated/vlc/aii-vlc.aar")
+val prepareVlc by tasks.registering(Exec::class) {
+    val script = rootProject.file("scripts/prepare-vlc.py")
+    inputs.file(script)
+    inputs.files(vlcArchive)
+    outputs.file(localVlc)
+    doFirst { commandLine("python3", script, vlcArchive.singleFile, localVlc.get().asFile) }
+}
+
 dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
@@ -156,8 +168,12 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     annotationProcessor("androidx.room:room-compiler:2.6.1")
 
-    // libVLC：自带 FFmpeg 软解，so 只留 arm64-v8a
-    implementation("org.videolan.android:libvlc-all:3.7.7")
+    vlcArchive("org.videolan.android:libvlc-all:3.7.7@aar")
+    implementation(files(localVlc).builtBy(prepareVlc))
+    // 本地 AAR 不带 Maven 元数据，保留原 POM 的三项依赖。
+    implementation("androidx.annotation:annotation:1.7.1")
+    implementation("androidx.legacy:legacy-support-v4:1.0.0")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")
 
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("junit:junit:4.13.2")

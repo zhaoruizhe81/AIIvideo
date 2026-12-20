@@ -245,13 +245,13 @@ function renderError(error, retry) {
   // 的界面上。最典型的触发：换了内容源之后点观看历史里上一个源的条目，那个 id
   // 在新源里查不到，详情必失败。
   const escape = retry === 'detail' ? '<button type="button" data-back="1">返回</button>' : '';
-  const isNetwork = NETWORK_ERROR_RE.test(error?.message || '');
-  if (isNetwork) {
-    const hint = netCoolingDown() ? '连续请求失败，已暂停自动请求。可以手动重试。' : '请检查网络连接，或稍后重试。';
+  const proxy = window.hgProxyHint(error?.message || '');
+  if (proxy || NETWORK_ERROR_RE.test(error?.message || '')) {
+    const hint = proxy || (netCoolingDown() ? '连续请求失败，已暂停自动请求。可以手动重试。' : '请检查网络连接，或稍后重试。');
     content.innerHTML = `<div class="error-state error-state--network" role="alert">
       <div class="error-main">
         ${ERROR_ICONS.network}
-        <h1>暂时连不上内容源</h1>
+        <h1>${proxy ? '系统代理连接失败' : '暂时连不上内容源'}</h1>
       </div>
       <div class="error-footer"><p>${hint}</p>${escape}<button type="button" data-retry="${esc(retry)}">重新尝试</button></div>
     </div>`;

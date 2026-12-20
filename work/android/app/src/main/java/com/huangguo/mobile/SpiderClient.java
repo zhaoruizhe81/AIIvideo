@@ -13,24 +13,12 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.Iterator;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * spider 通道的主进程侧：把一次能力调用变成一次跨进程 Binder 往返。
  *
- * <p>══════ 为什么存在（2026-10-19 根治记录）════════
- * spider 宿主搬进了 {@code :spider} 独立进程（见 {@link SpiderService} 的类注释），
- * 主进程这边需要一个客户端：绑服务、发请求、等应答。原来
- * {@code SpiderRuntime.call} 里的排队/世代语义<strong>原样搬到这里</strong>：
- *
- * <ul>
- *   <li>{@link #CALL_LOCK}：同一时刻最多一个在途调用。服务进程里的 SpiderRuntime
- *       还有自己的一把锁，这里是第一道 —— 把「排队浪费」挡在跨进程之前；</li>
- *   <li>{@link #GENERATION}：连点时排队的那几次拿到锁就自杀（前端 routeToken
- *       本来就会丢掉它们的结果）。</li>
- * </ul>
+ * <p>{@link SpiderGate} 在绑定前串行调度，后到的预热不能作废已经排队的详情。
  *
  * <p>══════ 线程模型 ══════
  * {@link #call} 必须在后台线程（Binder 同步调用会阻塞这条线程到 spider 跑完，
@@ -49,8 +37,7 @@ final class SpiderClient {
     /** 绑定服务最多等这么久。正常的 startService 级绑定是毫秒级，3 秒是十倍余量。 */
     private static final long BIND_TIMEOUT_MS = 3_000L;
 
-    private static final Semaphore CALL_LOCK = new Semaphore(1, true);
-    private static final AtomicLong GENERATION = new AtomicLong();
+    private static final SpiderGate GATE = new SpiderGate();
 
     private static volatile ISpiderChannel channel;
     private static volatile CountDownLatch bound = new CountDownLatch(1);
@@ -82,7 +69,7 @@ final class SpiderClient {
      * TransactionTooLargeException（事务缓冲约 1MB），装得进却永远调不动。
      *
      * @return spider 的 payload（契约 §三）
-     * @throws IOException 排队超时、被新请求取代、绑定失败、远端报错 —— message
+     * @throws IOException 排队超时、后台刷新让路、绑定失败、远端报错 —— message
      *                     都是能直接给用户/日志看的那一句
      */
     static JSONObject call(Context ctx, String sourcePath, long sourceBytes, long sourceMtime,
@@ -92,17 +79,11 @@ final class SpiderClient {
         }
         CatalogBudget catalog = CatalogBudget.current();
         // 真机自检可从 Intent 直达 SpiderStore，跳过页面桥。
+        if (catalog == null && "play".equals(cap)) catalog = CatalogBudget.playback(timeoutMs);
         if (catalog == null && CatalogBudget.isCatalogCap(cap)) catalog = CatalogBudget.start(timeoutMs);
         final long budget = catalog != null ? catalog.requireMs() : timeoutMs > 0 ? timeoutMs : 15_000L;
-        final long gen = GENERATION.incrementAndGet();
-
-        if (!CALL_LOCK.tryAcquire(budget, TimeUnit.MILLISECONDS)) {
-            throw new IOException("spider 排队超时（另一个调用还占着宿主）。");
-        }
+        GATE.acquire(catalog, budget);
         try {
-            if (gen != GENERATION.get()) {
-                throw new IOException("被更新的请求取代");
-            }
             final ISpiderChannel ch = channelOf(ctx, catalog == null ? budget : catalog.requireMs());
             final JSONObject req = new JSONObject()
                     // 源码只带指纹三件套，见方法注释。
@@ -118,10 +99,16 @@ final class SpiderClient {
                     // 非盾后站点这里拿到空串，代价只是多一次 ensureWarm 的空判断。
                     .put("cookieHint", cookieHintFor(ctx));
             if (catalog != null) {
-                catalog.requireMs();
-                req.put("catalogDeadlineNs", catalog.deadline);
+                long deadline = catalog.executionDeadline();
+                long remaining = catalog.requireMs();
+                req.put("timeoutMs", remaining).put("catalogDeadlineNs", deadline)
+                        .put("background", catalog.isBackground());
+                AiiHttp.log("stage=spider priority=" + (catalog.isPlayback() ? "playback" : catalog.isBackground() ? "background"
+                        : catalog.interactive ? "interactive" : "normal") + " queueMs=" + catalog.elapsedMs()
+                        + " remainingMs=" + remaining);
             }
             final String reply = ch.call(req.toString());
+            if (catalog != null) catalog.requireMs();
             final JSONObject out = new JSONObject(reply);
             if (!out.optBoolean("ok", false)) {
                 // 盾后站点 headless 过不去（有 shieldUrl 标记）→ 抛结构化信号，
@@ -135,7 +122,7 @@ final class SpiderClient {
             }
             return out.has("payload") ? out.getJSONObject("payload") : new JSONObject();
         } finally {
-            CALL_LOCK.release();
+            GATE.release();
         }
     }
 

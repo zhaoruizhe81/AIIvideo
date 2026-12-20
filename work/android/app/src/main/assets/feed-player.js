@@ -15,6 +15,8 @@
   // 现在两条一起上：TTL 收到 2 分钟，播放器报错时主动 urlForget。
   // 采集站的 m3u8 本来就活不长，长缓存省下的那点时间不值这个坑。
   const URL_TTL = 2 * 60 * 1000;
+  const RESOLVE_MS = 15000;
+  const RESOLVE_TIMEOUT = '播放地址解析超时';
   const HOLD_MS = 280;
   const PRELOAD_DISTANCE = 1;
   const KEEP_DISTANCE = 3;
@@ -108,38 +110,60 @@
     try { localStorage.removeItem(URL_KEY); } catch (error) {}
   }
 
-  async function fetchEpisode(api, id, ep, step) {
-    const info = await api('episode', { id, episode: ep });
+  async function fetchEpisode(api, id, ep, step, remaining) {
+    const info = await api('episode', { id, episode: ep }, remaining());
+    remaining();
     const lines = Array.isArray(info.lines) ? info.lines : [];
     const direct = episodeAlternates('', [info.source, info.url, ...lines]);
     let url = info.source || info.url || '';
     if (typeof url === 'string' && url.startsWith(AGEDM_MARKER)) {
       try {
         if (!window.HG_AGEDM_PLAY) throw new Error('播放层没加载（hxm/agedm-play.js）');
-        url = lines.length ? await window.HG_AGEDM_PLAY.resolveAny(lines, step)
-          : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step);
+        url = lines.length ? await window.HG_AGEDM_PLAY.resolveAny(lines, step, remaining)
+          : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step, remaining);
       } catch (error) {
-        if (!direct.length) throw error;
+        remaining();
+        if (!direct.length) throw info.proxyError ? new Error(info.proxyError) : error;
       }
     }
     if (!playable(url)) url = direct[0];
-    if (!url) throw new Error('未取得播放地址');
+    if (!url) throw new Error(info.proxyError || '未取得播放地址');
     return { url, alts: direct.filter(value => value !== url), at: Date.now() };
   }
 
   function resolveEpisode(api, id, ep, step = () => {}) {
     const key = episodeKey(id, ep);
     if (busy[key]) return busy[key];
-    const request = (async () => {
+    const deadline = performance.now() + RESOLVE_MS;
+    let timer, request;
+    const remaining = () => {
+      if (request && (busy[key] !== request || key !== episodeKey(id, ep))) throw new Error('播放请求已失效');
+      const left = Math.floor(deadline - performance.now());
+      if (left < 1) throw new Error(RESOLVE_TIMEOUT);
+      return left;
+    };
+    // 包住整次解析，桥超时覆盖不到的异步步骤也必须到点释放 busy。
+    const alarm = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(RESOLVE_TIMEOUT)), RESOLVE_MS);
+    });
+    request = (async () => {
       try {
-        const result = await fetchEpisode(api, id, ep, step);
-        if (busy[key] !== request || key !== episodeKey(id, ep)) throw new Error('播放请求已失效');
+        const result = await Promise.race([fetchEpisode(api, id, ep, text => {
+          remaining();
+          step(text);
+        }, remaining), alarm]);
+        remaining();
         rememberEpisode(key, result);
         return result;
       } catch (error) {
-        if (busy[key] === request && key === episodeKey(id, ep)) failed[key] = Date.now();
+        const timeout = performance.now() >= deadline || /timeout|timed out|超时/i.test(error?.message || '');
+        if (busy[key] === request && key === episodeKey(id, ep)) {
+          failed[key] = { at: Date.now(), timeout, proxy: Boolean(window.hgProxyHint?.(error?.message)) };
+        }
+        if (timeout) throw new Error(RESOLVE_TIMEOUT);
         throw error;
       } finally {
+        clearTimeout(timer);
         if (busy[key] === request) delete busy[key];
       }
     })();
@@ -430,11 +454,12 @@
       // 服务端错误可能带完整请求、凭据和脚本信息，界面只显示本地文案。
       const message = String(error?.message || '');
       const status = /HTTP\s+(\d{3})\b/i.exec(message)?.[1];
-      const reason = status === '404' || status === '410' ? '当前内容源的播放地址已失效。请稍后重试，或换个内容源。'
+      const reason = window.hgProxyHint?.(message) || (message === RESOLVE_TIMEOUT ? '播放地址解析超时，请重试或选择其他剧集。'
+        : status === '404' || status === '410' ? '当前内容源的播放地址已失效。请稍后重试，或换个内容源。'
         : status === '429' ? '请求过于频繁，请稍后再试。'
         : /timeout|timed out|超时|UnknownHost|网络不可用|连接失败/i.test(message) ? '连接失败，请检查网络后重试。'
         : status?.startsWith('5') ? '播放服务暂时没有响应，请稍后重试。'
-        : '未能打开视频，请重试或选择其他剧集。';
+        : '未能打开视频，请重试或选择其他剧集。');
       const token = openToken;
       const current = () => token === openToken && state.route === 'feed';
       content.innerHTML = `<section class="feed-boot play-failure" role="alert">

@@ -225,11 +225,13 @@ final class BridgeCommands {
             final JSONObject callArgs = args.optJSONObject("args") == null
                     ? new JSONObject() : args.optJSONObject("args");
             final int timeoutMs = args.optInt("timeoutMs", 15000);
+            final CatalogBudget budget = CatalogBudget.current();
             // 多个地址的回填结果跨轮累积，同址再次被挡时停止重试。
             final JSONObject shieldPages = new JSONObject();
             for (int round = 0; ; round++) {
                 try {
-                    return SpiderStore.call(activity, id, cap, callArgs, timeoutMs);
+                    int remaining = budget == null ? timeoutMs : (int) budget.requireMs();
+                    return SpiderStore.call(activity, id, cap, callArgs, remaining);
                 } catch (ShieldSignal e) {
                     if (round >= SHIELD_RETRY_MAX) throw e;
                     if (shieldPages.has(e.url)) {
@@ -240,7 +242,6 @@ final class BridgeCommands {
                             + (round + 1) + " 轮");
                     final String html;
                     try {
-                        CatalogBudget budget = CatalogBudget.current();
                         html = budget == null ? SiteFetchWebView.fetchPage(e.url)
                                 : budget.attempt(() -> SiteFetchWebView.fetchPage(e.url));
                     } catch (Throwable fetchError) {

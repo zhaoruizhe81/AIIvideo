@@ -120,6 +120,14 @@ def main():
         problems.append("没有 dex —— 包是空的？")
     if not so:
         problems.append("没有 native 库 —— libvlc 没打进去，播放器会退回网页播放")
+    vlc = 'lib/arm64-v8a/libvlc.so'
+    if vlc not in names:
+        problems.append('缺少 arm64 的 libVLC')
+    else:
+        data = z.read(vlc)
+        for key in (b'.proxyHost\0', b'.proxyPort\0'):
+            if b'http' + key in data or data.count(b'vlcx' + key) != 1:
+                problems.append('libVLC 的回环代理隔离未生效')
     if len(assets) < 20:
         problems.append(f"assets 只有 {len(assets)} 个，明显偏少（前端文件丢了？）")
     for req in REQUIRED:

@@ -18,16 +18,49 @@ import okhttp3.Request;
 import static org.junit.Assert.*;
 
 public class CatalogBudgetTest {
-    @Test public void onlyCatalogActionsAreBounded() throws Exception {
+    @Test public void catalogAndPlaybackAreBoundedSeparately() throws Exception {
         JSONObject args = new JSONObject().put("op", "call");
         for (String cap : new String[]{"home", "category", "detail", "search", "tags", "tagList",
                 "recommend", "newest", "__meta", "reconcile"}) {
             assertTrue(CatalogBudget.applies("spider", args.put("cap", cap)));
         }
-        assertFalse(CatalogBudget.applies("spider", args.put("cap", "play")));
+        assertTrue(CatalogBudget.applies("spider", args.put("cap", "play")));
+        assertFalse(CatalogBudget.isCatalogCap("play"));
+        assertFalse(CatalogBudget.applies("http", args));
+        assertTrue(CatalogBudget.applies("http", args.put("priority", "playback")));
+        assertFalse(CatalogBudget.applies("spider", args.put("op", "install")));
         assertFalse(CatalogBudget.applies("cover", args));
         assertFalse(CatalogBudget.applies("detail", args.put("id", "__http:play")));
         assertTrue(CatalogBudget.applies("detail", args.put("id", "/api/items")));
+    }
+
+    @Test public void playbackSharesDeadlineAcrossDispatchBinderRetriesAndHttp() throws Exception {
+        JSONObject args = new JSONObject().put("op", "call").put("cap", "play")
+                .put("priority", "interactive").put("timeoutMs", 90000);
+        CatalogBudget play = CatalogBudget.forBridge("spider", args);
+        assertTrue(play.isPlayback());
+        assertFalse(play.interactive);
+        assertTrue(play.remainingMs() > 14000 && play.remainingMs() <= 15000);
+        long deadline = play.deadline;
+        assertEquals(deadline, play.executionDeadline());
+        CatalogBudget remote = CatalogBudget.fromSpider(args.put("catalogDeadlineNs", deadline));
+        assertTrue(remote.isPlayback());
+        assertEquals(deadline, remote.executionDeadline());
+        remote.attempt(() -> {
+            CatalogBudget attempt = CatalogBudget.current();
+            assertTrue(attempt.isPlayback());
+            assertEquals(deadline, attempt.deadline);
+            return null;
+        });
+        assertEquals(deadline, remote.withDeadline(deadline + 1000000L).deadline);
+        assertNull(CatalogBudget.current());
+        args.put("priority", "playback").put("timeoutMs", 2200);
+        for (String action : new String[]{"detail", "http"}) {
+            CatalogBudget remaining = CatalogBudget.forBridge(action, args);
+            assertTrue(remaining.isPlayback());
+            assertTrue(remaining.remainingMs() <= 2200);
+        }
+        assertFalse(CatalogBudget.forBridge("spider", args.put("cap", "__meta")).isPlayback());
     }
 
     @Test public void queuedRequestExpiresOnceBeforeWorkerIsFree() throws Exception {

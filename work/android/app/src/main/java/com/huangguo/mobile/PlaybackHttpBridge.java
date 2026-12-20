@@ -60,8 +60,8 @@ final class PlaybackHttpBridge {
         // 打一行日志。这面墙最容易出的问题不是「拦错了」，而是「悄悄拦了」——
         // 用户看到的是播放层取不到地址，日志里什么都没有，只能去猜配置。
         UserSource.log(next.isEmpty()
-                ? "播放层出口：这个源没有声明 http.hosts，一律拒绝"
-                : "播放层出口 " + next.size() + " 个域名：" + next);
+                ? "JS http 指令未启用（未声明 http.hosts），不影响 Spider 和播放器取流"
+                : "JS http 指令已启用，允许 " + next.size() + " 个域名");
     }
 
     /**

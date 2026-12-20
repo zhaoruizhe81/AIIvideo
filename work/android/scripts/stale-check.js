@@ -29,9 +29,9 @@ function fixture() {
     loadLibrary:() => new Promise(noop), netCoolingDown:() => false,
     renderSkeleton:() => frames.push('骨架'), renderError:(_,route) => errors.push(route),
     toast:text => notices.push(text), feedPlayer:{open:(_,ep) => plays.push(ep)},
-    api(action,args) {
+    api(action,args,timeout,priority) {
       if (action === 'episode-progress') return Promise.resolve([]);
-      return new Promise((resolve,reject) => calls.push({action,args,resolve,reject}));
+      return new Promise((resolve,reject) => calls.push({action,args,priority,resolve,reject}));
     }});
   w.window = w;
   for (const file of ['feed-player.js','app-cache.js','app-catalog.js','app-nav.js','app-detail.js']) {
@@ -51,6 +51,7 @@ async function catalogs() {
     stale(key,make('旧'));
     const pending = open(w);
     assert.deepEqual(frames,['旧']);
+    assert.equal(calls[0].priority,'background');
     calls[0].reject(new Error('离线'));
     await pending;
     const empty = open(w);
@@ -69,6 +70,7 @@ async function catalogs() {
     assert.equal(calls.length,4);
     const cold = fixture();
     const first = open(cold.w);
+    assert.equal(cold.calls[0].priority,'normal');
     cold.calls[0].reject(new Error('断开'));
     await first;
     assert.deepEqual(cold.errors,[key.split(':')[0]]);
@@ -87,10 +89,24 @@ async function catalogs() {
 }
 
 async function details() {
+  {
+    const {w,calls} = fixture();
+    const old = w.fetchDetail('007','background');
+    const current = w.fetchDetail('007');
+    assert.equal(w.fetchDetail('007'),current);
+    assert.equal(w.fetchDetail('007','background'),current);
+    assert.deepEqual(calls.map(c => c.priority),['background','interactive']);
+    calls[1].resolve(detail(1,2));
+    await current;
+    calls[0].resolve(detail(1));
+    await assert.rejects(old,/过期/);
+    assert.equal(w.readCache('detail:007').data.episodes.length,2);
+  }
   for (const episode of [2,3]) {
     const {w,stale,calls,frames,plays,errors,notices} = fixture();
     stale('detail:007',detail(1,2));
     const resume = w.resumeEpisode('007',episode,false);
+    assert.equal(calls[0].priority,episode === 2 ? 'background' : 'interactive');
     assert.equal(frames[0],'1,2');
     assert.deepEqual(plays,episode === 2 ? [2] : []);
     calls[0].reject(new Error('连接中断'));

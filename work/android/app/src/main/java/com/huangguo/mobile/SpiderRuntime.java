@@ -248,6 +248,13 @@ final class SpiderRuntime {
         /** 成功时的 payload；失败时留在 {@link #error}。 */
         JSONObject result;
         String error;
+        volatile int proxyStatus;
+
+        // 有些脚本会捕获线路异常并返回二阶段解析标记。保留本次代理诊断，等所有候选失败再提示。
+        static void annotatePlay(JSONObject result, int status) throws org.json.JSONException {
+            result.remove("__proxyStatus");
+            if (status != 0) result.put("__proxyStatus", status);
+        }
 
         Session(String cap, String spiderSource, String argsJson, long timeoutMs, long gen,
                 JSONObject cannedPages, CatalogBudget catalog) {
@@ -468,7 +475,9 @@ final class SpiderRuntime {
                 if (s.shieldUrl != null) throw new ShieldSignal(s.shieldUrl, s.error);
                 throw new IOException(s.error);
             }
-            return s.result == null ? new JSONObject() : s.result;
+            JSONObject result = s.result == null ? new JSONObject() : s.result;
+            if ("play".equals(s.cap)) Session.annotatePlay(result, s.proxyStatus);
+            return result;
         } finally {
             // s 可能为 null：世代检查没过时根本没建 Session。
             if (s != null) {
@@ -724,6 +733,8 @@ final class SpiderRuntime {
                     + " ms=" + (System.currentTimeMillis() - began));
             return out;
         } catch (IOException e) {
+            int status = AiiHttp.proxyStatus(e);
+            if (status != 0 && "play".equals(s.cap)) s.proxyStatus = status;
             Log.w(TAG, "op=net host=" + host + " ms=" + (System.currentTimeMillis() - began)
                     + " fail=" + e.getClass().getSimpleName());
             throw e;
@@ -846,7 +857,7 @@ final class SpiderRuntime {
                 if (s.catalog != null && (s.catalog.remainingMs() == 0 || e instanceof InterruptedException
                         || e instanceof java.util.concurrent.TimeoutException)) {
                     for (Future<?> pending : futures) pending.cancel(true);
-                    throw CatalogBudget.timeout();
+                    throw s.catalog.expired();
                 }
                 // 等不到（或等待被打断）就把任务取消掉：池子一共 8 条线程，
                 // 只放弃等待不 cancel 的话，僵尸任务会把池占满，拖死后续整批请求。
@@ -1277,6 +1288,7 @@ final class SpiderRuntime {
 
     /** {@code spider 超时（15s）}。契约 §三 逐字要求的一句话。 */
     private static String timeoutMessage(Session s) {
+        if (s.catalog != null && s.catalog.isPlayback()) return CatalogBudget.PLAYBACK_TIMEOUT;
         long seconds = Math.max(1L, Math.round(s.timeoutMs / 1000.0));
         return "spider 超时（" + seconds + "s）";
     }

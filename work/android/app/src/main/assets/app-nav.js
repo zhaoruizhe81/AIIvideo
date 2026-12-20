@@ -40,7 +40,7 @@ async function runCategoryWarmup() {
       if (!active()) return;
       requested = true;
       try {
-        const data = await api('category', { id, page: 1 });
+        const data = await api('category', { id, page: 1 }, undefined, 'background');
         if (!active() || !asArray(data?.items).length) return;
         writeCache(cacheKey, data);
       } catch (error) {
@@ -164,7 +164,7 @@ async function goHome() {
   }
   let fresh;
   try {
-    fresh = await api('home');
+    fresh = await api('home', {}, undefined, state.home ? 'background' : 'normal');
     if (!active()) return;
     if (homeItems(state.home).length && !homeItems(fresh).length) throw new Error('首页刷新为空');
   } catch (error) {
@@ -418,7 +418,7 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
   setNav(tab, true);
   let fresh;
   try {
-    fresh = await api('category', { id, page: 1 });
+    fresh = await api('category', { id, page: 1 }, undefined, initialCount ? 'background' : 'normal');
     if (!active()) return;
     if (initialCount && !asArray(fresh?.items).length) throw new Error('分类刷新为空');
   } catch (error) {
@@ -533,16 +533,17 @@ function sourceItem(id) {
   return candidates.find(item => String(item.id) === String(id)) || { id, title: `剧集 ${id}` };
 }
 
-function fetchDetail(id) {
+function fetchDetail(id, priority = 'interactive') {
   const key = String(id);
   const source = window.HG_SOURCE_KEY, scope = window.HG_CACHE_SCOPE;
   const pending = detailInflight.get(key);
-  if (pending && pending.source === source && pending.scope === scope) return pending.promise;
-  const request = { source, scope };
+  if (pending && pending.source === source && pending.scope === scope
+      && (pending.priority === 'interactive' || priority === 'background')) return pending.promise;
+  const request = { source, scope, priority };
   const release = () => {
     if (detailInflight.get(key) === request) detailInflight.delete(key);
   };
-  request.promise = api('detail', { id }).then(fresh => {
+  request.promise = api('detail', { id }, undefined, priority).then(fresh => {
     if (detailInflight.get(key) !== request || source !== window.HG_SOURCE_KEY || scope !== window.HG_CACHE_SCOPE) {
       throw new Error('详情请求已过期');
     }
@@ -559,7 +560,7 @@ function fetchDetail(id) {
   return request.promise;
 }
 
-async function goDetail(id, trigger) {
+async function goDetail(id, trigger, requiredEpisode) {
   // 同 sourceItem：dataset 来的 id 是字符串，state.sourceItem.id 可能是数值，
   // 严格相等会让「详情页原位重试」对数值 id 永远不命中。
   if (state.route === 'detail' && String(state.sourceItem?.id ?? '') === String(id)) {
@@ -655,7 +656,8 @@ async function goDetail(id, trigger) {
   if (cachedEpisodes.length) readDetailProgress(id, queueDetailRender);
   readDetailMarks(id, queueDetailRender);
   try {
-    const fresh = await fetchDetail(id);
+    const canUseCache = cachedEpisodes.length && (requiredEpisode == null || cachedEpisodes.includes(Number(requiredEpisode)));
+    const fresh = await fetchDetail(id, canUseCache ? 'background' : 'interactive');
     if (currentDetail(id, token, source)) {
       // 只有「内容真的变了」才重建整页 DOM。
       //

@@ -10,13 +10,13 @@
  */
 'use strict';
 
-async function fetchApi(path, deadline) {
+async function fetchApi(path, deadline, priority) {
   // WebView fetch 会附带 Origin: appassets.androidplatform.net；真机实测该头会让
   // API 入口连接超时。借用现有 detail 桥传入受控 /api/ 路径，由 Java 原生请求。
   const started = Date.now();
   try {
     const timeoutMs = deadline ? remainingBudget(deadline) : undefined;
-    const body = await bridgeCall('detail', { id: path, timeoutMs }, timeoutMs);
+    const body = await bridgeCall('detail', { id: path, timeoutMs, priority }, timeoutMs);
     const payload = typeof body === 'string' ? JSON.parse(body) : body;
     if (payload && payload.status === 0) throw new Error(payload.msg || '接口返回错误');
     // 信封名也是配置（web.shapes.envelope）。缺省 'data'；配成空串表示
@@ -36,8 +36,8 @@ async function fetchApi(path, deadline) {
   }
 }
 
-async function callApi(action, args, deadline) {
-  const raw = await fetchApi(shape.apiPathFor(action, args), deadline);
+async function callApi(action, args, deadline, priority) {
+  const raw = await fetchApi(shape.apiPathFor(action, args), deadline, priority);
   if (action === 'home') return shape.adaptHome(raw);
   if (action === 'detail') return shape.adaptDetail(raw);
   if (action === 'episode') return shape.adaptEpisode(raw);

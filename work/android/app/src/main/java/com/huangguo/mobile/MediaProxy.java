@@ -103,21 +103,36 @@ public final class MediaProxy {
      * 超时给得比一般请求长：一集 90 MB，虽然每次只取一个 Range，但播放途中
      * 连着取的时候别让读超时把连接掐了。
      */
-    private static final OkHttpClient MEDIA = new OkHttpClient.Builder()
+    private static OkHttpClient newClient() {
+        return new OkHttpClient.Builder()
             .protocols(Collections.singletonList(Protocol.HTTP_1_1))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .proxySelector(new RelayRoutes())
             .build();
+    }
 
-    // 播放中继允许长时间等待上游数据，沿用相同的系统网络设置。
-    private static final OkHttpClient RELAY = MEDIA.newBuilder()
-            .readTimeout(120, TimeUnit.SECONDS)
-            .writeTimeout(0, TimeUnit.MILLISECONDS)
-            .build();
+    private static volatile OkHttpClient media = newClient();
 
-    static OkHttpClient relayClient() {
-        return RELAY;
+    private static SiteProfile relayProfile;
+    private static OkHttpClient relay;
+
+    static synchronized void networkChanged() {
+        OkHttpClient previous = media;
+        media = newClient();
+        relayProfile = null;
+        relay = null;
+        previous.connectionPool().evictAll();
+    }
+
+    static synchronized OkHttpClient relayClient(SiteProfile profile) {
+        // 同一部片的分片必须共享 DNS 实例，否则 OkHttp 无法复用上游连接。
+        if (relay == null || profile != relayProfile) {
+            relayProfile = profile;
+            relay = media.newBuilder().dns(AiiHttpDns.dns(profile)).build();
+        }
+        return relay;
     }
 
     /**
@@ -139,7 +154,7 @@ public final class MediaProxy {
             // 媒体栈要求原样字节（identity;q=1, *;q=0），转过去。
             builder.header("Accept-Encoding", "identity");
 
-            response = MEDIA.newCall(builder.build()).execute();
+            response = media.newCall(builder.build()).execute();
             ResponseBody body = response.body();
             if (body == null) {
                 response.close();

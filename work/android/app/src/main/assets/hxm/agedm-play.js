@@ -36,7 +36,7 @@
       + h.slice(8, 10).join('') + '-' + h.slice(10, 16).join('')).toUpperCase();
   }
 
-  async function pageVars(token, tries, note) {
+  async function pageVars(token, tries, note, remaining) {
     const total = tries || 6;
     // ── 为什么要有总预算 ──────────────────────────────────────────────
     // Java 那边单次请求的读写超时是 15 秒，而这里最多重试 6 次 —— 光算次数的话
@@ -51,7 +51,7 @@
       if (i > 0 && Date.now() - started > BUDGET) break;
       if (note) note('取播放页… ' + (i + 1) + '/' + total);
       // token 自带 %2F，原样拼进地址
-      const html = await window.HG_HTTP.get(JX + '/vip/?url=' + token);
+      const html = await window.HG_HTTP.get(JX + '/vip/?url=' + token, remaining);
       const gv = k => {
         const m = html.match(new RegExp('var\\s+' + k + '\\s*=\\s*"([^"]*)"'));
         return m ? m[1] : '';
@@ -69,7 +69,7 @@
         return { Vurl, Time: gv('Time'), Version: gv('Version'), ids };
       }
       last = Vurl;
-      await new Promise(r => setTimeout(r, 700));
+      await new Promise(r => setTimeout(r, remaining ? Math.min(700, remaining()) : 700));
     }
     throw new Error('播放页没给出有效会话参数（Vurl 长度 ' + (last ? last.length : 0) + '）');
   }
@@ -84,11 +84,11 @@
     return new TextDecoder().decode(pt);
   }
 
-  async function resolve(token, onStep) {
+  async function resolve(token, onStep, remaining) {
     const note = onStep || function () {};
     if (!token || token.indexOf('age_') !== 0) throw new Error('不是 age_ 开头的播放密文');
 
-    const pv = await pageVars(token, 6, note);
+    const pv = await pageVars(token, 6, note, remaining);
 
     note('算签名…');
     const Params = await window.HG_HXM.encrypt(JSON.stringify({
@@ -106,7 +106,7 @@
       'Accept': 'application/json, text/javascript, */*; q=0.01',
       'Video-Parse-Sign': sign, 'Video-Parse-Time': pv.Time,
       'Video-Parse-Uuid': id, 'Video-Parse-Version': pv.Version
-    });
+    }, remaining);
     let body;
     try { body = JSON.parse(raw); } catch (e) { throw new Error('解析接口返回的不是 JSON：' + String(raw).slice(0, 80)); }
 
@@ -170,7 +170,7 @@
    * 逐条试的代价是多花几秒，所以线路名和序号要报出去：用户看到「线路 ffm3u8
    * （2/5）」，就知道这不是卡死，是在一个个试。
    */
-  async function resolveAny(lines, onStep) {
+  async function resolveAny(lines, onStep, remaining) {
     const note = onStep || function () {};
     if (!lines || !lines.length) throw new Error('这部剧没有任何线路能给播放密文');
     let last = '';
@@ -181,8 +181,9 @@
       if (!token) continue;                       // 这条线路没拿到密文，试下一条
       if (lines.length > 1) note('线路 ' + name + '（' + (i + 1) + '/' + lines.length + '）');
       try {
-        return await resolve(token, note);
+        return await resolve(token, note, remaining);
       } catch (e) {
+        if (remaining) remaining();
         last = (e && e.message) ? e.message : String(e);
         if (i + 1 < lines.length) note('『' + name + '』不行，换下一条…');
       }

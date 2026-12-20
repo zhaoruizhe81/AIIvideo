@@ -7,6 +7,116 @@ const path = require('node:path');
 const file = path.join(process.argv[2] || path.join(__dirname, '../app/src/main/assets'), 'feed-player.js');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+// 真实页面入口、假源和假时钟。只模拟桥回包，所有网络调用都留在进程内。
+async function checkPlaybackDeadline() {
+  const id = 'fake', ep = 1, calls = [], timers = new Map(), opened = [];
+  let now = 50000, next = 0, reply, finishLate;
+  const window = { HG_SOURCE_KEY:'fake', HG_SITE:{spider:'fake'}, HGModel:{fromBridge:x => x} };
+  const bridgeCall = window.HG_BRIDGE = async (action, args, ms) => {
+    calls.push([args.cap || action, args.priority, ms]);
+    assert.equal(args.timeoutMs, ms);
+    return reply(action, args);
+  };
+  const state = {detail:{id, episodes:[{number:ep}]}};
+  const context = vm.createContext({
+    window, state, URL, asArray:x => Array.isArray(x) ? x : [], bridgeCall, contentReady:null,
+    shape:{apiPathFor:() => '/api/fake', envelopeKey:() => '', adaptEpisode:x => x},
+    performance:{now:() => now}, Date:{now:() => now}, console:{log(){}},
+    setTimeout(fn, ms) { timers.set(++next, {fn, at:now+ms}); return next; },
+    clearTimeout(key) { timers.delete(key); },
+    localStorage:{getItem:() => null, setItem() {}}, document:{querySelector:() => null}
+  });
+  for (const name of ['feed-player.js','app-data.js','app-api.js','app-playback.js','hxm/http.js','hxm/agedm-play.js']) {
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(file), name), 'utf8'), context, {filename:name});
+  }
+  async function advance(ms) {
+    now += ms;
+    for (const [key, {fn, at}] of timers) if (at <= now) { timers.delete(key); fn(); }
+    await tick();
+  }
+  const retry = {}, content = {querySelector:s => s === '[data-play-retry]' ? retry : null};
+  window.HG_PLAYER.command = async cmd => opened.push(cmd);
+  const player = window.HGFeedPlayer.create({state, content, api:context.api, asArray:x => x, bridgeCall:async () => null});
+  const poll = () => window.__hgNativeEpisode(id, ep);
+  const key = window.HGFeedPlayer.episodeKey(id, ep);
+  const marker = 'agedm-wasm:age_fake';
+  reply = (action, args) => {
+    if (args.cap === '__meta') { now += 2300; return {caps:['play','detail']}; }
+    if (args.cap === 'play') { now += 9100; return {lines:[{url:marker},{url:marker}]}; }
+    if (action === 'http' && calls.length === 3) return {ok:true, body:''};
+    return new Promise(resolve => { finishLate = resolve; });
+  };
+  player.open(id, ep); await tick();
+  assert.equal(poll(), '');
+  await advance(700);
+  assert.deepEqual(calls, [['__meta','playback',8000],['play','playback',12700],
+    ['http','playback',3600],['http','playback',2900]]);
+  await advance(2899);
+  assert.equal(poll(), '');
+  await advance(1);
+  assert.match(content.innerHTML, /播放地址解析超时/);
+  assert.equal(JSON.stringify(poll()), '{"error":"timeout"}');
+  assert.equal(window.__hgNativeEpsBusy[key], undefined);
+  assert.equal(context.catalogState().failures, 0);
+  assert.equal(timers.size, 0);
+  finishLate({ok:false, error:'假源迟到'}); await tick();
+  assert.equal(calls.length, 4);
+  assert.equal(opened.length, 0);
+  assert.equal(window.HGFeedPlayer.recallEpisode(key), null);
+
+  reply = () => { throw Error('Unexpected response code for CONNECT: 501'); };
+  retry.onclick(); await tick();
+  assert.match(content.innerHTML, /代理不支持 HTTPS/);
+  assert.equal(poll().error, 'proxy');
+  assert.equal(timers.size, 0);
+
+  reply = () => ({__proxyStatus:501, state:'declined', lines:[{url:marker}]});
+  const oldResolver = window.HG_AGEDM_PLAY;
+  window.HG_AGEDM_PLAY = {resolveAny:async () => { throw Error('备用线路也失败'); }};
+  retry.onclick(); await tick();
+  assert.match(content.innerHTML, /代理不支持 HTTPS/);
+  assert.equal(poll().error, 'proxy');
+  window.HG_AGEDM_PLAY = oldResolver;
+  reply = () => ({__proxyStatus:501, url:'https://fake.invalid/1.mp4'});
+  retry.onclick(); await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(poll().url, 'https://fake.invalid/1.mp4');
+  assert.equal(window.__hgNativeEpsFailed[key], undefined);
+  assert.deepEqual(calls.at(-1), ['play','playback',15000]);
+  assert.equal(timers.size, 0);
+
+  reply = () => { throw Error('请求超时'); };
+  for (let i=0; i<2; i++) await assert.rejects(context.api('episode', {id, episode:ep}), /播放地址解析超时/);
+  assert.equal(context.netCoolingDown(), false);
+  for (let i=0; i<2; i++) await assert.rejects(context.api('detail', {id}), /超时/);
+  assert.equal(context.netCoolingDown(), true);
+  window.HG_SITE = {};
+  reply = () => ({url:'https://fake.invalid/rest.mp4'});
+  assert.equal((await context.api('episode', {id, episode:2})).url, 'https://fake.invalid/rest.mp4');
+  assert.deepEqual(calls.at(-1), ['detail','playback',15000]);
+  assert.equal(context.netCoolingDown(), true);
+
+  // 桥返回成功也可能已过期，例如页面线程繁忙导致超时回调晚于桥回包。
+  window.__hgForgetEpisode(id, ep);
+  reply = () => { now += 15001; return {url:'https://fake.invalid/late.mp4'}; };
+  assert.equal(poll(), ''); await tick();
+  assert.equal(poll().error, 'timeout');
+  assert.equal(window.HGFeedPlayer.recallEpisode(key), null);
+  assert.equal(timers.size, 0);
+
+  // 启动尚未就绪就排队的请求，到期之后不得补发。
+  let ready;
+  context.contentReady = new Promise(resolve => { ready = resolve; });
+  const before = calls.length;
+  window.__hgForgetEpisode(id, ep);
+  assert.equal(poll(), '');
+  await advance(15000);
+  assert.equal(poll().error, 'timeout');
+  ready(); await tick();
+  assert.equal(calls.length, before);
+  assert.equal(timers.size, 0);
+}
+
 async function checkNativeEpisodeLines() {
   const id = '示例_A-1';
   const main = ep => `https://media.invalid/${ep}.mp4`;
@@ -25,7 +135,8 @@ async function checkNativeEpisodeLines() {
   };
   function load() {
     const window = { HG_SOURCE_KEY: 'test-source' };
-    const context = vm.createContext({ window, api, URL, document:{querySelector:() => null}, Date:{now:() => now}, localStorage: {
+    const context = vm.createContext({ window, api, URL, performance, setTimeout, clearTimeout,
+      document:{querySelector:() => null}, Date:{now:() => now}, localStorage: {
       getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key)
     }});
@@ -81,7 +192,8 @@ async function checkNativeEpisodeLines() {
   respond = () => ({url:invalid[0], lines:invalid.map(url => ({url}))});
   assert.equal(window.__hgNativeEpisode(id, 2), '');
   await tick();
-  assert.equal(window.__hgNativeEpsFailed[key], now);
+  assert.equal(window.__hgNativeEpsFailed[key].at, now);
+  assert.equal(window.__hgNativeEpsFailed[key].timeout, false);
   assert.equal(window.__hgNativeEpisode(id, 2), '');
   assert.equal(calls.length, 6);
   forget();
@@ -190,7 +302,7 @@ async function run() {
     last:async () => ({session}),
     command:async cmd => opened.push(JSON.parse(decodeURIComponent(cmd.split('payload=')[1])))
   }};
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {window, console, URL,
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {window, console, URL, performance, setTimeout, clearTimeout,
     document:{querySelector:() => null}, localStorage:{getItem:key => {
       assert.notEqual(key, 'hgpref:progress'); return null;
     }, setItem:() => {}}
@@ -238,6 +350,7 @@ async function run() {
   assert.equal(window.HGFeedPlayer.recallEpisode(otherKey), null);
   await checkPlaybackFailure(window, opened);
   await checkNativeEpisodeLines();
-  console.log('本地续播、播放失败重试、返回取消、刷视频、字符串 ID、逐集备用线路、缓存过期和异步失效检查通过');
+  await checkPlaybackDeadline();
+  console.log('本地续播、播放失败重试、返回取消、刷视频、逐集缓存、播放总时限、AGE 二阶段及目录隔离检查通过');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

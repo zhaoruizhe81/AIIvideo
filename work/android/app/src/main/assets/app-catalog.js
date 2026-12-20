@@ -126,7 +126,7 @@ async function reconcileCards(items, onPatched) {
 
   const token = routeToken, source = window.HG_SOURCE_KEY;
   const active = () => token === routeToken && source === window.HG_SOURCE_KEY;
-  const deadline = performance.now() + 8000;
+  const deadline = performance.now() + 2500;
   let fixed = [];
   if (spiderIdOf()) {
     const spiderId = spiderIdOf();
@@ -135,12 +135,12 @@ async function reconcileCards(items, onPatched) {
     // 能力集里有没有这个函数，才是这件事本身。
     if (reconcileUnsupported.has(spiderId)) return;
     try {
-      const info = await spiderMetaOf(spiderId, deadline);
+      const info = await spiderMetaOf(spiderId, deadline, 'background');
       if (!active() || netCoolingDown() || document.hidden) return;
       if (info.caps.length && info.caps.indexOf('reconcile') < 0) return;
       const timeoutMs = remainingBudget(deadline);
       const payload = await bridgeCall('spider', {
-        op: 'call', id: spiderId, cap: 'reconcile', args: { ids: missing }, timeoutMs
+        op: 'call', id: spiderId, cap: 'reconcile', args: { ids: missing }, timeoutMs, priority: 'background'
       }, timeoutMs);
       fixed = asArray(payload && payload.items);
     } catch (error) {
@@ -157,7 +157,7 @@ async function reconcileCards(items, onPatched) {
     let data = null;
     try {
       const timeoutMs = remainingBudget(deadline);
-      const reply = await bridgeCall('detail', { id: '/api/reconcile?ids=' + encodeURIComponent(missing.join(',')), timeoutMs }, timeoutMs);
+      const reply = await bridgeCall('detail', { id: '/api/reconcile?ids=' + encodeURIComponent(missing.join(',')), timeoutMs, priority: 'background' }, timeoutMs);
       const result = typeof reply === 'string' ? JSON.parse(reply) : reply;
       data = (result && (result.data || result)) || null;
     } catch (error) {

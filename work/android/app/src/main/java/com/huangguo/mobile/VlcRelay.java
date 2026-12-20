@@ -120,7 +120,27 @@ final class VlcRelay {
         return q >= 0 && s.indexOf("media_type=") > 0;
     }
 
-    /** 仅包装需要中继处理的播放地址，失败时由播放器使用原地址。 */
+    /** VLC 只取本机地址。外网请求由 OkHttp 按系统代理配置转发，包括普通 MP4。 */
+    static String playbackUrl(String original, RelayTrace trace) {
+        try {
+            VlcRelay relay = ensure();
+            String prefix = relay.prefix(trace);
+            String local = relayUrl(prefix, original);
+            log("stage=relay_open id=" + trace.id + " host=" + hostOf(original));
+            return local;
+        } catch (Exception error) {
+            trace.failed(error);
+            log("stage=relay_open id=" + trace.id + " error=" + error.getClass().getSimpleName());
+            // 禁止在中继启动失败时把远端地址交给无代理配置的解码器。
+            return "file:///dev/null";
+        }
+    }
+
+    private String prefix(RelayTrace trace) {
+        return "http://127.0.0.1:" + port + PATH + "?" + (trace == null ? "" : "r=" + trace.id + "&") + "u=";
+    }
+
+    /** 旧的选择性改写入口。播放器统一使用 playbackUrl。 */
     static String wrap(String originalUrl) {
         if (originalUrl == null || originalUrl.length() == 0) return null;
         // 本地回环地址不包一层：一是没意义，二是会绕出环来。
@@ -279,6 +299,9 @@ final class VlcRelay {
 
     private void serve(Socket client) {
         Response response = null;
+        RelayTrace trace = null;
+        String method = "-";
+        long start = System.nanoTime();
         // 上游这条 Call 要一直攥在手里：客户端断开/serve 提前结束时把它取消，
         // 别让上游连接和中继线程陪一个已死的客户端耗着（finally 里统一收口）。
         okhttp3.Call call = null;
@@ -298,7 +321,7 @@ final class VlcRelay {
                 writeSimple(out, 400, "Bad Request");
                 return;
             }
-            String method = parts[0];
+            method = parts[0];
             String target = parts[1];
 
             // 头部要读完，否则 next request 会错位；同时把 Range 留下来。
@@ -332,12 +355,14 @@ final class VlcRelay {
                 return;
             }
 
+            trace = RelayTrace.find(param(query, "r"));
+            if (trace != null) trace.accepted();
             if ("HEAD".equalsIgnoreCase(method)) {
-                // VLC 有时先探一次。发一个不带 body 的 GET 拿状态和长度。
                 Request.Builder probe = new Request.Builder().url(original).head();
                 applyHeaders(probe, headers, false, original);
-                call = MediaProxy.relayClient().newCall(probe.build());
+                call = MediaProxy.relayClient(sourceProfile).newCall(probe.build());
                 response = call.execute();
+                record(trace, method, response, start);
                 writeHead(out, response);
                 return;
             }
@@ -356,7 +381,7 @@ final class VlcRelay {
                 // 2026-10-19 真机：surrit.com 的 m3u8 在 WebView 里跨源 fetch 一律
                 // TypeError（没有 ACAO 头），而同一地址 okhttp 带上源声明的
                 // UA + Referer 是 200（Referer 那个 bug 修好之后才成立）。
-                if (serveFromWebView(out, original)) return;
+                if (serveFromWebView(out, original, trace)) return;
             }
 
             Request.Builder builder = new Request.Builder().url(original).get();
@@ -364,11 +389,9 @@ final class VlcRelay {
             // （真机实测 v4.ppqrrs.com 的 index.m3u8 被 VLC 带 Range 请求，回 206，
             //  于是剔广告那段整个被跳过 —— 列表原样透传）。
             applyHeaders(builder, headers, isPlaylistUrl(original) || disguised(original), original);
-            call = MediaProxy.relayClient().newCall(builder.build());
+            call = MediaProxy.relayClient(sourceProfile).newCall(builder.build());
             response = call.execute();
-            noteUpstream(response.code());
-            log("上游 " + response.code() + " " + response.protocol()
-                    + " " + shortUrl(original));
+            record(trace, method, response, start);
 
             // ── 播放列表必须改写，不管走哪条路 ─────────────────────────
             //
@@ -401,13 +424,12 @@ final class VlcRelay {
             boolean disguise = disguised(original);
             if (disguise && response.code() == 200 && response.body() != null) {
                 BufferedSource peek = response.body().source();
-                peek.request(1024);
-                byte[] head = peek.peek().readByteArray();
+                byte[] head = response.peekBody(1024).bytes();
                 boolean looksLikePlaylist = startsWith(head, "#EXTM3U");
                 if (looksLikePlaylist) {
                     byte[] data = response.body().bytes();
                     String text = new String(data, StandardCharsets.UTF_8);
-                    String rewritten = rewritePlaylist(text, original);
+                    String rewritten = rewritePlaylist(text, response.request().url().toString(), trace);
                     StringBuilder h2 = new StringBuilder(160);
                     h2.append("HTTP/1.1 200 OK\r\n");
                     h2.append("Content-Type: application/vnd.apple.mpegurl\r\n");
@@ -444,7 +466,7 @@ final class VlcRelay {
                 // 整块读进来改写再写回，不走流式。
                 byte[] data = response.body() == null ? new byte[0] : response.body().bytes();
                 String text = new String(data, StandardCharsets.UTF_8);
-                String rewritten = rewritePlaylist(text, original);
+                String rewritten = rewritePlaylist(text, response.request().url().toString(), trace);
                 String type = "application/vnd.apple.mpegurl";
                 StringBuilder head = new StringBuilder(160);
                 head.append("HTTP/1.1 200 OK\r\n");
@@ -475,13 +497,12 @@ final class VlcRelay {
                 out.flush();
             }
         } catch (Throwable e) {
-            // 用户播完退出、拖进度、VLC 主动断连都会走到这里，属于正常。
-            // 但取流本身挂掉也走这里，两者得能分开 —— 所以带上正在取的那个地址
-            // 和异常全名（ConnectionReset / SocketTimeout / SSLHandshake 各指向
-            // 完全不同的原因：上游掐了 / 网络不通 / Cloudflare 拦了）。
-            log("连接结束：" + e.getClass().getName()
-                    + (original == null ? "" : " @" + shortUrl(original))
-                    + (e.getMessage() == null ? "" : " " + e.getMessage()));
+            // 切集或拖动时下游会主动断开，不要把写回失败判成上游故障。
+            if (trace != null && (response == null || e instanceof java.net.SocketTimeoutException)) trace.failed(e);
+            int tunnel = AiiHttp.proxyStatus(e);
+            log("stage=relay_" + (response == null ? "connect" : "transfer")
+                    + (tunnel == 0 ? "" : " proxyStatus=" + tunnel) + " id="
+                    + (trace == null ? "-" : trace.id) + " method=" + method + " error=" + e.getClass().getSimpleName());
         } finally {
             // 客户端断开（拖进度/退出）会以异常收场 —— 这时上游那条 Call 多半还
             // 阻塞在读/写上（写不受客户端 SO_TIMEOUT 约束）。serve 既然到头了就
@@ -513,14 +534,14 @@ final class VlcRelay {
      * 照抄 {@code image/jpeg} 它会去当图片处理。所以自己判：文本里以
      * {@code #EXTM3U} 开头就是播放列表，其余按 MPEG-TS 给。
      */
-    private boolean serveFromWebView(OutputStream out, String original) throws IOException {
+    private boolean serveFromWebView(OutputStream out, String original, RelayTrace trace) throws IOException {
         byte[] data;
         try {
             data = SiteFetchWebView.fetchBytes(original);
         } catch (Throwable e) {
             // 不写 502：调用方还有 okhttp 那条路。真正两条都挂了才回错。
             log("WebView 取流失败，回退 okhttp @" + shortUrl(original) + " "
-                    + e.getClass().getSimpleName() + " " + e.getMessage());
+                    + e.getClass().getSimpleName());
             return false;
         }
 
@@ -529,12 +550,13 @@ final class VlcRelay {
         String type;
         if (playlist) {
             String text = new String(data, StandardCharsets.UTF_8);
-            body = rewritePlaylist(text, original).getBytes(StandardCharsets.UTF_8);
+            body = rewritePlaylist(text, original, trace).getBytes(StandardCharsets.UTF_8);
             type = "application/vnd.apple.mpegurl";
         } else {
             type = "video/mp2t";
         }
 
+        if (trace != null) trace.response(200);
         StringBuilder head = new StringBuilder(160);
         head.append("HTTP/1.1 200 OK\r\n");
         head.append("Content-Type: ").append(type).append("\r\n");
@@ -564,8 +586,8 @@ final class VlcRelay {
      * <p>注释行（{@code #} 开头）原样留着 —— 包括 {@code #EXT-X-TOKEN}，
      * VLC 不认识的标签会忽略，改了反而可能让分片对不上。
      */
-    private String rewritePlaylist(String text, String baseAbs) {
-        String prefix = "http://127.0.0.1:" + port + PATH + "?u=";
+    private String rewritePlaylist(String text, String baseAbs, RelayTrace trace) {
+        String prefix = prefix(trace);
         String[] ads = stripAdRuns(text, baseAbs);
         if (!"0".equals(ads[1])) {
             log("剔掉广告分段 " + ads[1] + " 段共 " + ads[2] + " 秒 @" + shortUrl(baseAbs)
@@ -573,7 +595,7 @@ final class VlcRelay {
         } else {
             log("播放列表结构 @" + shortUrl(baseAbs) + "｜" + ads[3]);
         }
-        String[] out = rewriteM3u8Smart(ads[0], baseAbs, prefix);
+        String[] out = rewriteM3u8(ads[0], baseAbs, prefix);
         log("播放列表改写 " + out[1] + " 条 @" + shortUrl(baseAbs));
         return out[0];
     }
@@ -1223,38 +1245,16 @@ final class VlcRelay {
         }
     }
 
-    /** 日志里的地址：去掉 query（可能带签名），只留主机 + 路径尾巴。 */
+    /** 路径和查询串都可能携带临时凭据。 */
     private static String shortUrl(String url) {
-        if (url == null) return "";
-        int q = url.indexOf('?');
-        String s = q > 0 ? url.substring(0, q) : url;
-        return s.length() <= 140 ? s : s.substring(0, 60) + "…" + s.substring(s.length() - 70);
+        return hostOf(url);
     }
 
-    // ── 上游状态码快照：给播放器说人话用 ───────────────────────────────
-
-    /**
-     * 最近一次上游返回的状态码 + 时间。
-     *
-     * <p>播放器只会拿到 VLC 的 {@code EncounteredError}，它自己分不清「地址没了」
-     * 和「编码解不开」。可真机上这两件事该说的话完全不同：前者是源站数据坏了，
-     * 换一集就好；后者才是播放器的问题。中继是唯一知道上游回了什么的地方，
-     * 于是由它留一个 15 秒内有效的快照，播放器报错时来问一句。
-     */
-    private static volatile int lastUpstreamCode = 0;
-    private static volatile long lastUpstreamAt = 0;
-
-    private static void noteUpstream(int code) {
-        lastUpstreamCode = code;
-        lastUpstreamAt = System.currentTimeMillis();
-    }
-
-    /** 15 秒内刚发生过的非 2xx，返回状态码；否则 0。 */
-    static int recentUpstreamFailure() {
-        if (lastUpstreamCode < 200 || lastUpstreamCode >= 300) {
-            return System.currentTimeMillis() - lastUpstreamAt < 15_000 ? lastUpstreamCode : 0;
-        }
-        return 0;
+    private static void record(RelayTrace trace, String method, Response response, long start) {
+        if (trace != null) trace.response(response.code());
+        log("stage=relay_headers id=" + (trace == null ? "-" : trace.id) + " method=" + method
+                + " host=" + response.request().url().host() + " status=" + response.code()
+                + " ms=" + (System.nanoTime() - start) / 1_000_000L);
     }
 
     private static void log(String message) {

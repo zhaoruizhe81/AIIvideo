@@ -7,7 +7,9 @@ import java.net.InetAddress;
 import java.net.Proxy;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
+import okhttp3.ConnectionPool;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -56,6 +58,10 @@ public final class AiiHttp {
 
     private static final int CONNECT_TIMEOUT = 8;
     private static final int READ_TIMEOUT = 15;
+    private static final int RETRY_BACKOFF_MS = 120;
+    private static final int MIN_RETRY_MS = 1000;
+    // 超时取消、关闭旧连接和线程调度也会耗时，避免刚退避完就错过最小窗口。
+    private static final int RETRY_RESERVE_MS = 1500;
     private static volatile Context appContext;
 
     // ── 对外入口 ──────────────────────────────────────────────────────
@@ -103,6 +109,8 @@ public final class AiiHttp {
 
     /** 真正的网络取数。get() 负责分流、预热命中、然后调它。 */
     private static byte[] fetchUncached(String url, String userFacingPath, SiteProfile profile) throws Exception {
+        // 目录请求只走一次统一的重试策略，避免叠加下面的封面降级。
+        if (CatalogBudget.current() != null) return getRaw(url, null, 0, profile, null);
         log("GET " + hostOfUrl(url));
         Exception first = null;
         try {
@@ -137,8 +145,6 @@ public final class AiiHttp {
                 if (first == null) first = e;
                 if (last || !isStreamBreak(e)) throw e;
                 try {
-                    CatalogBudget budget = CatalogBudget.current();
-                    if (budget != null && budget.requireMs() <= 120) throw e;
                     Thread.sleep(120);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
@@ -186,15 +192,12 @@ public final class AiiHttp {
                     .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                     .build();
         }
-        // h2 被中途掐断就降级 h1 重试一次 —— 和 fetchUncached 同一条规矩。
         try {
             return getWith(http, url, headers, profile, cookieOut);
         } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
+            if (CatalogBudget.current() != null || !isStreamBreak(e)) throw e;
             log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             OkHttpClient h1 = http.newBuilder()
-                    .connectTimeout(http.connectTimeoutMillis(), TimeUnit.MILLISECONDS)
-                    .readTimeout(http.readTimeoutMillis(), TimeUnit.MILLISECONDS)
                     .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
                     .build();
             return getWith(h1, url, headers, profile, cookieOut);
@@ -202,17 +205,19 @@ public final class AiiHttp {
     }
 
     private static byte[] getWith(OkHttpClient http, String url, java.util.Map<String, String> headers,
-                                  SiteProfile profile, java.util.Map<String, String> cookieOut) throws Exception {
+                                  SiteProfile profile, java.util.Map<String, String> cookieOut) throws IOException {
         Request.Builder builder = new Request.Builder().url(url);
         applyHeaders(builder, profile, url);
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
         // 不要压缩。这条链路本来就慢，多一次解压不值当，也让响应体大小可预期。
-        builder.header("Accept-Encoding", "identity");
+        Request request = builder.header("Accept-Encoding", "identity").build();
         try {
-            return rawWith(http, builder.build(), url, cookieOut);
-        } catch (java.io.IOException error) {
+            CatalogBudget budget = CatalogBudget.current();
+            return budget == null ? rawWith(http, request, url, cookieOut)
+                    : catalogRequest(http, request, url, cookieOut, budget);
+        } catch (IOException error) {
             throw withRedirectHint(error);
         }
     }
@@ -250,7 +255,7 @@ public final class AiiHttp {
         if (profile == null || appContext == null) return;
         AiiHttpCache.warmup(profile, new AiiHttpCache.Fetcher() {
             @Override public byte[] fetch(String url, SiteProfile p) throws Exception {
-                return CatalogBudget.start(0).run(() -> fetchUncached(url, hostOfUrl(url), p));
+                return CatalogBudget.start(0, true).run(() -> fetchUncached(url, hostOfUrl(url), p));
             }
         });
     }
@@ -263,8 +268,13 @@ public final class AiiHttp {
      */
     public static void resetForSourceChange() {
         int[] cleared = AiiHttpCache.reset();
-        CLIENTS.clear();
+        clearConnections();
         log("换源：清掉预热 " + cleared[1] + " 条、在飞 " + cleared[0] + " 条，连接池作废");
+    }
+
+    static synchronized void clearConnections() {
+        for (OkHttpClient client : CLIENTS.values()) client.connectionPool().evictAll();
+        CLIENTS.clear();
     }
 
     /**
@@ -359,17 +369,56 @@ public final class AiiHttp {
     }
 
     public static byte[] getRaw(String url, int timeoutSeconds) throws Exception {
-        log("GET " + hostOfUrl(url));
-        Request request = new Request.Builder()
-                .url(url)
-                .header("Accept-Encoding", "identity")
-                .build();
+        return getRaw(url, null, timeoutSeconds);
+    }
+
+    /** 只供原有降级入口使用。钉死 IP、探针和 Range 仍直接调用 rawWith。 */
+    private static byte[] rawWithFallback(OkHttpClient http, Request request, String url,
+                                          java.util.Map<String, String> cookieOut,
+                                          Supplier<OkHttpClient> legacyHttp1) throws IOException {
+        CatalogBudget budget = CatalogBudget.current();
+        if (budget == null) {
+            try {
+                return rawWith(http, request, url, cookieOut);
+            } catch (IOException e) {
+                if (!isStreamBreak(e)) throw e;
+                log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
+                return rawWith(legacyHttp1.get(), request, url, cookieOut);
+            }
+        }
+
+        return catalogRequest(http, request, url, cookieOut, budget);
+    }
+
+    private static byte[] catalogRequest(OkHttpClient http, Request request, String url,
+                                         java.util.Map<String, String> cookieOut, CatalogBudget budget) throws IOException {
+        if (budget.isBackground() || !"GET".equals(request.method())) {
+            return catalogAttempt(http.newBuilder().retryOnConnectionFailure(false).build(),
+                    request, url, cookieOut, budget);
+        }
+        long left = budget.requireMs();
+        // 短预算优先留给首轮。时间充足时为重连预留退避、调度和至少一秒的请求窗口。
+        CatalogBudget first = left >= MIN_RETRY_MS + RETRY_RESERVE_MS
+                ? budget.withDeadline(budget.deadline - TimeUnit.MILLISECONDS.toNanos(RETRY_RESERVE_MS))
+                : budget;
         try {
-            return rawWith(plainClient(timeoutSeconds), request, url);
+            return catalogAttempt(http, request, url, cookieOut, first);
         } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(plainHttp1Client(timeoutSeconds), request, url);
+            if (!isStreamBreak(e) || budget.requireMs() < RETRY_BACKOFF_MS + MIN_RETRY_MS) throw e;
+            try {
+                Thread.sleep(RETRY_BACKOFF_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw budget.expired();
+            }
+            if (budget.requireMs() < MIN_RETRY_MS) throw e;
+            // newBuilder 默认共享旧池。只隔离本次重连，保留源 DNS 和拦截器，用完即关。
+            OkHttpClient fresh = http.newBuilder()
+                    .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
+                    .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
+                    .build();
+            log((budget.isPlayback() ? "播放解析" : "目录") + " GET 重试 HTTP/1.1 host=" + request.url().host());
+            return catalogAttempt(fresh, request, url, cookieOut, budget);
         }
     }
 
@@ -381,6 +430,11 @@ public final class AiiHttp {
                                   java.util.Map<String, String> cookieOut) throws IOException {
         CatalogBudget budget = CatalogBudget.current();
         if (budget == null) return read(http.newCall(request), cookieOut, url, null);
+        return catalogAttempt(http, request, url, cookieOut, budget);
+    }
+
+    private static byte[] catalogAttempt(OkHttpClient http, Request request, String url,
+                                         java.util.Map<String, String> cookieOut, CatalogBudget budget) throws IOException {
         budget.requireMs();
         NetworkTrace trace = new NetworkTrace(request);
         okhttp3.Call call = http.newBuilder().eventListener(trace).build().newCall(request);
@@ -396,7 +450,7 @@ public final class AiiHttp {
         } catch (Exception error) {
             call.cancel();
             trace.record(error);
-            if (error instanceof java.io.InterruptedIOException) throw CatalogBudget.timeout();
+            if (error instanceof java.io.InterruptedIOException) throw budget.expired();
             if (error instanceof IOException) throw (IOException) error;
             throw new IOException("内容请求失败", error);
         }
@@ -418,6 +472,20 @@ public final class AiiHttp {
         }
     }
 
+    private static final java.util.regex.Pattern CONNECT_CODE = java.util.regex.Pattern.compile(
+            "Unexpected response code for CONNECT: (\\d{3})\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    static int proxyStatus(Throwable error) {
+        for (int depth = 0; error != null && depth < 8; depth++, error = error.getCause()) {
+            String message = error.getMessage();
+            if (message == null) continue;
+            if (message.contains("Failed to authenticate with proxy")) return 407;
+            java.util.regex.Matcher match = CONNECT_CODE.matcher(message);
+            if (match.find()) return Integer.parseInt(match.group(1));
+        }
+        return 0;
+    }
+
     /** 只记录观测到的阶段。无响应的断流不能据此归因给服务端。 */
     static final class NetworkTrace extends okhttp3.EventListener {
         final long started = System.nanoTime();
@@ -430,7 +498,7 @@ public final class AiiHttp {
 
         @Override public void dnsStart(okhttp3.Call call, String name) { stage = "dns"; }
         @Override public void connectStart(okhttp3.Call call, java.net.InetSocketAddress address, Proxy proxy) {
-            stage = "connect";
+            stage = proxy.type() == Proxy.Type.DIRECT ? "connect" : "proxy_connect";
         }
         @Override public void secureConnectStart(okhttp3.Call call) { stage = "tls"; }
         @Override public void connectionAcquired(okhttp3.Call call, okhttp3.Connection connection) {
@@ -443,10 +511,12 @@ public final class AiiHttp {
         @Override public void requestBodyEnd(okhttp3.Call call, long count) { stage = "response_headers"; }
 
         String summary(Exception error) {
-            String result = error == null ? "ok" : status >= 500 ? "server_http"
+            int tunnel = proxyStatus(error);
+            String result = error == null ? "ok" : tunnel != 0 || status == 407 ? "proxy_rejected" : status >= 500 ? "server_http"
                     : status >= 400 ? "http_rejected" : error instanceof java.io.InterruptedIOException
                     ? "timeout" : isStreamBreak(error) ? "stream_break" : "transport";
             return "host=" + host + " protocol=" + protocol + " stage=" + stage + " status=" + status
+                    + (tunnel == 0 ? "" : " proxyStatus=" + tunnel)
                     + " result=" + result + " ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
                     + (error == null ? "" : " error=" + error.getClass().getSimpleName());
         }
@@ -482,19 +552,7 @@ public final class AiiHttp {
      * 带自定义头的朴素 GET。播放层解析要用它取播放页（对面按 User-Agent 分流）。
      */
     public static byte[] getRaw(String url, java.util.Map<String, String> headers, int timeoutSeconds) throws Exception {
-        Request.Builder builder = new Request.Builder().url(url).header("Accept-Encoding", "identity");
-        if (headers != null) {
-            for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
-        }
-        log("GET " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(plainClient(timeoutSeconds), request, url);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(plainHttp1Client(timeoutSeconds), request, url);
-        }
+        return getRaw(url, headers, timeoutSeconds, (java.util.Map<String, String>) null);
     }
 
     /**
@@ -510,14 +568,8 @@ public final class AiiHttp {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
         log("GET " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(plainClient(timeoutSeconds), request, url, cookieOut);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(plainHttp1Client(timeoutSeconds), request, url, cookieOut);
-        }
+        return rawWithFallback(plainClient(timeoutSeconds), builder.build(), url, cookieOut,
+                () -> plainHttp1Client(timeoutSeconds));
     }
 
     /**
@@ -529,22 +581,7 @@ public final class AiiHttp {
      */
     public static byte[] postFormRaw(String url, String formBody,
                                      java.util.Map<String, String> headers, int timeoutSeconds) throws Exception {
-        okhttp3.RequestBody payload = okhttp3.RequestBody.create(
-                formBody == null ? "" : formBody,
-                okhttp3.MediaType.parse("application/x-www-form-urlencoded; charset=UTF-8"));
-        Request.Builder builder = new Request.Builder().url(url).post(payload).header("Accept-Encoding", "identity");
-        if (headers != null) {
-            for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
-        }
-        log("POST " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(plainClient(timeoutSeconds), request, url);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(plainHttp1Client(timeoutSeconds), request, url);
-        }
+        return postFormRaw(url, formBody, headers, timeoutSeconds, null, null);
     }
 
     /**
@@ -572,14 +609,8 @@ public final class AiiHttp {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
         log("POST " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
-        }
+        return rawWithFallback(postClient(false, timeoutSeconds, profile), builder.build(), url, cookieOut,
+                () -> postClient(true, timeoutSeconds, profile));
     }
 
     /**
@@ -605,23 +636,7 @@ public final class AiiHttp {
      */
     public static byte[] postJsonRaw(String url, String json,
                                      java.util.Map<String, String> headers, int timeoutSeconds) throws Exception {
-        okhttp3.RequestBody payload = okhttp3.RequestBody.create(
-                json == null ? "{}" : json,
-                okhttp3.MediaType.parse("application/json; charset=UTF-8"));
-        Request.Builder builder = new Request.Builder().url(url).post(payload)
-                .header("Accept-Encoding", "identity");
-        if (headers != null) {
-            for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
-        }
-        log("POST " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(plainClient(timeoutSeconds), request, url);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(plainHttp1Client(timeoutSeconds), request, url);
-        }
+        return postJsonRaw(url, json, headers, timeoutSeconds, null, null);
     }
 
     /**
@@ -650,14 +665,8 @@ public final class AiiHttp {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
         log("POST " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
-        }
+        return rawWithFallback(postClient(false, timeoutSeconds, profile), builder.build(), url, cookieOut,
+                () -> postClient(true, timeoutSeconds, profile));
     }
 
     /**
@@ -685,14 +694,8 @@ public final class AiiHttp {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
         log("POST(bytes " + (body == null ? 0 : body.length) + ") " + hostOfUrl(url));
-        Request request = builder.build();
-        try {
-            return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
-        } catch (IOException e) {
-            if (!isStreamBreak(e)) throw e;
-            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
-            return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
-        }
+        return rawWithFallback(postClient(false, timeoutSeconds, profile), builder.build(), url, cookieOut,
+                () -> postClient(true, timeoutSeconds, profile));
     }
 
     // ── 客户端工厂（唯一一处）────────────────────────────────────────
@@ -707,7 +710,7 @@ public final class AiiHttp {
      * @param http1     只谈 HTTP/1.1（h2 被中间设备重置时的兜底）
      * @param dns       null 表示用 OkHttp 默认解析；和别的实现不共用缓存
      */
-    private static OkHttpClient clientFor(boolean http1, int connectSeconds, int readSeconds,
+    private static synchronized OkHttpClient clientFor(boolean http1, int connectSeconds, int readSeconds,
                                           Dns dns) {
         String key = (http1 ? "h1" : "h2")
                 + "|" + connectSeconds + "/" + readSeconds

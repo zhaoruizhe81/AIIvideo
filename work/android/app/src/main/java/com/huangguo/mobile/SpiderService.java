@@ -90,7 +90,7 @@ public class SpiderService extends Service {
                         req.optString("cap", ""),
                         new JSONObject(req.optString("args", "{}")),
                         req.optInt("timeoutMs", 15_000),
-                        req.has("catalogDeadlineNs") ? new CatalogBudget(req.getLong("catalogDeadlineNs")) : null);
+                        CatalogBudget.fromSpider(req));
                 final String reply = new JSONObject()
                         .put("ok", true)
                         .put("payload", payload)

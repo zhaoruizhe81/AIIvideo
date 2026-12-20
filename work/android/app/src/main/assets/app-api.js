@@ -41,20 +41,27 @@ const SPIDER_CAP = {
 const spiderMetaCache = new Map();
 let spiderMetaPending = null;
 
-async function spiderMetaOf(id, deadline) {
+async function spiderMetaOf(id, deadline, priority = 'normal') {
   const key = String(id || '');
   if (!key) return { caps: [], meta: null };
   if (spiderMetaCache.has(key)) return spiderMetaCache.get(key);
-  if (spiderMetaPending && spiderMetaPending.key === key) return spiderMetaPending.promise;
+  if (spiderMetaPending && spiderMetaPending.key === key) {
+    // 详情可以直接调用，不能为了可选的能力预判排在其他页面后面。
+    if (priority === 'interactive' || priority === 'background') return { caps: [], meta: null };
+    return spiderMetaPending.promise;
+  }
+  const pending = { key };
+  spiderMetaPending = pending;
   const promise = (async () => {
     try {
-      const timeoutMs = remainingBudget(deadline || performance.now() + 8000);
-      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs }, timeoutMs);
+      // 能力探测由多页共用，最长 8 秒。播放还要从自己的总时限中扣掉本次等待。
+      const timeoutMs = Math.min(8000, remainingBudget(deadline || performance.now() + 8000));
+      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs, priority }, timeoutMs);
       const info = {
         caps: asArray(payload && payload.caps).map(one => String(one)),
         meta: (payload && payload.meta) || null
       };
-      spiderMetaCache.set(key, info);
+      if (spiderMetaPending === pending) spiderMetaCache.set(key, info);
       console.log('[spider-meta] ' + key + ' caps=' + info.caps.join(','));
       return info;
     } catch (error) {
@@ -63,10 +70,10 @@ async function spiderMetaOf(id, deadline) {
       console.log('[spider-meta] ' + key + ' 探测失败：' + (error.message || error));
       return { caps: [], meta: null };
     } finally {
-      if (spiderMetaPending && spiderMetaPending.key === key) spiderMetaPending = null;
+      if (spiderMetaPending === pending) spiderMetaPending = null;
     }
   })();
-  spiderMetaPending = { key, promise };
+  pending.promise = promise;
   return promise;
 }
 
@@ -212,7 +219,7 @@ function spiderArgsFor(action, args) {
  * 现在：预判能兜就预判兜，预判兜不了（探测失败/没探过）就在**调用失败时**
  * 再兜一次。两条路都试过才算真没有。
  */
-async function spiderApi(action, args, deadline) {
+async function spiderApi(action, args, deadline, priority) {
   const id = spiderIdOf();
   if (!id) throw new Error('这个源没有声明 web.spider');
   const cap = spiderCapFor(action);
@@ -226,15 +233,15 @@ async function spiderApi(action, args, deadline) {
   console.log('[spider-api] ' + action + ' → cap=' + cap);
   let payload;
   try {
-    const timeoutMs = deadline ? remainingBudget(deadline) : 90000;
+    const timeoutMs = deadline ? remainingBudget(deadline) : cap === 'play' ? 15000 : 8000;
     payload = await bridgeCall('spider', {
-      op: 'call', id, cap, args: spiderArgs, timeoutMs
+      op: 'call', id, cap, args: spiderArgs, timeoutMs, priority
     }, timeoutMs);
   } catch (error) {
     // 能力没实现 → 先试兜底；兜不了再把原始错误翻译成人话抛出去。
-    if (isMissingCapability(error)) {
-      const info = await spiderMetaOf(id, deadline);
-      const fallback = contentFallback(action, info.caps, args, deadline);
+    if (cap !== 'play' && isMissingCapability(error)) {
+      const info = await spiderMetaOf(id, deadline, priority);
+      const fallback = contentFallback(action, info.caps, args, deadline, priority);
       if (fallback) {
         console.log('[spider-api] ' + action + ' 源没实现 ' + cap + '，走本机兜底');
         return fallback;
@@ -245,7 +252,7 @@ async function spiderApi(action, args, deadline) {
     throw spiderErrorOf(action, error);
   }
   const out = model.fromBridge(payload, cap);
-  if (action === 'episode') return episodeShapeOf(out);
+  if (action === 'episode') return episodeShapeOf(out, payload?.__proxyStatus);
   return out;
 }
 
@@ -286,10 +293,12 @@ function spiderErrorOf(action, error) {
  *              wasm 解析器就靠它工作，提前判失败等于把本来能播的那批也关掉。
  *   empty    → 源什么都没给。这时候才抛，而且文案和 declined 分开写。
  */
-function episodeShapeOf(out) {
+function episodeShapeOf(out, proxyStatus) {
   const lines = asArray(out.lines);
   const state = String(out.state || '');
+  const proxyError = proxyStatus ? `Unexpected response code for CONNECT: ${proxyStatus}` : '';
   if (state === 'empty') {
+    if (proxyError) throw new Error(proxyError);
     throw new Error('这个源没有给出这一集的播放地址（既没有直链，也没说明原因）');
   }
   const marker = lines.map(one => String(one.url || ''))
@@ -301,6 +310,7 @@ function episodeShapeOf(out) {
     url: source,
     lines,
     state,
+    proxyError,
     reason: String(out.reason || ''),
     note: String(out.note || '')
   };
@@ -363,10 +373,10 @@ function siteTagFallback() {
   return { items: out };
 }
 
-function contentFallback(action, caps, args, deadline) {
+function contentFallback(action, caps, args, deadline, priority) {
   if (action === 'tag-list' && caps.indexOf('category') >= 0) {
     // 标签就是分类。slug 原样交给 category，模型的 paged() 形状一模一样。
-    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 }, deadline);
+    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 }, deadline, priority);
   }
   if (action === 'tags') {
     const items = siteTagFallback().items;
@@ -375,8 +385,7 @@ function contentFallback(action, caps, args, deadline) {
   return null;
 }
 
-// timeoutMs 只对接桥兜底的那两条路（library / 下载更新这类非内容动作），
-// spider 与 REST 路径有各自的预算，不透传。
+// 目录自行分配预算。episode 由逐集解析入口传入剩余时间，其他非内容动作沿用桥超时。
 const localDataActions = new Set(['library', 'library-delete', 'episode-progress', 'bookmark', 'bookmark-state', 'like', 'like-state',
   'get-progress', 'get-latest-progress', 'clear-history', 'clear-likes', 'clear-bookmarks',
   'search-history', 'migrate-search', 'save-search', 'clear-search', 'export-data', 'import-data',
@@ -384,6 +393,13 @@ const localDataActions = new Set(['library', 'library-delete', 'episode-progress
   'source-file-scan', 'source-file-show']);
 
 const NETWORK_ERROR_RE = /unexpected end of stream|empty reply|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeout|timed? out|timeout|network is unreachable|connection (?:reset|refused|closed)|broken pipe|econnreset|网络|站点连接失败|连接失败|无法连接|超时|HTTP\s*(?:429|50[234])\b/i;
+// CONNECT 的返回码属于系统代理，不能把它当作影片下架或源站响应。
+window.hgProxyHint = message => {
+  if (/failed to authenticate with proxy|(?:CONNECT:|HTTP)\s*407\b/i.test(message)) return '系统代理需要身份验证，请检查代理设置。';
+  const code = /unexpected response code for CONNECT:\s*(\d{3})\b/i.exec(message)?.[1];
+  if (code === '501') return '当前代理不支持 HTTPS 连接，请检查系统代理的地址和端口。';
+  return code ? `代理返回 ${code}，请检查系统代理设置后重试。` : '';
+};
 let catalogHealth = null;
 
 function remainingBudget(deadline) {
@@ -411,20 +427,25 @@ function allowCatalogProbe() {
 window.addEventListener?.('online', allowCatalogProbe);
 
 // 同源同参数共用一次请求。连续失败后只放行一次探测，旧请求的迟到结果不改变探测状态。
-function requestCatalog(action, args, run) {
+function requestCatalog(action, args, run, priority) {
   const health = catalogState();
-  const key = action + JSON.stringify(args);
+  const background = priority === 'background';
+  const key = (background ? 'bg:' : '') + action + JSON.stringify(args);
   if (health.pending.has(key)) return health.pending.get(key);
-  if (netCoolingDown()) return Promise.reject(new Error('网络连接不稳定，已暂停请求'));
-  const probe = health.failures >= 2;
+  // 预热和静默刷新既不能消耗恢复探测，也不能让真正的点击继承短预算。
+  if (netCoolingDown() || (background && health.failures && performance.now() - health.last < 30000)) {
+    return Promise.reject(new Error('网络连接不稳定，已暂停请求'));
+  }
+  const probe = !background && health.failures >= 2;
   health.probe = probe;
   const generation = health.generation;
-  const task = run(performance.now() + 8000).then(value => {
-    if (generation === health.generation) health.failures = 0;
+  const budget = background ? 2500 : priority === 'interactive' && spiderIdOf() ? 10500 : 8000;
+  const task = run(performance.now() + budget).then(value => {
+    if (!background && generation === health.generation) health.failures = 0;
     return value;
   }, error => {
-    if (generation === health.generation) {
-      if (NETWORK_ERROR_RE.test(error?.message || error)) {
+    if (!background && generation === health.generation) {
+      if (NETWORK_ERROR_RE.test(error?.message || error) || window.hgProxyHint(error?.message || error)) {
         const now = performance.now();
         health.failures = !probe && now - health.last > 30000 ? 1 : health.failures + 1;
         health.last = now;
@@ -445,7 +466,7 @@ function requestCatalog(action, args, run) {
   return task;
 }
 
-function api(action, args = {}, timeoutMs) {
+function api(action, args = {}, timeoutMs, priority = action === 'detail' ? 'interactive' : 'normal') {
   const run = async deadline => {
     // 即使站点声明了同名接口，片单和搜索记录也只交给原生本地存储。
     if (localDataActions.has(action)) return bridgeCall(action, args, timeoutMs);
@@ -458,14 +479,16 @@ function api(action, args = {}, timeoutMs) {
       if (cap) {
         // 先问源支持什么。**探测失败（空 caps）时不拦**，直接交给 spider 自己报错 ——
         // 拦错的代价是「源明明是好的，前端说它不支持」，那种 bug 比一句技术报错更难查。
-        const info = await spiderMetaOf(spiderIdOf(), deadline);
+        // 详情没有能力兜底，直接调用，省去冷启动时额外的一次 WebView 排队。
+        const info = cap === 'detail' ? spiderMetaCache.get(spiderIdOf()) || { caps: [] }
+          : await spiderMetaOf(spiderIdOf(), deadline, priority);
         if (info.caps.length && info.caps.indexOf(cap) < 0) {
-          const fallback = contentFallback(action, info.caps, args, deadline);
+          const fallback = contentFallback(action, info.caps, args, deadline, priority);
           if (fallback) return fallback;
           const title = SPIDER_ACTION_TITLE[action] || action;
           throw new Error('这个源没有实现「' + title + '」（spider 里没有 ' + cap + ' 函数）');
         }
-        return spiderApi(action, args, deadline);
+        return spiderApi(action, args, deadline, priority);
       }
       if (CONTENT_ACTIONS.has(action)) {
         throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
@@ -474,7 +497,7 @@ function api(action, args = {}, timeoutMs) {
     }
     // REST 接口统一走 Java api-json 桥，避免 WebView 自动附带 Origin 请求头。
     if (shape.apiPathFor(action, args)) {
-      try { return await callApi(action, args, deadline); }
+      try { return await callApi(action, args, deadline, priority); }
       catch (error) {
         console.log('[api] ' + action + ' 接口请求失败');
         if (typeof noticeApiFailure === 'function') noticeApiFailure(action + ': ' + (error.message || error));
@@ -490,10 +513,29 @@ function api(action, args = {}, timeoutMs) {
     }
     if (deadline) {
       const budget = remainingBudget(deadline);
-      return bridgeCall(action, { ...args, timeoutMs: budget }, budget);
+      return bridgeCall(action, { ...args, timeoutMs: budget, priority }, budget);
     }
     return bridgeCall(action, args, timeoutMs);
   };
-  const start = () => Object.prototype.hasOwnProperty.call(SPIDER_CAP, action) ? requestCatalog(action, args, run) : run();
+  // 同集轮询在 resolveEpisode 合并。播放不参与目录冷却、失败计数和恢复探测。
+  if (action === 'episode') {
+    priority = 'playback';
+    const deadline = performance.now() + (timeoutMs > 0 ? Math.min(timeoutMs, 15000) : 15000);
+    const play = async () => {
+      try {
+        remainingBudget(deadline);
+        const value = await run(deadline);
+        remainingBudget(deadline);
+        return value;
+      } catch (error) {
+        if (performance.now() >= deadline || /timeout|timed out|超时/i.test(error?.message || '')) {
+          throw new Error('播放地址解析超时');
+        }
+        throw error;
+      }
+    };
+    return contentReady ? contentReady.then(play) : play();
+  }
+  const start = () => Object.prototype.hasOwnProperty.call(SPIDER_CAP, action) ? requestCatalog(action, args, run, priority) : run();
   return contentReady ? contentReady.then(start) : start();
 }

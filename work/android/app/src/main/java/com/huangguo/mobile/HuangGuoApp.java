@@ -9,6 +9,7 @@ public final class HuangGuoApp extends Application {
         boolean mainProcess = isMainProcess();
         Report.install(this, mainProcess);
         installCrashReporter();
+        NetworkChanges.observe(this);
 
         if (mainProcess) {
             Report.event("app", "app_open", null);

@@ -10,6 +10,9 @@ import java.util.function.BooleanSupplier;
 /** 内容池由主界面共享和关闭，其余线程池仅供桥请求使用。 */
 final class BridgeQueue {
     private final Executor content;
+    // 独立入口避免详情在内容池的四个等待线程后面排队。实际 Spider 仍串行。
+    private final ExecutorService details = Executors.newFixedThreadPool(2);
+    private final ExecutorService playback = Executors.newFixedThreadPool(2);
     private final ExecutorService local = Executors.newSingleThreadExecutor();
     private final ExecutorService covers = Executors.newFixedThreadPool(2);
     private final ExecutorService updates = Executors.newSingleThreadExecutor();
@@ -19,6 +22,10 @@ final class BridgeQueue {
     BridgeQueue(Executor content, BooleanSupplier isDownloading) {
         this.content = content;
         this.isDownloading = isDownloading;
+    }
+
+    void executeCatalog(CatalogBudget budget, Runnable task) {
+        (budget.isPlayback() ? playback : budget.interactive ? details : content).execute(task);
     }
 
     void executeSource(String command, Runnable task) {
@@ -97,6 +104,8 @@ final class BridgeQueue {
     }
 
     void shutdown() {
+        playback.shutdownNow();
+        details.shutdownNow();
         updates.shutdownNow();
         local.shutdownNow();
         covers.shutdownNow();

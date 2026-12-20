@@ -72,7 +72,7 @@ function playDetailDefault() {
 
 async function resumeEpisode(id, episode, completed) {
   const token = routeToken + 1, source = window.HG_SOURCE_KEY;
-  const refreshing = goDetail(id);
+  const refreshing = goDetail(id, null, episode);
   // 命中上次观看的集数即可播放。缓存缺集时，只有刷新成功才能判断下架。
   if (currentDetail(id, token, source) && !state.detailLoading && detailEpisodes().includes(Number(episode))) {
     feedFrom(id, window.HGFeedPlayer.episodeTarget(detailEpisodes(), episode, completed).episode);

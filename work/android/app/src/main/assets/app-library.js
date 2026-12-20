@@ -93,7 +93,7 @@ function patchLibraryCards(group) {
 
 function setLibraryCardMode(card, edit) {
   if (edit) {
-    // app.js 按导航属性预取和打开详情，管理时必须同时撤掉两条入口。
+    // 管理时同时撤掉详情和续播入口。
     if (card.dataset.libId == null) {
       card.libraryLabel = card.getAttribute('aria-label');
       card.dataset.libId = card.dataset.historyId || card.dataset.openId;

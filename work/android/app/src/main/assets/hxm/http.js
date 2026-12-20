@@ -8,9 +8,11 @@
  * 加动作要同时改两张表 —— 这是本工程最容易出事的地方。沿用 __source / __progress 那招。
  */
 (function () {
-  function call(command) {
+  function call(command, remaining) {
     if (typeof window.HG_BRIDGE !== 'function') return Promise.reject(new Error('桥没就绪'));
-    return window.HG_BRIDGE('http', { id: command }).then(function (reply) {
+    const timeoutMs = remaining && remaining();
+    const args = remaining ? { id: command, priority: 'playback', timeoutMs } : { id: command };
+    return window.HG_BRIDGE('http', args, timeoutMs).then(function (reply) {
       const r = typeof reply === 'string' ? JSON.parse(reply) : reply;
       if (!r || r.ok === false) throw new Error((r && r.error) || 'HTTP 失败');
       return r;
@@ -18,12 +20,12 @@
   }
 
   window.HG_HTTP = {
-    get: function (url) {
-      return call('get?payload=' + encodeURIComponent(JSON.stringify({ url: url }))).then(function (r) { return r.body; });
+    get: function (url, remaining) {
+      return call('get?payload=' + encodeURIComponent(JSON.stringify({ url: url })), remaining).then(function (r) { return r.body; });
     },
-    post: function (url, body, headers) {
+    post: function (url, body, headers, remaining) {
       const payload = JSON.stringify({ url: url, body: body, headers: headers || {} });
-      return call('post?payload=' + encodeURIComponent(payload)).then(function (r) { return r.body; });
+      return call('post?payload=' + encodeURIComponent(payload), remaining).then(function (r) { return r.body; });
     }
   };
 })();

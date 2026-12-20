@@ -604,9 +604,7 @@ window.hgPredictiveBackCommit = () => {
 let warmupTimer = 0;
 let warming = false;
 
-// 详情请求的统一入口：同 id 在飞请求直接复用，成功后**无条件**落缓存 ——
-// 原来写缓存在「用户还停在详情页」的判断里，等不及退出来，这次抓取就白跑了，
-// 再进去还是从零等。预取（pointerdown）和 goDetail 都走这里。
+// 只在确认点击后请求详情，滑动、长按或取消手势不占用 Spider 宿主。
 const detailInflight = new Map();
 
 window.hgBack = () => {
@@ -1071,15 +1069,6 @@ document.addEventListener('click', async event => {
 
 let heroTouch;
 let heroSuppressClickUntil = 0;
-// 预取：手指按下的瞬间就发详情请求。click 要等抬起、等合成，这一个提前量
-// 通常有一两百毫秒；滑列表时顺手按到的卡片，详情页点进去就是秒开。
-// 已有缓存或在飞的请求直接跳过，不浪费流量。
-content.addEventListener('pointerdown', event => {
-  const id = event.target.closest('[data-open-id]')?.dataset.openId
-    ?? event.target.closest('[data-history-id]')?.dataset.historyId;
-  if (!id || readCache(`detail:${id}`) || detailInflight.has(String(id))) return;
-  fetchDetail(id).catch(() => {});
-}, { capture: true, passive: true });
 content.addEventListener('touchstart', event => {
   if (!event.target.closest('.hero') || event.touches.length !== 1) return;
   stopBannerAuto();

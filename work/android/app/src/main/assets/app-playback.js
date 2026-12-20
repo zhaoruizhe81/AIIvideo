@@ -123,7 +123,7 @@ function nativePlayerInfo() {
 }
 
 // 内置播放器（VlcPlayerActivity）按需向页面要播放地址的口子。
-// 同步返回 { url, alts, at }，at 是解析完成时的毫秒时间戳。地址仍在获取时返回空串。
+// 成功返回 { url, alts, at }，解析中返回空串，超时或代理拒绝立即结束轮询。
 //
 // 两条硬约束：
 //   1) 必须是**同步**函数。原生用的是 evaluateJavascript，它不等 Promise ——
@@ -156,8 +156,12 @@ function trackPlayResolveError(stage, code, message) {
 function hgNativeResolve(id, ep) {
   const key = hgNativeEpKey(id, ep);
   if (window.__hgNativeEpsBusy[key]) return;   // 已经在解了，别重复打接口
-  const age = Date.now() - window.__hgNativeEpsFailed[key];
-  if (age >= 0 && age < RESOLVE_FAIL_TTL_MS) return;
+  const failure = window.__hgNativeEpsFailed[key];
+  const age = Date.now() - failure?.at;
+  if (age >= 0 && age < RESOLVE_FAIL_TTL_MS) {
+    if (failure.proxy) return { error: 'proxy' };
+    return failure.timeout ? { error: 'timeout' } : '';
+  }
   window.HGFeedPlayer.resolveEpisode(api, id, ep).catch(error => {
     if (!window.__hgNativeEpsFailed[key]) return;
     trackPlayResolveError('resolve', (error && error.name) || 'error',
@@ -169,8 +173,7 @@ window.__hgNativeEpisode = (id, ep) => {
   const key = hgNativeEpKey(id, ep);
   const hit = window.HGFeedPlayer.recallEpisode(key);
   if (hit) return hit;
-  hgNativeResolve(id, ep);
-  return '';
+  return hgNativeResolve(id, ep) || '';
 };
 
 // 播放器模块（feed-player.js）从这里取设置和两条桥指令。挂 window 而不是加参数，

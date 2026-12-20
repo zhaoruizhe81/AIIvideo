@@ -21,6 +21,12 @@ import org.junit.Test;
  * 「解析回来的备选优先于初始 payload 备选」的选择规则。
  */
 public class VlcEpisodeResolutionTest {
+    @Test public void proxyRejectionStopsPollingAndNeverBecomesAUrl() {
+        VlcPlayerActivity.EpisodeResolution failure = VlcPlayerActivity.parseEpisodeResolution("{\"error\":\"proxy\"}");
+        assertNotNull(failure);
+        assertEquals("", failure.url);
+        assertEquals("系统代理连接失败，请检查代理设置后重试。", VlcPlayerActivity.resolutionError(2, failure));
+    }
 
     @Test public void 单集主线失败后按序换线且全部失败不回绕() throws Exception {
         JSONObject payload = new JSONObject("{\"eps\":[7],\"url\":\"https://cdn/main\",\"alts\":["
