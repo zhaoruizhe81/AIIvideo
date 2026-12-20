@@ -7,6 +7,47 @@ const path = require('node:path');
 const file = path.join(process.argv[2] || path.join(__dirname, '../app/src/main/assets'), 'feed-player.js');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+async function checkNativeEpisodeLines() {
+  const id = '示例_A-1';
+  const main = ep => `https://media.invalid/${ep}.mp4`;
+  const backup = ep => `https://backup.invalid/${ep}.mp4`;
+  const calls = [];
+  const storage = new Map();
+  function load() {
+    const window = { HG_SOURCE_KEY: 'test-source' };
+    const context = vm.createContext({ window, localStorage: {
+      getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)
+    }, api: async (action, {id, episode}) => {
+      calls.push([action, id, episode]);
+      return { url: main(episode), lines: [null, { url: main(episode) }, { source: backup(episode) },
+        { url: backup(episode) }, { url: 'unsupported:example' }] };
+    }});
+    for (const name of [file, path.join(path.dirname(file), 'app-playback.js')]) {
+      vm.runInContext(fs.readFileSync(name, 'utf8'), context, { filename: name });
+    }
+    return window;
+  }
+  const expected = ep => JSON.stringify({ url: main(ep), alts: [backup(ep)] });
+  const window = load();
+  storage.set('hgpref:epurl', JSON.stringify({
+    [window.HGFeedPlayer.episodeKey(id, 2)]: { url: main(2), at: Date.now() }
+  }));
+  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  assert.equal(window.__hgNativeEpisode(id, 3), '');
+  await tick();
+  assert.deepEqual(calls, [['episode', id, 2], ['episode', id, 3]]);
+  assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 2)), expected(2));
+  assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 3)), expected(3));
+  const reloaded = load();
+  assert.equal(JSON.stringify(reloaded.__hgNativeEpisode(id, 2)), expected(2));
+  assert.equal(calls.length, 2);
+  reloaded.HG_SOURCE_KEY = 'other-source';
+  assert.equal(reloaded.__hgNativeEpisode(id, 2), '');
+  await tick();
+  assert.equal(calls.length, 3);
+}
+
 async function checkPlaybackFailure(window, opened) {
   const id = '失败重试_A-2';
   const state = {detail:{id, episodes:[{number:1},{number:2}]}};
@@ -109,6 +150,7 @@ async function run() {
   assert.equal(saved.id, id);
   assert.equal(saved.position, 8300);
   await checkPlaybackFailure(window, opened);
-  console.log('本地续播、清空后重播、播放失败提示、同集重试、返回取消、刷视频和字符串 ID 检查通过');
+  await checkNativeEpisodeLines();
+  console.log('本地续播、播放失败重试、返回取消、刷视频、字符串 ID 和逐集备用线路检查通过');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

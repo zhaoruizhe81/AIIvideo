@@ -1,5 +1,6 @@
 package com.huangguo.mobile;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -34,6 +35,9 @@ final class VlcSession {
     /** 页码 → 已解析到的播放地址。跨页保留，滑回来直接用。 */
     private final Map<Integer, String> urlCache = new HashMap<Integer, String>();
 
+    /** 页码 → 那一集解析时拿到的备选线路（固定顺序，供换线游标使用）。 */
+    private final Map<Integer, String[]> altCache = new HashMap<Integer, String[]>();
+
     /** 正在解析地址的页码。防止同一页被并发解析两次。 */
     private final Set<Integer> resolving = new HashSet<Integer>();
 
@@ -51,6 +55,9 @@ final class VlcSession {
     /** 退到后台那一刻是不是正在播。回来时只在这条为真才自动续播。 */
     private boolean wasPlaying;
 
+    /** payload 会话代际；reset 递增，后台解析回包用来丢弃上一场的迟到结果。 */
+    private int generation;
+
     // ── 地址 ──────────────────────────────────────────────────────────
 
     /** 这一页已经解析出的地址，没有返回 null。 */
@@ -61,6 +68,33 @@ final class VlcSession {
     void rememberUrl(int pos, String url) {
         if (url == null || url.length() == 0) return;
         urlCache.put(pos, url);
+    }
+
+    /** 这一页当前保存的备选线路；未解析过/无备选返回 null。 */
+    String[] altsOf(int pos) {
+        String[] cached = altCache.get(pos);
+        return cached == null ? null : cached.clone();
+    }
+
+    /**
+     * 保存某一集解析回来的备选线路。
+     *
+     * <p>覆盖而不是追加：同一页重新解析后旧线路可能已经失效。空表视为清除缓存，
+     * 让调用方回落（例如起播那一集回落到 payload.alts）。保存时复制并过滤空串，
+     * 数组长度在本次解析生命周期内保持不变 —— 换线游标依赖这一点。
+     */
+    void rememberAlts(int pos, String[] alts) {
+        if (alts == null || alts.length == 0) {
+            altCache.remove(pos);
+            return;
+        }
+        ArrayList<String> kept = new ArrayList<String>();
+        for (int i = 0; i < alts.length; i++) {
+            String line = alts[i];
+            if (line != null && line.length() > 0) kept.add(line);
+        }
+        if (kept.isEmpty()) altCache.remove(pos);
+        else altCache.put(pos, kept.toArray(new String[0]));
     }
 
     // ── 解析中 ────────────────────────────────────────────────────────
@@ -134,6 +168,9 @@ final class VlcSession {
 
     // ── 整体 ──────────────────────────────────────────────────────────
 
+    /** 当前会话代际，只在主线程读写。 */
+    int generation() { return generation; }
+
     /**
      * 换一集（换 payload）时整体清空。
      *
@@ -142,8 +179,10 @@ final class VlcSession {
      * 排查要对着日志猜很久。
      */
     void reset() {
+        generation++;
         playingUrl.clear();
         urlCache.clear();
+        altCache.clear();
         resolving.clear();
         failed.clear();
         altTried.clear();

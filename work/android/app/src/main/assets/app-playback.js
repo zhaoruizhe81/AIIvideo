@@ -123,7 +123,7 @@ function nativePlayerInfo() {
 }
 
 // 内置播放器（VlcPlayerActivity）按需向页面要播放地址的口子。
-// 解密、wasm、多线路全在这边，原生只发一个问题：这一集的 URL 是什么。
+// 同步返回 { url, alts }。地址仍在获取时返回空串。
 //
 // 两条硬约束：
 //   1) 必须是**同步**函数。原生用的是 evaluateJavascript，它不等 Promise ——
@@ -173,7 +173,7 @@ function hgNativeResolve(id, ep) {
           : window.HG_AGEDM_PLAY.resolve(url.slice('agedm-wasm:'.length), () => {}))
       : Promise.resolve(url);
     return Promise.resolve(resolveWasm).then(resolved => {
-      if (!/^https?:\/\//.test(resolved)) {
+      if (!/^https?:\/\//i.test(resolved)) {
         // 解析出来是空串或者不是 http(s)：以前这里静默 return，用户看到的是
         // 一个永远转圈的播放页，后台一条痕迹都没有。记一笔负缓存，别让 0.8 秒
         // 的轮询把这条失败路径变成全量重解析的循环。
@@ -182,12 +182,13 @@ function hgNativeResolve(id, ep) {
           '解析结果不是 http(s) 地址：' + String(resolved == null ? '' : resolved).slice(0, 60));
         return;
       }
-      window.__hgNativeEps[key] = resolved;
+      const result = { url: resolved, alts: window.HGFeedPlayer.episodeAlternates(resolved, info.lines) };
+      const now = Date.now();
+      window.__hgNativeEps[key] = { ...result, at: now };
       delete window.__hgNativeEpsFailed[key];   // 成功了就解除冷却
       try {
-        const now = Date.now();
         const all = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}');
-        all[key] = { url: resolved, at: now };
+        all[key] = window.__hgNativeEps[key];
         // 这份表只增不删会无限膨胀（读取处虽有 TTL 但从不清理），写一次顺手清一遍。
         Object.keys(all).forEach(stale => {
           if (now - ((all[stale] && all[stale].at) || 0) >= EPURL_TTL_MS) delete all[stale];
@@ -204,13 +205,16 @@ function hgNativeResolve(id, ep) {
 
 window.__hgNativeEpisode = (id, ep) => {
   const key = hgNativeEpKey(id, ep);
-  const live = window.__hgNativeEps[key];
-  if (live) return live;
+  let hit = window.__hgNativeEps[key];
+  if (hit && Date.now() - (hit.at || 0) < EPURL_TTL_MS) return { url: hit.url, alts: hit.alts };
+  delete window.__hgNativeEps[key];
   try {
-    const hit = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}')[key];
-    if (hit && hit.url && Date.now() - (hit.at || 0) < EPURL_TTL_MS) {
-      window.__hgNativeEps[key] = hit.url;
-      return hit.url;
+    hit = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}')[key];
+    // 旧缓存可能只有主地址，重新查询一次才能恢复备用线路。
+    if (hit && hit.url && Array.isArray(hit.alts) && Date.now() - (hit.at || 0) < EPURL_TTL_MS) {
+      const alts = window.HGFeedPlayer.episodeAlternates(hit.url, hit.alts.map(url => ({ url })));
+      window.__hgNativeEps[key] = { url: hit.url, alts, at: hit.at };
+      return { url: hit.url, alts };
     }
   } catch (error) {}
   hgNativeResolve(id, ep);

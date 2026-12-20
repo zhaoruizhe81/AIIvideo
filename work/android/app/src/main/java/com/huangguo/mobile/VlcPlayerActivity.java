@@ -264,6 +264,9 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     /** 没有备选线路时的空表，省得每处都判 null。 */
     private static final String[] NO_ALTS = new String[0];
 
+    /** 已销毁后迟到的后台回包一律丢弃，别再碰视图/会话。 */
+    private boolean destroyed;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hideControls = new Runnable() {
         @Override public void run() {
@@ -760,6 +763,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     @Override protected void onDestroy() {
+        destroyed = true;
         railRequests.clear();
         if (feedMode) {
             // 顺序要紧：先落盘再释放。反过来 getTime() 全是 0。
@@ -831,8 +835,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // feed 用的是一对 player，closePlayer 只管单集那个 —— 不在这里收掉
             // 旧的一对，再 initFeedVlc 就是两个实例叠着放，声音会双重。
             releaseFeedPlayers();
-            // 换集：五个集合 + 换线游标 + 续播现场一起清。
-            session.reset();
             // 预热账本都是上一部的，不复位的话换集后 playPage 会把
             // 旧页当成暖的直接 play。
             warmPos = -1;
@@ -840,6 +842,9 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             warmingPos = -1;
             pendingResume = 0;
         }
+        // 换集：地址/备选缓存 + 换线游标 + 续播现场一起清，代际递增让上一场
+        // 仍挂在后台的解析回包作废（否则会把旧集的 URL/备选写进新会话）。
+        session.reset();
         closePlayer();
         // feedMode/eps/curPos 是按 payload 算出来的。上面那套清理用的是换集前的形态
         // （该收的旧 player 都收掉了），现在按新 payload 重算 —— 不重算的话换集后
@@ -1692,14 +1697,19 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         if (pv != null) { pv.spin.setVisibility(View.VISIBLE); pv.error.setVisibility(View.GONE); }
         final int target = pos;
         if (!session.beginResolve(pos)) return;   // 已经有人在取了
+        final int gen = session.generation();
         final String videoId = pageVideoId(target);
         final int episode = pageEpisode(target);
         new Thread(new Runnable() {
             @Override public void run() {
-                final String url = resolveViaJs(videoId, episode);
+                final EpisodeResolution resolved = resolveViaJs(videoId, episode);
                 ui.post(new Runnable() {
                     @Override public void run() {
+                        // 换 payload/页面已销毁后，这一场解析的回包必须丢弃：
+                        // reset 已经清过 resolving，不能再误清/污染新会话。
+                        if (destroyed || gen != session.generation()) return;
                         session.endResolve(target);
+                        final String url = resolved == null ? null : resolved.url;
                         if (url == null || url.length() == 0) {
                             session.markFailed(target);
                             // FEED_LIST：取不到地址（含非 http(s)）的条目一律跳过，别卡死。
@@ -1716,6 +1726,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                             return;
                         }
                         session.rememberUrl(target, url);
+                        session.rememberAlts(target, resolved.alts);
                         if (target == curPos) {
                             playPage(target, url);
                             // 同上：等 activeFeedPlayer 指向新集再落盘。
@@ -1862,6 +1873,29 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         android.util.Log.d("HG.Vlc", "预热就绪：" + pageLabel(pos));
     }
 
+    /**
+     * 预热中的 player 在滑到这一页之前就报错了。
+     *
+     * <p>此时它还不是 activeFeedPlayer，不能直接走 {@link #tryNextAlt()} —— 那会提前
+     * 消耗换线游标（用户还没看到这一页，备选就少了一条），而且失败时的 UI 也不对。
+     * 但也不能什么都不做：留着 {@code playingUrl}/{@code warmPos} 会让之后 activate
+     * 的 playPage 走「暖着/地址没变」分支直接重放一个已报错的 media，卡在黑屏或转圈。
+     * 所以只清掉这份预热账本与地址对应，让用户滑过来时重新 setMedia；若那时再报错，
+     * 才由 active 路径按固定顺序消耗下一条备选。
+     */
+    private void onWarmError(MediaPlayer mp) {
+        int pos = pageOf(mp);
+        if (pos < 0) return;
+        if (warmingPos == pos) warmingPos = -1;
+        if (warmPos == pos) {
+            warmPos = -1;
+            warmUrl = "";
+        }
+        session.clearPlayingUrl(mp);
+        try { mp.stop(); } catch (Throwable ignored) {}
+        android.util.Log.d("HG.Vlc", "预热失败（保留换线游标）：" + pageLabel(pos));
+    }
+
     /** 相邻两集的地址先要回来（只握手，不起播），滑动出去时基本是即时的。 */
     private void preloadAround(int pos) {
         preload(pos + 1);
@@ -1872,16 +1906,20 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         if (pos < 0 || pos >= pageCount() || session.hasUrl(pos) || session.isResolving(pos)
                 || session.hasFailed(pos)) return;
         session.beginResolve(pos);
+        final int gen = session.generation();
         final String videoId = pageVideoId(pos);
         final int episode = pageEpisode(pos);
         new Thread(new Runnable() {
             @Override public void run() {
-                final String url = resolveViaJs(videoId, episode);
+                final EpisodeResolution resolved = resolveViaJs(videoId, episode);
                 ui.post(new Runnable() {
                     @Override public void run() {
+                        if (destroyed || gen != session.generation()) return;
                         session.endResolve(pos);
+                        final String url = resolved == null ? null : resolved.url;
                         if (url != null && url.length() > 0) {
                             session.rememberUrl(pos, url);
+                            session.rememberAlts(pos, resolved.alts);
                             // 用户可能在预取排队期间就滑到了这一页 —— 那时 activate
                             // 看到 resolving 里已有它就直接返回了，没人负责起播，
                             // 结果就是画面停在上一集、声音也还是上一集。这里补上。
@@ -1917,35 +1955,101 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      * @param videoId 这一页的视频 id。SERIES 恒为 payload.id；FEED_LIST 取 feedList[pos].id。
      *                缓存 key 是 {@code id:ep}（前端 __hgNativeEps 表同口径），跨 id 天然不串。
      */
-    private String resolveViaJs(String videoId, int ep) {
+    private EpisodeResolution resolveViaJs(String videoId, int ep) {
         // 页面那个口子是同步的：有缓存当场给，没有就回去发起解析、返回空串。
         // 所以这里轮询——当前集一般第一击就中（网页播放器刚播过它），
         // 预取的邻集要等页面解析完，AGE 那条 wasm 线路最慢十几秒。
         // 45 次 × 800ms ≈ 36 秒：宁可多等一会儿，也别让用户滑到一页看到「取不到地址」。
         //
-        // 这段包装脚本是关键：页面那个 hook 有两种历史实现 —— 同步的（直接给字符串）
-        // 和 async 的（evaluateJavascript 收到的是 "{}"）。这里两种都认：
-        // 同步的直接用，Promise 的挂一个 then 把结果写进 __hgNativeEps 表，
-        // 下一轮从这里读。
+        // 页面钩子本身负责缓存/TTL，这里不再维护第二份 id:ep 表或 Promise 垫片，
+        // 每次直接问它：拿到对象就 JSON.stringify 成字符串交给 Java 解析器；
+        // 旧版直接返回 URL 字符串的也原样透传。
         final String idLit = JSONObject.quote(videoId == null ? "" : videoId);
         final String script =
                 "(function(){"
-                + "var t = window.__hgNativeEps || (window.__hgNativeEps = {});"
-                + "var k = " + idLit + " + ':" + ep + "';"
-                + "if (t[k]) return t[k];"
                 + "try{"
-                + "var h = window.__hgNativeEpisode && window.__hgNativeEpisode(" + idLit + "," + ep + ");"
-                + "if (typeof h === 'string' && h) { t[k] = h; return h; }"
-                + "if (h && typeof h.then === 'function') { h.then(function(u){ if (u) t[k] = u; }, function(){}); }"
-                + "}catch(e){}"
-                + "return '';"
+                + "var v = window.__hgNativeEpisode && window.__hgNativeEpisode(" + idLit + "," + ep + ");"
+                + "if (!v) return '';"
+                + "return typeof v === 'string' ? v : JSON.stringify(v);"
+                + "}catch(e){return '';}"
                 + "})()";
         for (int attempt = 0; attempt < 45; attempt++) {
-            String url = askPageOnce(script);
-            if (url != null && url.length() > 0) return url;
+            EpisodeResolution parsed = parseEpisodeResolution(askPageOnce(script));
+            if (parsed != null) return parsed;
             try { Thread.sleep(800); } catch (InterruptedException e) { return null; }
         }
         return null;
+    }
+
+    /** 一集解析结果：主地址 + 备选线路（可能为空表）。包内可见供单测直接构造/断言。 */
+    static final class EpisodeResolution {
+        final String url;
+        final String[] alts;
+
+        EpisodeResolution(String url, String[] alts) {
+            this.url = url == null ? "" : url;
+            this.alts = alts == null ? NO_ALTS : alts;
+        }
+    }
+
+    /**
+     * 解析 {@link #resolveViaJs} 从页面拿回来的字符串。
+     *
+     * <p>新契约是 {@code {"url":"...","alts":["..."]}} 的 JSON 文本；旧契约是裸 URL
+     * 字符串，照样收下（备选为空表）。字段只认严格字符串类型，主地址和备选都必须
+     * 是 http(s)。空串/坏 JSON/缺 url 一律返回 null，交给轮询继续等。
+     */
+    static EpisodeResolution parseEpisodeResolution(String raw) {
+        if (raw == null) return null;
+        String text = raw.trim();
+        if (text.length() == 0) return null;
+        if (text.charAt(0) == '"') {
+            // 防御：若调用方没先解开 JSON 字符串字面量，这里补解一层。
+            try {
+                Object value = new org.json.JSONTokener(text).nextValue();
+                if (!(value instanceof String)) return null;
+                text = ((String) value).trim();
+                if (text.length() == 0) return null;
+            } catch (org.json.JSONException e) {
+                return null;
+            }
+        }
+        if (text.charAt(0) == '{') {
+            try {
+                JSONObject obj = new JSONObject(text);
+                Object urlValue = obj.opt("url");
+                if (!(urlValue instanceof String)) return null;
+                String url = (String) urlValue;
+                if (!isHttpUrl(url)) return null;
+                ArrayList<String> alts = new ArrayList<String>();
+                Object altsValue = obj.opt("alts");
+                if (altsValue instanceof org.json.JSONArray) {
+                    org.json.JSONArray arr = (org.json.JSONArray) altsValue;
+                    for (int i = 0; i < arr.length(); i++) {
+                        Object lineValue = arr.opt(i);
+                        if (!(lineValue instanceof String)) continue;
+                        String line = (String) lineValue;
+                        // 备选在保存前就剔掉主地址与非法项；数组此后固定不变，
+                        // 换线游标不会因筛选而错位。
+                        if (!isHttpUrl(line) || line.equals(url)) continue;
+                        alts.add(line);
+                    }
+                }
+                return new EpisodeResolution(url, alts.toArray(new String[0]));
+            } catch (org.json.JSONException e) {
+                return null;
+            }
+        }
+        // 旧契约：裸 http(s) URL 字符串。
+        if (!isHttpUrl(text)) return null;
+        return new EpisodeResolution(text, NO_ALTS);
+    }
+
+    /** 只接受 http(s) 绝对地址；纯函数，包内可见供单测。 */
+    static boolean isHttpUrl(String url) {
+        if (url == null || url.length() <= 7) return false;
+        return url.regionMatches(true, 0, "http://", 0, 7)
+                || url.regionMatches(true, 0, "https://", 0, 8);
     }
 
     /** 在页面里跑一段同步脚本，拿回字符串（没有/失败都是空串）。 */
@@ -2449,6 +2553,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // 只认 Vout。Playing 在 play() 之后立刻就来，那时一帧都还没解，
             // 拿它当「画面就绪」等于把黑屏提前钉死。
             if (event.type == MediaPlayer.Event.Vout) onWarmReady(pageOf(mp));
+            else if (event.type == MediaPlayer.Event.EncounteredError) onWarmError(mp);
             return;
         }
         final int type = event.type;
@@ -2507,24 +2612,41 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     /**
      * 这一页的备选线路。
      *
-     * 只有**起播那一集**带 —— 页面把适配器排好序的 lines 去掉第一条之后塞进
-     * payload.alts（feed-player.js 那边写着「内置播放器在 EncounteredError 时
-     * 按这个列表换线重试」）。别的集是滑动时现取的，没有备选，返回空表。
+     * <p>来源两处，按优先级：
+     * 1. 解析/预取这一集时从页面拿回来的结果（{@link VlcSession#altsOf}）。
+     *    第二集之后、刷视频条目都靠这条 —— 以前只存 URL，导致换线表恒为空。
+     * 2. 起播那一集的 payload.alts（首屏由前端直接塞进来的初始值，作兼容回落）。
+     *
+     * <p>换线的固定顺序由解析结果决定；这里只过滤空串，不滤「和当前那条一样」——
+     * 数组长度一旦随当前地址变化，会话游标就会提前认输。
      */
     private String[] altsOf(int pos) {
-        // 刷视频：每条是独立视频，没有剧内备选线路；放不了就滑走换下一条（靠 skip）。
-        if (feedListMode) return NO_ALTS;
-        if (pos != payload.optInt("index", -1)) return NO_ALTS;
+        String[] fetched = session.altsOf(pos);
+        boolean allowSeed = !feedListMode && pos == payload.optInt("index", -1);
+        String[] seed = allowSeed ? payloadAlts() : null;
+        return selectAlts(fetched, allowSeed, seed);
+    }
+
+    /** 取这一页的 payload 初始备选表（只滤空串）。 */
+    private String[] payloadAlts() {
         org.json.JSONArray raw = payload.optJSONArray("alts");
         if (raw == null || raw.length() == 0) return NO_ALTS;
         ArrayList<String> out = new ArrayList<String>();
         for (int i = 0; i < raw.length(); i++) {
-            // 只滤空串，不滤「和当前那条一样」的 —— 数组必须每次调用都一模一样长，
-            // 否则会话里那个「试到第几条」的游标会跟着数组一起缩，第二条就提前认输。
             String line = raw.optString(i, "");
             if (line.length() > 0) out.add(line);
         }
         return out.isEmpty() ? NO_ALTS : out.toArray(new String[0]);
+    }
+
+    /**
+     * 备选表选择：解析回来的优先，没有才回落到初始 payload（仅起播集）。
+     * 纯函数，包内可见供单测钉住「非首集也能换线」。
+     */
+    static String[] selectAlts(String[] fetched, boolean allowSeed, String[] seed) {
+        if (fetched != null && fetched.length > 0) return fetched;
+        if (allowSeed && seed != null && seed.length > 0) return seed;
+        return NO_ALTS;
     }
 
     /**

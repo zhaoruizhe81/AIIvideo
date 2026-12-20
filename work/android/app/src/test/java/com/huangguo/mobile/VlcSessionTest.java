@@ -1,5 +1,6 @@
 package com.huangguo.mobile;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -147,5 +148,43 @@ public class VlcSessionTest {
         s.resetAlt(5);
         assertEquals(0, s.altCursor(5));
         assertEquals("归零之后能重新从第一条试", 0, s.takeNextAlt(5, 3));
+    }
+
+    /** 解析回来的备选线路按页保存，覆盖旧值，空表即清除。 */
+    @Test public void 备选线路按页保存并覆盖空表清除() {
+        VlcSession s = new VlcSession();
+        assertNull(s.altsOf(2));
+        s.rememberAlts(2, new String[] {"https://cdn/a1", "", "https://cdn/a2"});
+        assertArrayEquals(new String[] {"https://cdn/a1", "https://cdn/a2"}, s.altsOf(2));
+        s.rememberAlts(2, new String[] {"https://cdn/b1"});
+        assertArrayEquals(new String[] {"https://cdn/b1"}, s.altsOf(2));
+        s.rememberAlts(2, new String[] {});
+        assertNull("空表应清除旧备选", s.altsOf(2));
+        s.rememberAlts(2, null);
+        assertNull(s.altsOf(2));
+    }
+
+    /** 换一部片 reset 时备选缓存必须一起清，代际递增使旧回包作废。 */
+    @Test public void reset清空备选缓存并推进代际() {
+        VlcSession s = new VlcSession();
+        int before = s.generation();
+        s.rememberAlts(1, new String[] {"https://cdn/alt"});
+        s.reset();
+        assertNull(s.altsOf(1));
+        assertEquals(before + 1, s.generation());
+    }
+
+    /** 第二集起解析出主地址 + 备选后，换线游标能逐条取并落到新地址上。 */
+    @Test public void 非首集解析回来的备选可参与换线重试() {
+        VlcSession s = new VlcSession();
+        s.rememberUrl(1, "https://cdn/ep2-main");
+        s.rememberAlts(1, new String[] {"https://cdn/ep2-alt1", "https://cdn/ep2-alt2"});
+        String[] alts = s.altsOf(1);
+        assertEquals(0, s.takeNextAlt(1, alts.length));
+        s.rememberUrl(1, alts[0]);
+        assertEquals(1, s.takeNextAlt(1, alts.length));
+        s.rememberUrl(1, alts[1]);
+        assertEquals(-1, s.takeNextAlt(1, alts.length));
+        assertEquals("https://cdn/ep2-alt2", s.urlOf(1));
     }
 }

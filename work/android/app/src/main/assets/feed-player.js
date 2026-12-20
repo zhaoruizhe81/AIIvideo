@@ -26,6 +26,12 @@
     return JSON.stringify([window.HG_SOURCE_KEY || '', String(id), Number(ep)]);
   }
 
+  function episodeAlternates(url, lines) {
+    return Array.from(new Set((Array.isArray(lines) ? lines : [])
+      .map(line => line && (line.url || line.source))
+      .filter(value => typeof value === 'string' && value !== url && /^https?:\/\//i.test(value))));
+  }
+
   // 与原生 eps/index 保持相同顺序。源可能跳号、倒序，甚至返回重复集号。
   function episodeNumbers(rows) {
     return Array.from(new Set(rows.map(row => Number(row?.number ?? row?.episode ?? row?.ep))
@@ -173,7 +179,7 @@
     function urlRecall(videoId, ep) {
       try {
         const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[episodeKey(videoId, ep)];
-        if (!hit || !hit.url) return '';
+        if (!hit || !hit.url || !Array.isArray(hit.alts)) return '';
         if (Date.now() - (hit.at || 0) > URL_TTL) return '';
         return hit.url;
       } catch (error) { return ''; }
@@ -195,9 +201,7 @@
         const all = JSON.parse(localStorage.getItem(URL_KEY) || '{}');
         // 备选线路一起存：重进这一集时内置播放器还要靠它换线兜底。
         // 不存的话「缓存命中」这条路上 alts 恒为空，兜底就少一层。
-        const alts = Array.isArray(lines)
-          ? lines.map(l => l && (l.url || l.source)).filter(Boolean).filter(u => u !== url).slice(0, 6)
-          : [];
+        const alts = episodeAlternates(url, lines).slice(0, 6);
         all[episodeKey(videoId, ep)] = { url, at: Date.now(), alts };
         const keys = Object.keys(all);
         if (keys.length > 80) {
@@ -462,11 +466,8 @@
       // 备选线路：适配器排好序的 lines（第一条就是 url 本身，去掉）。
       // 内置播放器在 EncounteredError 时按这个列表换线重试 —— 这条兜底
       // 不依赖任何探测/缓存判断，是整条链路上唯一永远成立的机制。
-      // 只有当前这一集有；别的集是滑动时现取的。
-      const alts = lines
-        .map(line => line && (line.url || line.source))
-        .filter(Boolean)
-        .filter(u => u !== url && /^https?:\/\//i.test(u));
+      // 其他集由原生按需取回主地址和备选线路。
+      const alts = episodeAlternates(url, lines);
       const payload = {
         url,
         alts,
@@ -1646,5 +1647,5 @@
     return { open, openFeedList, close, cleanup, resume: () => checkNativeReturn() };
   }
 
-  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeNumbers, episodeTarget };
+  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeAlternates, episodeNumbers, episodeTarget };
 })();
