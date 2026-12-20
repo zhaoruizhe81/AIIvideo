@@ -1,9 +1,9 @@
 <h1 align="center">
-  <a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4"><img src="docs/screenshots/cinema/light-trace.jpg" width="100%" alt="AIIvideo 宣传片《光迹》 · 把影院装进口袋。点击打开 36 秒横版视频"></a>
+  <a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace.mp4"><img src="docs/screenshots/cinema/light-trace.jpg" width="100%" alt="AIIvideo 宣传片《光迹》 · 把影院装进口袋。点击打开 36 秒横版视频"></a>
 </h1>
 
 <p align="center">
-  <strong>▶ 宣传片《光迹》</strong>　<a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4">横屏观看</a>　·　<a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace-vertical.mp4">竖屏观看</a>　<sub>36 秒 · 1080p · 60 帧/秒</sub>
+  <strong>▶ 宣传片《光迹》</strong>　<a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace.mp4">横屏观看</a>　·　<a href="https://cdn.jsdelivr.net/gh/zhaoruizhe81/AIIvideo@8d3f81c/docs/screenshots/cinema/light-trace-vertical.mp4">竖屏观看</a>　<sub>36 秒 · 1080p · 60 帧/秒</sub>
 </p>
 
 <p align="center">
