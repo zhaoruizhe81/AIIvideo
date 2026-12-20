@@ -17,6 +17,7 @@
 /work/scripts/.drama_base
 /work/scripts/sources.json
 /docs/agedm-播放层逆向/harness/*.wasm
+/docs/agedm-播放层逆向/harness/khd.js
 
 # 发帖原图和导出稿
 帖子/images/

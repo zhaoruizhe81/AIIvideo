@@ -1031,21 +1031,85 @@ const PROFILES = {
     },
   },
 
-  // ── yarn 6/7/8：agedm / cms / openlist ─────────────────────────────────
+  // ── yarn 6：agedm（AGE动漫，api.agedm.io）──────────────────────────────
   //
-  // 仓库里一份夹具都没有（这三个源的 JUnit —— AgedmAdapterTest 不存在、
-  // CmsAdapterTest 不存在、OpenListAdapterTest 只测纯函数 —— 也不依赖 HTML）。
-  // 所以这里只登记「我要去哪找夹具、将来断言抄谁」，checks 留空：
-  // 配置了就等于承诺能跑，一份夹具都没有时把它配成空是诚实的写法。
+  // 夹具是 2026-12-20 从 api.agedm.io 实测拉的原文（home / catalog / search /
+  // detail 各一份 + 一份解析页 HTML）。数字全部来自实测，不是猜的：
+  //   · home-list 的 latest 12 + recommend 12 = 24，去重后仍 24
+  //   · catalog 每页 10 条（服务端默认），传 size=24 才给 24
+  //   · search「鬼灭」13 条，totalPage=1
+  //   · detail 20260293「脑洞学生会」11 集 6 条线路
   //
-  // 补夹具的做法：把 URL 响应丢进对应目录，然后按上面的形状填 fixtures / routes
-  // 和 checks，数字从新写的 JUnit 里抄。
+  // play 这一格**故意只断言降级**：离线沙箱没有 WebAssembly，也没有真网，
+  // 签名门必然解不开。断言「它诚实地降级」比断言「它解出了地址」有意义 ——
+  // 后者在离线里只能是假的。真链路的证据在 e2e（真网）那一侧。
   agedm: {
     dir: 'agedm',
-    fixtures: {},
-    checks: {},
-    args: {},
-    note: '没有夹具（AgedmAdapterTest 不存在），也还没有可抄的断言',
+    fixtures: {
+      'home.json': /\/v2\/home-list/,
+      'catalog.json': /\/v2\/catalog/,
+      'search.json': /\/v2\/search/,
+      'detail-20260293.json': /\/v2\/detail\/20260293/,
+      'parse-page.html': /yyds\.wuzhoupai\.com:8443\/\?url=/,
+    },
+    checks: {
+      home: [
+        ['首页 24 条（latest 12 + recommend 12，去重后仍 24）',
+          r => (r.items || []).length === 24],
+        ['id 是数字串', r => /^\d+$/.test(String((r.items || [])[0] && r.items[0].id || ''))],
+        ['标题非空', r => String((r.items || [])[0] && r.items[0].title || '').length > 0],
+        ['封面是 https 绝对地址',
+          r => String((r.items || [])[0] && r.items[0].cover || '').startsWith('https://')],
+        ['id 无重复', r => {
+          const ids = (r.items || []).map(one => String(one.id));
+          return ids.length === new Set(ids).size;
+        }],
+        ['首页没有下一页', r => r.hasMore === false],
+      ],
+      category: [
+        ['分类页 24 条（size=24 生效）', r => (r.items || []).length === 24],
+        ['有下一页（total 681 > 24）', r => r.hasMore === true],
+        ['标题非空', r => String((r.items || [])[0] && r.items[0].title || '').length > 0],
+      ],
+      search: [
+        ['搜「鬼灭」13 条', r => (r.items || []).length === 13],
+        ['到底了不谎报下一页（totalPage=1）', r => r.hasMore === false],
+        ['第一条是无限城篇',
+          r => String((r.items || [])[0] && r.items[0].title || '').indexOf('无限城篇') >= 0],
+      ],
+      detail: [
+        ['标题是「脑洞学生会」', r => String(r.title || '') === '脑洞学生会'],
+        ['11 集', r => (r.episodes || []).length === 11],
+        ['6 条线路', r => (r.lines || []).length === 6],
+        ['线路顺序按 player_vip：xigua 在前', r => String(((r.lines || [])[0] || {}).line) === 'xigua'],
+        ['线路名取中文（西瓜 / 非凡 / 暴风）', r => {
+          const names = (r.lines || []).map(one => String(one.name));
+          return names.indexOf('西瓜') >= 0 && names.indexOf('非凡') >= 0
+            && names.indexOf('暴风') >= 0;
+        }],
+        ['第一集 ref 是集号「1」', r => String(((r.episodes || [])[0] || {}).ref) === '1'],
+        ['第一集标题是「第01集」',
+          r => String(((r.episodes || [])[0] || {}).title) === '第01集'],
+        ['简介非空', r => String(r.description || '').length > 0],
+      ],
+      play: [
+        // 离线没有 WebAssembly，签名门必然解不开。要求它「说清楚为什么」，
+        // 而不是编一个地址出来。
+        ['降级成 reason=encrypted', r => r.reason === 'encrypted'],
+        ['url 为空（密文不冒充播放地址）', r => !r.url],
+        ['6 条线路的密文都在 alts 里', r => (r.alts || []).length === 6],
+        ['alts 带 agedm-wasm: 前缀',
+          r => (r.alts || []).every(one => String(one.url || '').indexOf('agedm-wasm:') === 0)],
+        ['note 里说清了失败原因', r => String(r.note || '').length > 20],
+      ],
+    },
+    args: {
+      home: {},
+      category: { cate: '热血', page: 1, order: 'hits' },
+      search: { q: '鬼灭', page: 1 },
+      detail: { ref: '20260293' },
+      play: { ref: '20260293', ep: 1 },
+    },
   },
   cms: {
     dir: 'cms',

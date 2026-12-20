@@ -1,5 +1,5 @@
 {
-  "_note": "AGE动漫。数据在 api.agedm.io/v2/（裸请求可拉、无鉴权）。播放地址站点自己是 age_ 密文 + Go/WASM 签名门。【2026-10-19 更正】spider 宿主页 CSP 的 'unsafe-eval' 允许 WebAssembly，wasm 是可以跑的——现在的降级只是「还没把 hxm.wasm（base64 ~550KB）内嵌进源文件」，不是跑不了；内嵌后 play 可直出 m3u8，零发版，路径见 docs/2026-10-19-代理路由智能化.md §五。分类是 46 个中文类型词。",
+  "_note": "AGE动漫。数据在 api.agedm.io/v2/（裸请求可拉、无鉴权）。播放地址是 age_ 密文，要在站点自己的解析页跑它的 TinyGo wasm 算签名才能换出真地址 —— wasm 已内嵌进 spider（khd.wasm 原始字节 base64，约 742 KB），play 直出 http 地址，零发版。分类是 46 个中文类型词。",
   "web": {
     "spider": "https://149.104.21.177.sslip.io/spiders/agedm.js",
     "firstPageSize": 24,
@@ -214,10 +214,9 @@
     ]
   },
   "http": {
-    "_why": "播放层出口白名单。AGE 的 age_ 密文要在主页面里跑站点自己的 wasm 算签名，解析请求打到这两台机器上 —— 它们不在 spider 的 hosts 里（那是 net 的白名单），所以必须在这儿单独声明，否则解析失败：'当前源没有声明播放层出口（http.hosts），不放行任何域名：jx.wuzhoupai.com'。",
+    "_why": "播放层出口白名单，只管 App 自己 JS 播放器（hxm/http.js → PlaybackHttpBridge）的出口，不参与 VLC 播放。AGE 的解析请求走 spider 的 net（白名单在源文件的 hosts 里），这里留的是同一台机器的兜底声明，免得旧路径切过来时被拦。",
     "hosts": [
-      "jx.wuzhoupai.com",
-      "xcdn.khfed.com"
+      "yyds.wuzhoupai.com"
     ]
   }
 }
