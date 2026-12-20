@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit;
  * 解析：系统 DNS、DoH、配置里钉死的 IP，三者在 {@link SmartDns} 里排优先级。
  *
  * <p>2026-10-23 从 {@link AiiHttp} 拆出来。它原来是那个类里的两段（DNS 那 267 行 +
- * 磁盘缓存那 60 行），跟传输、路由、代理挤在一起；现在搬出来只依赖
+ * 磁盘缓存那 60 行），现在只依赖
  * {@code Context}（SharedPreferences）、{@link SiteProfile} 和 okhttp，没别的。
  *
  * <p>行为没动：日志仍走 {@code AiiHttp.log}（同一个 {@code [http]} 前缀，
@@ -57,16 +57,6 @@ final class AiiHttpDns {
 
     static void init(Context context) {
         if (context != null && appContext == null) appContext = context.getApplicationContext();
-    }
-
-    /**
-     * 这个 client 身上的解析器是不是我们的。
-     *
-     * <p>{@code AiiHttp} 里那条「已经有自定义解析就别再盖一层」的判据原来写的是
-     * {@code instanceof SmartDns}；拆出来之后 SmartDns 不再可见，收进这个方法来问。
-     */
-    static boolean hasOwnDns(Dns dns) {
-        return dns instanceof SmartDns;
     }
 
     /** 给 okhttp 的解析钩子。profile 为 null 时退回系统解析。 */

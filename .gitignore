@@ -6,11 +6,6 @@
 .secrets/
 .env
 
-# 服务端运行数据
-/server/*/pgdata/
-/server/*/backups/
-/server/admin/data/
-
 # 本机工具、样本及旧打包工作区
 /work/shells/
 /work/rev_cz/

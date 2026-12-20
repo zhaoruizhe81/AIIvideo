@@ -241,8 +241,25 @@ public class VlcRelayTest {
 
     // ── 本地中继的签名（防同机借用）────────────────────────────────────
     //
-    // 中继是无鉴权代理、绑 127.0.0.1，而 Android 各应用共享 loopback：不验签
-    // 等于同机任意应用都能借道我们配的代理出口。这里钉住三件事——纯函数层的
+    @Test public void 播放列表与伪装分片保留签名而普通分片交给播放器() {
+        try {
+            String wrapped = VlcRelay.wrap(MASTER);
+            assertTrue(wrapped.startsWith("http://127.0.0.1:"));
+            assertTrue(VlcRelay.verifyFor(MASTER, wrapped.substring(wrapped.indexOf("&k=") + 3)));
+            assertEquals(null, VlcRelay.wrap(wrapped));
+            assertEquals(null, VlcRelay.wrap("https://cdn.example/video.mp4"));
+            String base = "https://cdn.example/";
+            String[] result = VlcRelay.rewriteM3u8Smart("#EXTM3U\nsub.m3u8?q=1\npart.jpg\npart.ts\n", base, PREFIX);
+            java.util.List<String> lines = uris(result[0]);
+            assertEquals(VlcRelay.relayUrl(PREFIX, base + "sub.m3u8?q=1"), lines.get(0));
+            assertEquals(VlcRelay.relayUrl(PREFIX, base + "part.jpg"), lines.get(1));
+            assertEquals(base + "part.ts", lines.get(2));
+        } finally {
+            VlcRelay.shutdown();
+        }
+    }
+
+    // Android 各应用共享回环网络，中继必须验签。这里钉住三件事——纯函数层的
     // 签名/验签回环、回指 URL 统一带有效签名、以及起真中继打三种坏请求全 403。
 
     /** HMAC 链路：自己的 k 能验过；缺失 / 篡改 / 挪到别的 u 上都验不过。 */

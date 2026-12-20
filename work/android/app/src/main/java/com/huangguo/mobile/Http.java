@@ -16,7 +16,6 @@ public final class Http {
     public static final String ETAG = "ETag";
     public static final String LAST_MODIFIED = "Last-Modified";
     public static final String LOCATION = "Location";
-    public static final String PROXY_AUTHORIZATION = "Proxy-Authorization";
     public static final String RANGE = "Range";
     public static final String USER_AGENT = "User-Agent";
     public static final String X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options";

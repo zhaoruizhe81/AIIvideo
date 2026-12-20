@@ -32,7 +32,7 @@ public class AiiHttpPinnedTest {
     public void 钉死client不挂代理() throws Exception {
         OkHttpClient client = AiiHttp.pinnedDirectClient(
                 new java.net.InetAddress[]{java.net.InetAddress.getByName("127.0.0.2")});
-        assertNull("钉死 IP 只走直连：代理必须摘掉", client.proxy());
+        assertEquals("钉死地址时禁止委托系统 HTTP 代理解析目标域名", java.net.Proxy.NO_PROXY, client.proxy());
     }
 
     @Test

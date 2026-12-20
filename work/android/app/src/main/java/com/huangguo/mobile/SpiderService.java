@@ -23,17 +23,10 @@ import android.util.Log;
  * 相比秒级的网络调用可忽略）。
  *
  * <p>══════ 职责边界 ══════
- * 这个类只做三件事：收 JSON → 应用主进程传来的代理覆盖 → 调 {@link SpiderRuntime}。
+ * 接收 JSON 并调用 {@link SpiderRuntime}。
  * 会话、白名单、复用、看门狗全在 SpiderRuntime 里，这个类不持状态 ——
  * 它是 binder 线程池上被调用的，持状态就要自己回答并发问题，而 SpiderRuntime
  * 已经回答过了（CALL_LOCK + GENERATION）。
- *
- * <p>══════ 代理为什么要跨进程传 ══════
- * 内置代理核心跑在主进程，它的「本地 SOCKS 地址」是主进程内存里的一个值，
- * :spider 进程读不到（SharedPreferences 里没有它）。所以主进程每次调用都把
- * 当时的 {@code proxyMode + effectiveProxy} 快照放进请求，服务侧用
- * {@link AiiHttp#applyProcessProxyOverride} 钉住 —— 否则「源声明要走代理」的
- * 源在独立进程里全部退化为直连，症状是「开隔离之后某些源打不开」。
  */
 public class SpiderService extends Service {
 
@@ -67,16 +60,6 @@ public class SpiderService extends Service {
         // 见 SiteFetchWebView.appContext 的注释：2026-10-19 宿主搬进程之后，
         // MissAV 的过盾就是卡在「拿不到 MainActivity.host」上。
         SiteFetchWebView.init(getApplicationContext());
-        // 埋点：宿主进程的起点。主进程那边有「spider 服务绑定失败」这个报错，
-        // 但光看它分不清是「服务压根没起来」还是「起来了又死」——配上这两个
-        // 端点事件（进程内是写队列，由主进程统一发）才对得上账。
-        JSONObject born = new JSONObject();
-        try {
-            born.put("pid", android.os.Process.myPid());
-            born.put("reason", "onCreate");
-        } catch (Exception ignored) {
-        }
-        Report.event("spider", "host_start", born);
     }
 
 
@@ -91,13 +74,6 @@ public class SpiderService extends Service {
         public String call(String requestJson) {
             try {
                 final JSONObject req = new JSONObject(requestJson == null ? "{}" : requestJson);
-                // 代理快照必须在进 SpiderRuntime 之前钉好：net 的路由判断
-                // （NetRoute / AiiHttp.effectiveProxy）在调用链深处读的就是这份值。
-                AiiHttp.applyProcessProxyOverride(
-                        req.optString("proxyMode", ""),
-                        req.optString("effectiveProxy", ""));
-                // 过盾那个 WebView 要跟着走同一条代理，但它拿不到主进程的 ProxyCore。
-                SiteFetchWebView.setProxyHint(req.optString("effectiveProxy", ""));
                 // 主进程过好的盾搬进来（见 SiteFetchWebView.cookieHint 的注释）。
                 SiteFetchWebView.setCookieHint(req.optString("cookieHint", ""));
                 // 源码按「路径 + 大小 + 修改时间」在本进程自读（SpiderStore
@@ -162,19 +138,6 @@ public class SpiderService extends Service {
 
     @Override
     public void onDestroy() {
-        // 埋点：host_stop **不在这里写**，哪怕这里正是最自然的地方。
-        //
-        // 原因有两个，都硬：
-        //   ① 这个进程 canFlush=false（只写不发），写下来也要等主进程下次启动才发
-        //      得出去；而进程被系统杀掉时 onDestroy 根本不执行，那条事件压根没写。
-        //      线上证据：2.0.23 上 host_start 728 / host_stop 494，110 台设备缺 234 条，
-        //      缺的全是「宿主怎么死的」这种最该知道的情况。
-        //   ② 主进程现在也会报（SpiderClient.shutdown 的 reason=unbind、
-        //      onServiceDisconnected 的 reason=disconnected）。两边都写的话，
-        //      一次启动会配出两个终点，对账反而更乱。
-        //
-        // 所以终点只由**掌握生命周期的那一方**说，这里是空位。host_start 仍留在
-        // onCreate —— 那是「这个进程真的起来了」的唯一第一手证据。
         // 进程回收前的收尾：销毁宿主 WebView，渲染进程随进程退出一起消失。
         // 不做这一步的话，被主进程 stopService 时 WebView 的渲染线程可能多活几秒。
         SpiderRuntime.shutdown();

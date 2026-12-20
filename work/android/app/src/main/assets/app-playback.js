@@ -141,17 +141,9 @@ const EPURL_TTL_MS = 8 * 60 * 1000;
 /** 解析失败后的冷却期：期内 __hgNativeEpisode 不再触发新的解析。 */
 const RESOLVE_FAIL_TTL_MS = 45000;
 
-function hgNativeEpKey(id, ep) { return id + ':' + ep; }
+function hgNativeEpKey(id, ep) { return window.HGFeedPlayer.episodeKey(id, ep); }
 
-/**
- * 播放地址解析失败的上报口。
- *
- * 以前 hgNativeResolve 的收尾是 `.catch(() => {})` —— 一个字都不留。而这一句
- * 恰好罩住了最常见的「播不了」：接口没给地址、给了但不是 http(s)、wasm 解不出来。
- * 结果就是全库 15,932 条事件里 kind='play' 零条 —— 最该有数据的链路一个样本都没有。
- *
- * 按 `stage|code|msg` 去重、上限 10 条：同一个坏源会被反复点，逐条上报只是噪音。
- */
+// 播放地址解析失败按阶段、类型和消息去重，每次会话最多写 10 条本地日志。
 const PLAY_RESOLVE_SEEN = new Set();
 function trackPlayResolveError(stage, code, message) {
   try {
@@ -353,7 +345,7 @@ function warmFeedCover(id) {
   });
 }
 
-// 预热：起点及后若干条的封面（与 __hgFeedWarmBookmarks 同一起点节奏）。
+// 预热：起点及后若干条的封面（与 __hgFeedWarmLikes 同一起点节奏）。
 window.__hgFeedWarmCovers = function (items, startIndex) {
   const list = asArray(items);
   const start = Math.max(0, Number(startIndex) || 0);

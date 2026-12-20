@@ -42,7 +42,7 @@ final class SpiderStore {
     /** 应用私有目录下的 {@code files/spiders/}。 */
     private static final String INSTALL_DIR = "spiders";
 
-    /** 安装时的下载超时。源文件很小，20 秒足够；再久就是站点或代理出了问题。 */
+    /** 安装时的下载超时。 */
     private static final int INSTALL_TIMEOUT_S = 20;
 
     /** 限制单份脚本大小，避免读取时耗尽内存。 */
@@ -101,7 +101,7 @@ final class SpiderStore {
         if (spiderId == null || spiderId.length() == 0) {
             throw new IOException("没有指定要调用哪个 spider。");
         }
-        Entry e = find(ctx, spiderId);
+        Entry e = forCall(ctx, spiderId);
         if (e == null) {
             throw new IOException("找不到 spider：" + spiderId);
         }
@@ -215,6 +215,20 @@ final class SpiderStore {
      * 永远调不动的孤儿源。
      */
     static JSONObject installTo(File dir, String url, byte[] raw) throws Exception {
+        Entry e = checked(url, raw);
+        writeScript(dir, e.id, raw);
+        Log.i(TAG, "已安装源 " + e.id + " ← " + url + "（" + raw.length + " 字节）");
+        return new JSONObject()
+                .put("id", e.id)
+                .put("name", e.name)
+                .put("version", e.version)
+                .put("requires", e.requires)
+                .put("source", "user")
+                .put("ok", true)
+                .put("reason", "");
+    }
+
+    private static Entry checked(String url, byte[] raw) throws IOException {
         if (raw == null || raw.length == 0) throw new IOException("下载回来的内容是空的");
         if (raw.length > MAX_SOURCE_BYTES) {
             throw new IOException("源文件太大（" + (raw.length / 1024) + "KB），上限 2MB");
@@ -230,13 +244,22 @@ final class SpiderStore {
             throw new IOException("源 id 只能是小写字母、数字、下划线、连字符（最多 32 字符）：" + e.id);
         }
 
+        return e;
+    }
+
+    static void checkPackage(String id, byte[] raw) throws IOException {
+        Entry entry = checked(id + ".js", raw);
+        if (!entry.id.equals(id)) throw new IOException("脚本 id 与配置不一致：" + entry.id + " / " + id);
+    }
+
+    private static void writeScript(File dir, String id, byte[] raw) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("建不了源的目录：" + dir);
-        File target = new File(dir, e.id + ".js");
+        File target = new File(dir, id + ".js");
         // 临时文件带随机后缀：两个线程同时装同一个 id 时，固定名字会让两份内容
         // 交错写进同一个文件，先完成的 rename 把混合物固化成「坏源」。随机名各写
         // 各的，rename 仍然整体覆盖 target。后缀以 .js.tmp 结尾，扫描时照样被
         // fromFile 的 .js 过滤挡住，不会冒出孤儿条目。
-        File tmp = new File(dir, e.id + "." + java.util.UUID.randomUUID() + ".js.tmp");
+        File tmp = new File(dir, id + "." + java.util.UUID.randomUUID() + ".js.tmp");
         java.io.FileOutputStream out = new java.io.FileOutputStream(tmp);
         try {
             out.write(raw);
@@ -254,15 +277,33 @@ final class SpiderStore {
             tmp.delete();
             throw new IOException("写不进去：" + target.getName());
         }
-        Log.i(TAG, "已安装源 " + e.id + " ← " + url + "（" + raw.length + " 字节）");
-        return new JSONObject()
-                .put("id", e.id)
-                .put("name", e.name)
-                .put("version", e.version)
-                .put("requires", e.requires)
-                .put("source", "user")
-                .put("ok", true)
-                .put("reason", "");
+    }
+
+    static void writePackage(File dir, String id, byte[] raw) throws IOException {
+        checkPackage(id, raw);
+        writeScript(dir, id, raw);
+    }
+
+    static byte[] scriptBytes(File file) throws IOException {
+        if (file == null || !file.isFile()) throw new IOException("缺少源脚本，请重新安装");
+        return readBytes(new FileInputStream(file));
+    }
+
+    static byte[] legacyScript(Context context, String id) throws IOException {
+        Entry entry = find(context, id);
+        return scriptBytes(entry == null ? null : entry.file);
+    }
+
+    // 本地包只从自己的目录取脚本。远端安装查询仍只扫描顶层，双向都不回退。
+    static Entry forCall(Context ctx, String id) throws Exception {
+        JSONObject config = SourceConfig.read(ctx);
+        String url = config == null ? "" : config.optString("__url", "");
+        if (!SourcePackageStore.local(url)) return find(ctx, id);
+        if (!id.equals(SourcePackageStore.scriptId(config))) throw new IOException("当前源未声明该脚本");
+        File script = new File(SourcePackageStore.directory(ctx, url), id + ".js");
+        Entry entry = fromFile(script, "package");
+        if (entry == null || !id.equals(entry.id)) throw new IOException("本地源脚本缺失或 id 不一致");
+        return entry;
     }
 
     /** 删除用户安装的源。 */
@@ -282,7 +323,7 @@ final class SpiderStore {
     }
 
     /** 用户装的源放在应用私有目录：卸载应用就一起没了，不会被别的应用读到。 */
-    private static File installDir(Context ctx) {
+    static File installDir(Context ctx) {
         return new File(ctx.getFilesDir(), INSTALL_DIR);
     }
 
@@ -359,7 +400,7 @@ final class SpiderStore {
     // ── 元信息 ────────────────────────────────────────────────────────
 
     /** 一个源的描述。字段都是「读文件就能知道」的那些，没有一个需要执行。 */
-    private static final class Entry {
+    static final class Entry {
         String id;
         String name;
         int version;
@@ -445,6 +486,37 @@ final class SpiderStore {
         m.requires = strField(body, "requires");
         m.requiresWritten = hasKey(body, "requires");
         return m;
+    }
+
+    /** 预览只读对象顶层 hosts 数组里的字面量。实际放行仍由运行时取快照。 */
+    static void declaredHosts(byte[] script, Set<String> hosts) {
+        String src = new String(script, StandardCharsets.UTF_8);
+        int start = siteLiteralAt(src);
+        if (start < 0) return;
+        Matcher key = Pattern.compile("hosts\\s*:\\s*\\[").matcher(src);
+        int depth = 1;
+        for (int i = start + 1; i < src.length() && depth > 0;) {
+            int end = skipNoiseAt(src, i);
+            if (end == -1) return;
+            if (end != NOT_NOISE) { i = end; continue; }
+            char c = src.charAt(i);
+            if (c == '{') depth++;
+            if (c == '}') depth--;
+            if (depth == 1 && c == 'h' && !Character.isJavaIdentifierPart(src.charAt(i - 1))
+                    && key.region(i, src.length()).lookingAt()) {
+                i = key.end();
+                while (i < src.length() && src.charAt(i) != ']') {
+                    c = src.charAt(i);
+                    if (Character.isWhitespace(c) || c == ',') { i++; continue; }
+                    end = skipNoiseAt(src, i);
+                    if (end < 0) return;
+                    if (c == '\'' || c == '"' || c == '`') hosts.add(src.substring(i + 1, end - 1));
+                    i = end;
+                }
+                return;
+            }
+            i++;
+        }
     }
 
     /** 键存在性探测：值读不读得出字面量由 strField 判断，这里只看「写了没有」。 */
@@ -668,6 +740,10 @@ final class SpiderStore {
 
     /** 读到底，超过上限直接抛 —— 不截断，截断出来的源码是坏源码，报错更难查。 */
     private static String readFully(InputStream in) throws IOException {
+        return new String(readBytes(in), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readBytes(InputStream in) throws IOException {
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream(16 * 1024);
             byte[] buf = new byte[8192];
@@ -680,7 +756,7 @@ final class SpiderStore {
                 }
                 out.write(buf, 0, n);
             }
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            return out.toByteArray();
         } finally {
             try {
                 in.close();

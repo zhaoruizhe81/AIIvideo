@@ -5,53 +5,8 @@ import java.net.URL;
 import org.json.JSONObject;
 import okhttp3.Request;
 
-/**
- * 出站请求的唯一装配点。
- *
- * <p>这个类只回答两个问题，任何要发出去的请求都该来这里问：
- *
- * <ol>
- *   <li><b>带什么头</b> —— 源声明的那份模板（UA / Referer，{@code {origin}} 换成源域名）；</li>
- *   <li><b>走不走代理</b> —— {@link NetRoute#mustProxy} 那张表，和 {@code VlcRelay.wrap}
- *       同一个判据。</li>
- * </ol>
- *
- * <p>为什么要收在一处（2026-10-21 一天里踩的两个 403）：
- *
- * <p>这个 App 有两条出站通道 —— {@code AiiHttp}（接口、封面、spider 的 net）和
- * {@code VlcRelay}（播放取流）。两边各自判过一遍，于是同一天出了两个内容不同、
- * 根因相同的故障：
- *
- * <ul>
- *   <li>AGE 动漫：中继把该直连的 CDN 塞回代理节点，CDN 按地区回 403（路由判漏）；</li>
- *   <li>Pornhub：中继没套源声明的 Referer/UA，分片一律 403（请求头判漏）。</li>
- * </ul>
- *
- * <p>两次都是「另一条路没人回头看」。规范文档里写着「headers 是 App 侧（封面、
- * <b>播放取流</b>）发的请求头」，而实现里只有封面接上了 —— 文档描述的是一个
- * 不存在的统一层，现在把它补出来。
- *
- * <p>收进来之后，新加任何一种请求（字幕、解密密钥、封面兜底）只需要在这里确认
- * 一次判据，不必再各自抄一遍。
- */
+/** 接口、封面和播放中继共用源请求头模板。 */
 final class Outbound {
-
-    /**
-     * 请求用途。目前不影响判断，只进日志 —— 出问题时能一眼看出是「哪个环节」
-     * 被判成了直连/代理，而不是对着一串 URL 猜。
-     */
-    enum Kind {
-        API("接口"),
-        COVER("封面"),
-        PLAYLIST("播放列表"),
-        SEGMENT("分片");
-
-        final String label;
-
-        Kind(String label) {
-            this.label = label;
-        }
-    }
 
     private Outbound() {
     }
@@ -96,22 +51,7 @@ final class Outbound {
         }
     }
 
-    /**
-     * 从 URL 提取小写 host。这是**唯一**的 host 提取实现 —— 接口通道（AiiHttp）与
-     * 中继通道（VlcRelay）都来这里问，别再各写一份。
-     *
-     * <p>优先 OkHttp 的 {@code HttpUrl}：它宽松（原始中文、空格、竖线这类未转义
-     * 字符都收），而且就是真正发请求的那个解析器 —— 用它判路由，判出来的口径和
-     * 请求实际打出去的口径必然一致。它解析不出（无 scheme 等）再退严格
-     * {@code java.net.URI}；两条路都失败返回空串，调用方按各自的兜底语义处理
-     * （{@link #viaProxy} 是带代理，{@code needsRelayHop} 是不绕中继）。
-     *
-     * <p>原来中继侧自己 {@code new URI} 判：同一个含未转义字符的地址，AiiHttp
-     * 侧经 URL/HttpUrl 判直连、中继侧解析失败被判代理 —— 路由正好相反，症状
-     * 是「该直连的 CDN 被塞回境外节点 403」，和 2026-10-21 AGE 那次同型。
-     *
-     * @param url 目标地址；null 或完全解析不出返回空串
-     */
+    /** 按请求实际使用的解析器提取主机名，解析失败返回空串。 */
     static String hostOf(String url) {
         if (url == null || url.length() == 0) return "";
         okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(url);
@@ -122,22 +62,6 @@ final class Outbound {
         } catch (Exception e) {
             return "";
         }
-    }
-
-    /**
-     * 这条地址该不该走代理。
-     *
-     * <p>判据只有一处：{@link NetRoute#mustProxy}（源声明了 net 就按声明，没声明就
-     * 跟全局开关 + DirectHosts 白名单）。中继和接口请求都问它，别各判各的。
-     *
-     * <p>解析不出 host 时按「带代理」处理：宁可多绕一跳，也别把本该走代理的地址
-     * 放成直连 —— 后者是连接超时，比 403 还难解释。
-     */
-    static boolean viaProxy(String url) {
-        if (url == null || url.length() == 0) return false;
-        String host = hostOf(url);
-        if (host.length() == 0) return true;
-        return NetRoute.mustProxy(host);
     }
 
     /**

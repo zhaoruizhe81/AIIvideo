@@ -1,27 +1,29 @@
 'use strict';
 
-// AppStore 按账号和字符串 id 存储。换账号或清空时丢弃条目，旧回包凭对象身份失效。
-const bookmarkEntries = new Map();
-let accountGeneration = 0;
+// 每个内容源使用独立的页面会话。喜欢、收藏分别按视频 id 跟踪读取和写入。
+const bookmark = { action:'bookmark', list:'bookmarks', flag:'bookmarked', label:'收藏', entries:new Map() };
+const like = { action:'like', list:'likes', flag:'liked', label:'喜欢', entries:new Map() };
 let libraryRevision = 0;
 
-function bookmarkValue(value) {
-  return Boolean(value && typeof value === 'object' ? value.bookmarked : value);
+function markValue(mark, value) {
+  const on = typeof value === 'object' ? value?.[mark.flag] : value;
+  if (typeof on !== 'boolean') throw new Error(`${mark.label}状态无效`);
+  return on;
 }
 
-function savedInLibrary(key) {
-  return asArray(state.library?.bookmarks).some(item => String(item.id) === key);
+function savedInLibrary(mark, key) {
+  return asArray(state.library?.[mark.list]).some(item => String(item.id) === key);
 }
 
-function bookmarkState(id) {
+function markState(mark, id) {
   const key = String(id);
-  const entry = bookmarkEntries.get(key);
-  return entry ? entry.on : savedInLibrary(key);
+  const entry = mark.entries.get(key);
+  return entry ? entry.on : savedInLibrary(mark, key);
 }
 
-function showDetailBookmark(key, on, queue) {
-  if (state.route !== 'detail' || String(state.detail?.id) !== key || state.bookmarked === on) return;
-  state.bookmarked = on;
+function showDetailMark(mark, key, on, queue) {
+  if (state.route !== 'detail' || String(state.detail?.id) !== key || state[mark.flag] === on) return;
+  state[mark.flag] = on;
   const token = routeToken;
   const draw = () => {
     if (token === routeToken && state.route === 'detail' && String(state.detail?.id) === key) renderDetail();
@@ -37,89 +39,113 @@ function repaintLibrary() {
 
 async function loadLibrary() {
   const revision = ++libraryRevision;
-  const data = await api('library');
-  if (!data || revision !== libraryRevision) return false;
+  state.libraryLoading = true;
+  let data;
+  try {
+    data = await api('library');
+    if (!Array.isArray(data?.progress) || !Array.isArray(data?.bookmarks) || !Array.isArray(data?.likes)) throw new Error('片单数据不完整');
+  } catch (error) {
+    if (revision !== libraryRevision) return false;
+    state.libraryError = error.message || '读取失败';
+    throw error;
+  } finally {
+    if (revision === libraryRevision) state.libraryLoading = false;
+  }
+  if (revision !== libraryRevision) return false;
+  state.libraryError = '';
   state.library = data;
-  const ids = new Set(asArray(data.bookmarks).map(item => String(item.id)));
-  // 片单是全量快照，包含取消收藏的信息。进行中的切换仍等原生确认。
-  bookmarkEntries.forEach((entry, key) => {
-    if (!entry.writing) bookmarkEntries.set(key, { on: ids.has(key) });
-  });
-  if (state.detail) showDetailBookmark(String(state.detail.id), bookmarkState(state.detail.id));
+  for (const mark of [bookmark, like]) {
+    const ids = new Set(data[mark.list].map(item => String(item.id)));
+    mark.entries.forEach((entry, key) => {
+      if (!entry.writing) mark.entries.set(key, { on: ids.has(key) });
+    });
+    if (state.detail) showDetailMark(mark, String(state.detail.id), markState(mark, state.detail.id));
+  }
   return true;
 }
 
 function refreshLibrary() {
-  return loadLibrary().then(applied => { if (applied) repaintLibrary(); return applied; });
-}
-
-function invalidateBookmarks() {
-  ++libraryRevision;
-  bookmarkEntries.clear();
-  state.bookmarked = false;
-}
-
-function changeLibraryAccount() {
-  ++accountGeneration;
-  invalidateBookmarks();
-  state.library = null;
-  if (state.route === 'detail' && state.detail) {
-    renderDetail();
-    readBookmark(state.detail.id);
-  }
-  if (state.route === 'home') updateContinueWatching();
-  refreshLibrary().catch(() => {});
-}
-
-function readBookmark(id, queue) {
-  const key = String(id);
-  const previous = bookmarkEntries.get(key);
-  if (previous?.writing || previous?.reading) return;
-  const entry = { on: bookmarkState(key), reading: true };
-  bookmarkEntries.set(key, entry);
-  api('bookmark-state', {id:key}).then(value => {
-    if (bookmarkEntries.get(key) !== entry) return;
-    entry.on = bookmarkValue(value);
-    entry.reading = false;
-    showDetailBookmark(key, entry.on, queue);
-    if (state.library && savedInLibrary(key) !== entry.on) refreshLibrary().catch(() => {});
-  }, () => {
-    if (bookmarkEntries.get(key) === entry) bookmarkEntries.delete(key);
+  return loadLibrary().then(applied => { if (applied) repaintLibrary(); return applied; }, () => {
+    repaintLibrary();
+    return false;
   });
 }
 
-function toggleBookmark(id, item, fromDetail) {
+function invalidateLibrary(list) {
+  ++libraryRevision;
+  state.libraryLoading = false;
+  for (const mark of [bookmark, like]) {
+    if (list && list !== mark.list) continue;
+    mark.entries.clear();
+    state[mark.flag] = false;
+  }
+  if (!list) state.library = null;
+  else if (state.library) state.library[list] = [];
+  if (state.route === 'detail' && state.detail) renderDetail();
+}
+
+function initDetailMarks(id) {
+  state.bookmarked = markState(bookmark, id);
+  state.liked = markState(like, id);
+}
+
+function readDetailMarks(id, queue) {
+  readMark(bookmark, id, queue);
+  readMark(like, id, queue);
+}
+
+function readMark(mark, id, queue) {
   const key = String(id);
-  const current = bookmarkEntries.get(key);
+  const previous = mark.entries.get(key);
+  if (previous?.writing || previous?.reading) return;
+  const entry = { on: markState(mark, key), reading: true };
+  mark.entries.set(key, entry);
+  api(mark.action + '-state', {id:key}).then(value => {
+    if (mark.entries.get(key) !== entry) return;
+    entry.on = markValue(mark, value);
+    entry.reading = false;
+    showDetailMark(mark, key, entry.on, queue);
+    if (state.library && savedInLibrary(mark, key) !== entry.on) refreshLibrary();
+  }).catch(error => {
+    if (mark.entries.get(key) !== entry) return;
+    mark.entries.delete(key);
+    if (state.route === 'detail' && String(state.detail?.id) === key) toast(`${mark.label}状态读取失败：${error.message}`, true);
+  });
+}
+
+function toggleMark(mark, id, item, fromDetail) {
+  const key = String(id);
+  const current = mark.entries.get(key);
   // 原生执行的是翻转，重复派发会翻回去。未确认时共用同一次写入。
   if (current?.writing) return current;
-  const before = bookmarkState(key);
+  const before = markState(mark, key);
   const entry = { on: !before, writing: true };
   const token = routeToken;
-  bookmarkEntries.set(key, entry);
-  showDetailBookmark(key, entry.on);
+  mark.entries.set(key, entry);
+  showDetailMark(mark, key, entry.on);
   entry.done = (async () => {
     let failure;
     try {
       if (!item) item = await api('detail', {id:key});
-      if (bookmarkEntries.get(key) !== entry) return;
-      entry.on = bookmarkValue(await api('bookmark', item));
+      if (mark.entries.get(key) !== entry) return;
+      entry.on = markValue(mark, await api(mark.action, item));
     } catch (error) {
       failure = error;
       entry.on = before;
     }
-    if (bookmarkEntries.get(key) !== entry) return;
+    if (mark.entries.get(key) !== entry) return;
     entry.writing = false;
     ++libraryRevision;
+    state.libraryLoading = false;
     if (!failure && state.library) {
-      const list = asArray(state.library.bookmarks).filter(row => String(row.id) !== key);
+      const list = asArray(state.library[mark.list]).filter(row => String(row.id) !== key);
       if (entry.on) list.unshift({ ...item, id:key, addedAt:Date.now() });
-      state.library.bookmarks = list;
+      state.library[mark.list] = list;
     }
-    showDetailBookmark(key, entry.on);
-    if (state.library) repaintLibrary(); else refreshLibrary().catch(() => {});
+    showDetailMark(mark, key, entry.on);
+    if (state.library) repaintLibrary(); else refreshLibrary();
     if (fromDetail && token === routeToken && state.route === 'detail' && String(state.detail?.id) === key) {
-      toast(failure ? failure.message : entry.on ? '已加入我的片单' : '已取消收藏', Boolean(failure));
+      toast(failure ? `${mark.label}操作失败：${failure.message}` : (entry.on ? '已' : '已取消') + mark.label, Boolean(failure));
     }
   })();
   return entry;
@@ -127,23 +153,31 @@ function toggleBookmark(id, item, fromDetail) {
 
 // VlcPlayerActivity 用 evaluateJavascript 同步取布尔值。轮询期间保留乐观值，
 // Ready 单独表示已确认或已回滚，重复查询不会再次发起读取。
-window.__hgFeedBookmarkReady = function (id) {
-  const entry = bookmarkEntries.get(String(id));
+function feedMarkReady(mark, id) {
+  const entry = mark.entries.get(String(id));
   return Boolean(entry && !entry.reading && !entry.writing);
-};
-window.__hgFeedBookmarkState = function (id) {
-  if (!bookmarkEntries.has(String(id))) readBookmark(id);
-  return bookmarkState(id);
-};
-window.__hgFeedWarmBookmarks = function (items, startIndex) {
+}
+function feedMarkState(mark, id) {
+  if (!mark.entries.has(String(id))) readMark(mark, id);
+  return markState(mark, id);
+}
+function warmFeedMarks(mark, items, startIndex) {
   const start = Math.max(0, Number(startIndex) || 0);
   asArray(items).slice(start, start + 6).forEach(item => {
-    if (item?.id != null) window.__hgFeedBookmarkState(item.id);
+    if (item?.id != null) feedMarkState(mark, item.id);
   });
-};
-window.__hgFeedToggleBookmark = function (id) {
+}
+function toggleFeedMark(mark, id) {
   const key = String(id);
   const item = asArray(state.feedContext?.items).find(row => String(row.id) === key);
-  return toggleBookmark(key, item && { id:key, title:item.title || '', cover:item.cover || '',
+  return toggleMark(mark, key, item && { id:key, title:item.title || '', cover:item.cover || '',
     source:item.source || window.HG_SOURCE_KEY || '' }, false).on;
-};
+}
+window.__hgFeedBookmarkReady = id => feedMarkReady(bookmark, id);
+window.__hgFeedBookmarkState = id => feedMarkState(bookmark, id);
+window.__hgFeedToggleBookmark = id => toggleFeedMark(bookmark, id);
+window.__hgFeedWarmBookmarks = (items, start) => warmFeedMarks(bookmark, items, start);
+window.__hgFeedLikeReady = id => feedMarkReady(like, id);
+window.__hgFeedLikeState = id => feedMarkState(like, id);
+window.__hgFeedToggleLike = id => toggleFeedMark(like, id);
+window.__hgFeedWarmLikes = (items, start) => warmFeedMarks(like, items, start);

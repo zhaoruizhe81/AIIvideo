@@ -9,51 +9,19 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-import okhttp3.OkHttpClient;
-import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okio.BufferedSource;
 import okhttp3.ResponseBody;
 
 /**
- * 把 libVLC 的取流请求接到我们自己的 OkHttp 上，走内置代理。
- *
- * ── 为什么需要这个 ────────────────────────────────────────────────────
- * 内置核心起来的 SOCKS5 只在 Java 侧对 OkHttp 生效。libVLC 是原生栈，
- * 它的取流不走 OkHttp，所以核心开着时视频流仍然是直连的 —— 表现是
- * 「列表能刷出来、点开播不了」，因为接口走了代理而 CDN 没有。
- *
- * 原本以为加个 media option 就完事，实测两条都不行（2026-10-18 真机）：
- *
- *   · `:socks=host:port`      字符串在 .so 里确实有，但挂的是 Live555 的
- *                             RTSP 栈（SocksNegotiate 上下文全是
- *                             OnDemandServerMediaSubsession / RTPSink）。
- *                             播放时 SOCKS 端口零连接，视频直连出画。
- *   · `:http-proxy=host:port` 同样零连接。用假代理（只记日志不转发）验过，
- *                             连上去的请求一个都没有。
- *   · 全局 `--socks=`         放在 new LibVLC(options) 里，一样无效。
- *
- * 所以 VLC 本身没法被配置成走代理。能让它走代理的唯一办法是**换地址**：
- * 给它一个本机 HTTP 地址，那个地址背后是我们的 OkHttp。
- *
- * ── 怎么接 ────────────────────────────────────────────────────────────
- *
- *   VLC ──HTTP──> 127.0.0.1:<port>/s?u=<base64 的原始地址>
- *                        │
- *                        └─ OkHttp（带 effectiveProxy）──> 原站/CDN
- *
- * 选这个形状而不是「透传原始路径」，是因为 VLC 会自己拼相对地址（m3u8 的
- * 分片就是相对主播放列表解析的）。把原始 URL 整个编码进 query，VLC 无论
- * 怎么拼都只会拼出 `/s?u=...` 这一种形状，我们不用维护任何映射表。
- *
+ * 本地播放中继负责改写播放列表、过滤广告和纠正伪装分片的媒体类型。
  * ── Range 必须原样透传 ────────────────────────────────────────────────
  * 媒体栈靠 Range 做 seek 和拖进度。抽掉的话要么整集从头读，要么直接判
  * 「不支持」。这里上下行都原样搬：请求头 Range 转给 OkHttp，响应的
@@ -87,9 +55,6 @@ final class VlcRelay {
 
     /**
      * 起一个只监听回环的中继。已经起来就直接复用。
-     *
-     * 绑 127.0.0.1 而不是通配地址：这个是**无鉴权的开放代理**，绑到 0.0.0.0
-     * 等于同网段任何人拿它当跳板，而且流量会从用户的代理节点出去。
      */
     static VlcRelay ensure() throws IOException {
         VlcRelay local = instance;
@@ -155,14 +120,7 @@ final class VlcRelay {
         return q >= 0 && s.indexOf("media_type=") > 0;
     }
 
-    /**
-     * 把原始播放地址包成中继地址。中继没起来时返回 null，调用方退回原始地址
-     * （直连，和没有内置核心时的行为一致）。
-     *
-     * 判断根据是 effectiveProxy() 而不是「中继在不在跑」：代理串为空就说明
-     * 核心没开（或者是直连/外部地址模式），这时候绕中继纯属多一跳。
-     * 这样即使某处漏了 shutdown()，核心一停中继自然就没人用了。
-     */
+    /** 仅包装需要中继处理的播放地址，失败时由播放器使用原地址。 */
     static String wrap(String originalUrl) {
         if (originalUrl == null || originalUrl.length() == 0) return null;
         // 本地回环地址不包一层：一是没意义，二是会绕出环来。
@@ -170,40 +128,7 @@ final class VlcRelay {
             return null;
         }
 
-        // ── 伪装后缀：不管有没有代理都要绕中继 ────────────────────────────
-        //
-        // 这一条比「走不走代理」更刚性：它是**正确性**问题，不是路径优化。
-        // VLC 见到 .jpg 就按图片解，直连过去必然 demux 失败 —— 而绕中继就修好了，
-        // 因为中继自己判类型（#EXTM3U 开头当播放列表，其余按 MPEG-TS）。
-        //
-        // 2026-10-19 真机就是这么卡住的：AGE动漫 播到一半永远黑屏，日志里
-        // Failed to create demuxer，而解析出来的地址尾巴是 &media_type=jpg。
-        boolean disguise = disguised(originalUrl);
-        if (!disguise && AiiHttp.effectiveProxy().length() == 0) return null;
-
-        // 分流：直连表里的域名连中继都不用绕 —— VLC 自己拉原始地址就是直连，
-        // 绕一跳本地 OkHttp 纯属白费（而且 relayClient 如果不摘代理，反而把
-        // 直连域名又塞回那条节点，表就白挂了）。
-        // 路由决策只问 NetRoute 一处。以前这里问的是 DirectHosts（白名单），
-        // 而源的 net.proxy 声明改由 NetRoute 接管 —— 两处各问一个表就会漂。
-        // 语义只有一条：**这条地址明确该走代理才绕中继**，其余直连。
-        // 伪装后缀是例外：它绕中继是为了改类型判定，不是为了代理。
-        if (!disguise) {
-            // 播放列表一律绕中继 —— 中继要拿到它才能剔广告、才能改写相对地址。
-            // 分片仍然按原路由走（见 rewriteM3u8Smart）：直连源的分片一条都不进中继，
-            // 否则 1080p 每条分片都多绕一跳本机 OkHttp。
-            //
-            // 注意：绕进来 ≠ 走代理。中继里那条请求用哪条出口由 relayViaProxy()
-            // 单独判（2026-10-21 的回归就是这里只判了「绕不绕」、没判「走不走代理」，
-            // 直连 CDN 被塞回境外节点，AGE 全挂）。
-            if (!isPlaylistUrl(originalUrl)) {
-                // host 提取走 Outbound 的唯一实现（HttpUrl 宽松优先）。原来这里自己
-                // new URI：带未转义字符（原始中文/空格/竖线）的地址解析失败被静默
-                // 跳过，直连域被包进中继、serve 里又被判成走代理出境 —— AiiHttp 侧
-                // 对同一地址判的是直连，两通道口径正好相反。
-                if (!Outbound.viaProxy(originalUrl)) return null;
-            }
-        }
+        if (!needsRelayHop(originalUrl)) return null;
         try {
             VlcRelay relay = ensure();
             if (relay.port() <= 0) return null;
@@ -228,21 +153,6 @@ final class VlcRelay {
         sourceProfile = profile;
     }
 
-    /**
-     * 中继里这条地址该不该带代理 —— 跟 {@link #wrap} 用同一个判据（NetRoute）。
-     *
-     * <p>两条路原来是分开的：wrap 决定「绕不绕中继」（mustProxy 才绕），
-     * 中继内部固定「跟着全局代理」。2.0.16 起播放列表一律要绕中继（剔广告、
-     * 改相对地址都得先拿到它），wrap 那道闸就不再看 mustProxy 了 —— 于是判据
-     * 必须在这里补上，否则直连域名会被塞回代理节点。
-     *
-     * <p>解析不出 host 时按「带代理」处理：宁可多绕一跳，也别把本该走代理的
-     * 地址放成直连 —— 后者是连接超时，比 403 还难解释。
-     */
-    private static boolean relayViaProxy(String url) {
-        return Outbound.viaProxy(url);
-    }
-
     // ── base64url，不带 padding ───────────────────────────────────────
     //
     // 用 base64url 而不是 URLEncoder：后者把每个非 ASCII 字节展开成 %XX（三倍长），
@@ -264,9 +174,7 @@ final class VlcRelay {
 
     // ── 本地中继的请求签名（防同机借用）────────────────────────────────
     //
-    // 中继是绑在 127.0.0.1 的无鉴权代理，而 Android 各应用共享 loopback——
-    // 同机任意应用扫到端口就能拿 /s?u= 借道我们配的代理出口发任意请求、读回
-    // 响应体。给每个回指 URL 附一个 HMAC-SHA256 签名（进程内随机密钥），
+    // Android 各应用共享回环网络。给每个回指 URL 附上进程内随机密钥生成的签名，
     // serve 侧验签：缺失 / 不符 / 与 u 对不上，一律 403。u 与 k 绑定，拆改无效。
 
     /** 进程内随机密钥，懒加载一次。中继地址本来就只在本进程内有意义，无需持久化。 */
@@ -417,26 +325,18 @@ final class VlcRelay {
                 return;
             }
 
-            // 验签先行（在挑路由、碰上游之前）：k 缺失 / 篡改 / 与 u 对不上，一律
-            // 403。中继虽只绑 127.0.0.1，但 Android 各应用共享 loopback，无签名等于
-            // 同机任意应用都能借道我们配的代理出口。
+            // 访问上游前先验证签名。
             if (!verifyFor(original, param(query, "k"))) {
                 log("签名校验失败，拒绝 " + shortUrl(original));
                 writeSimple(out, 403, "Forbidden");
                 return;
             }
 
-            // 这一条该不该走代理：跟 wrap() 里同一个判据（NetRoute），
-            // 不能再无条件跟随 effectiveProxy() —— 播放列表现在即使该直连也
-            // 绕中继，直连域被塞回代理节点就会被 CDN 按地区拒（见 MediaProxy
-            // 里 relayClient(boolean) 的注释）。
-            final boolean viaProxy = relayViaProxy(original);
-
             if ("HEAD".equalsIgnoreCase(method)) {
                 // VLC 有时先探一次。发一个不带 body 的 GET 拿状态和长度。
                 Request.Builder probe = new Request.Builder().url(original).head();
                 applyHeaders(probe, headers, false, original);
-                call = MediaProxy.relayClient(viaProxy).newCall(probe.build());
+                call = MediaProxy.relayClient().newCall(probe.build());
                 response = call.execute();
                 writeHead(out, response);
                 return;
@@ -444,7 +344,7 @@ final class VlcRelay {
 
             // ── 过盾域名改走 WebView ──────────────────────────────────
             //
-            // 2026-10-18 真机：surrit.com 的 playlist.m3u8 用 OkHttp（走代理、
+            // 2026-10-18 真机：surrit.com 的 playlist.m3u8 用 OkHttp（
             // 带 Referer、强制 HTTP/1.1）一律 403 —— Cloudflare 的
             // "Attention Required"，和 Mac 上 curl 的响应一模一样。而同一个
             // 地址在站点 WebView 里 fetch 是 200，跨源、不带 cookie 也是 200。
@@ -464,11 +364,11 @@ final class VlcRelay {
             // （真机实测 v4.ppqrrs.com 的 index.m3u8 被 VLC 带 Range 请求，回 206，
             //  于是剔广告那段整个被跳过 —— 列表原样透传）。
             applyHeaders(builder, headers, isPlaylistUrl(original) || disguised(original), original);
-            call = MediaProxy.relayClient(viaProxy).newCall(builder.build());
+            call = MediaProxy.relayClient().newCall(builder.build());
             response = call.execute();
             noteUpstream(response.code());
             log("上游 " + response.code() + " " + response.protocol()
-                    + (viaProxy ? " 经代理 " : " 直连 ") + shortUrl(original));
+                    + " " + shortUrl(original));
 
             // ── 播放列表必须改写，不管走哪条路 ─────────────────────────
             //
@@ -578,7 +478,7 @@ final class VlcRelay {
             // 用户播完退出、拖进度、VLC 主动断连都会走到这里，属于正常。
             // 但取流本身挂掉也走这里，两者得能分开 —— 所以带上正在取的那个地址
             // 和异常全名（ConnectionReset / SocketTimeout / SSLHandshake 各指向
-            // 完全不同的原因：上游掐了 / 代理不通 / Cloudflare 拦了）。
+            // 完全不同的原因：上游掐了 / 网络不通 / Cloudflare 拦了）。
             log("连接结束：" + e.getClass().getName()
                     + (original == null ? "" : " @" + shortUrl(original))
                     + (e.getMessage() == null ? "" : " " + e.getMessage()));
@@ -720,9 +620,7 @@ final class VlcRelay {
                 sb.append(line).append('\n');
                 continue;
             }
-            // 这里**不能**回头用 wrap()：它会把「直连表里的域名」退回原地址，
-            // 而这条路上原地址就是 Cloudflare 的 403。必须让 VLC 的每一个
-            // 请求都回到中继来。
+            // WebView 取流路径下所有分片都需保留中继。
             sb.append(relayUrl(prefix, abs)).append('\n');
             rewrites++;
         }
@@ -1077,14 +975,7 @@ final class VlcRelay {
         }
     }
 
-    /**
-     * 同 {@link #rewriteM3u8}，但**按每条 URI 自己的路由**决定绕不绕中继。
-     *
-     * <p>为什么要有这一版：直连源（源把播放域名声明成直连）的分片本来一条都不该
-     * 进中继，可播放列表又必须进中继才能剔广告。以前 wrap() 见直连就直接放给 VLC，
-     * 于是这类源的中继一次都看不到播放列表 —— 广告过滤对它们等于不存在。
-     * 现在列表进中继、分片照旧直连，两者都拿到。
-     */
+    /** 子列表和伪装分片继续走中继，普通分片交给 VLC。 */
     static String[] rewriteM3u8Smart(String text, String baseAbs, String prefix) {
         StringBuilder sb = new StringBuilder(text.length() + 256);
         String[] lines = text.split("\n");
@@ -1109,7 +1000,7 @@ final class VlcRelay {
             // master 列表里的子列表也必须是中继地址 —— 否则 VLC 直接去拉媒体列表，
             // 中继只在 master 上转了一圈（实测 v4.ppqrrs.com：master 一眼过，
             // 真正的 886 段媒体列表全在直连里，剔广告等于没装）。
-            if (needsRelayHop(abs) || isPlaylistUrl(abs)) {
+            if (needsRelayHop(abs)) {
                 sb.append(relayUrl(prefix, abs)).append('\n');
             } else {
                 // 直连分片：写绝对地址，VLC 自己去拉，中继不掺和。
@@ -1120,15 +1011,8 @@ final class VlcRelay {
         return new String[] { sb.toString(), String.valueOf(rewrites) };
     }
 
-    /** 这条地址要不要绕中继？判据和 {@link #wrap} 同源，只是不分「是不是播放列表」。 */
     static boolean needsRelayHop(String abs) {
-        if (abs == null || abs.length() == 0) return false;
-        if (disguised(abs)) return true;
-        if (AiiHttp.effectiveProxy().length() == 0) return false;
-        // 与 wrap/viaProxy 同一份 host 提取（HttpUrl 宽松优先），别再各写一份 new URI。
-        // 解析不出（hostOf 返回空串）时 mustProxy 按 false 算 —— 与原来 catch 返回
-        // false 的兜底一致。
-        return NetRoute.mustProxy(Outbound.hostOf(abs));
+        return abs != null && (disguised(abs) || isPlaylistUrl(abs));
     }
 
     /** 这条地址是不是一份播放列表（按路径后缀判，交给中继自己改写）。 */
@@ -1153,9 +1037,6 @@ final class VlcRelay {
      * <p>返回 {@code null} 表示这一行没有 URI 属性（或都已经包过了），调用方原样保留。
      * 只在真的改动了属性时才算改写过 —— 否则 {@code #EXTINF}、{@code #EXT-X-ENDLIST}
      * 这类纯标记行会把改写条数撑大，日志读起来就失真了。
-     *
-     * <p>绝对地址照样包一层：{@code #EXT-X-KEY} 直接指向 CDN 的话，VLC 会绕过中继
-     * 去连，而这个站的 CDN 域名既不在直连表里也没走代理，一样是连不上。
      *
      * <p>absolute 化走 {@link #resolveAbsOrNull}（严格 URI 优先、HttpUrl 宽松回退，
      * 与分片行同一条规矩）。两条路都失败时该属性值<b>原样保留、不包 {@code u=}</b>

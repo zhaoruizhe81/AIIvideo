@@ -20,22 +20,20 @@ function navigateDock(tab) {
 function tapDock(button) {
   const tab = button.dataset.nav;
   const now = performance.now();
-  if (lastDockTap.tab === tab && now - lastDockTap.at < 320) {
-    const alreadyNavigated = lastDockTap.navigated;
-    lastDockTap = { tab: '', at: 0, navigated: false };
-    const icon = button.querySelector('.nav-icon');
-    icon?.classList.remove('dock-bounce');
-    void icon?.offsetWidth;
-    icon?.classList.add('dock-bounce');
-    icon?.addEventListener('animationend', () => icon.classList.remove('dock-bounce'), { once: true });
+  const route = tab === 'home' ? 'home' : tab === 'library' ? 'library' : 'category';
+  const current = state.route === route && state.tab === tab;
+  if (current && lastDockTap.tab === tab && now - lastDockTap.at < 320) {
+    lastDockTap = { tab: '', at: 0 };
     scroll.scrollTop = 0;
-    if (!alreadyNavigated) navigateDock(tab);
+    window.HGMotion?.pulse(button);
     return;
   }
-  const route = tab === 'home' ? 'home' : tab === 'library' ? 'library' : 'category';
-  const navigated = state.route !== route || state.tab !== tab;
-  lastDockTap = { tab, at: now, navigated };
-  if (navigated) navigateDock(tab);
+  lastDockTap = { tab, at: now };
+  if (current) return;
+  // 不同分类共用 category 路由，只有这种切换不会触发 setRoute 的入场。
+  const sibling = state.route === 'category' && route === 'category';
+  navigateDock(tab);
+  if (sibling) window.HGMotion?.enter();
 }
 
 function startHome() {
@@ -50,20 +48,30 @@ function closeUnlock() {
 
 function fitFilmRows() {
   if (!content) return;
+  const changes = [];
   content.querySelectorAll('.film-row').forEach(row => {
     const columns = Math.ceil(row.children.length / 2);
-    if (!columns) { row.classList.remove('is-fit'); return; }
-    const style = getComputedStyle(row);
-    const gap = parseFloat(style.columnGap) || 10;
-    const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-    const available = row.clientWidth - padding;
-    const minimum = 106;
-    const needed = columns * minimum + (columns - 1) * gap;
-    row.classList.toggle('is-fit', needed < available - 4);
+    let fit = false;
+    if (columns) {
+      const style = getComputedStyle(row);
+      const gap = parseFloat(style.columnGap) || 10;
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      fit = columns * 106 + (columns - 1) * gap < row.clientWidth - padding - 4;
+    }
+    if (row.classList.contains('is-fit') !== fit) changes.push({ row, fit });
   });
+  // 所有行共用一次布局，避免上一行的网格变化触发下一行同步重排。
+  changes.forEach(({ row, fit }) => row.classList.toggle('is-fit', fit));
 }
 
+let filmFitFrame = null;
 function scheduleFilmFit() {
   clearTimeout(filmFitTimer);
-  filmFitTimer = setTimeout(fitFilmRows, 60);
+  if (filmFitFrame !== null) return;
+  filmFitTimer = setTimeout(() => {
+    filmFitFrame = requestAnimationFrame(() => {
+      filmFitFrame = null;
+      fitFilmRows();
+    });
+  }, 60);
 }

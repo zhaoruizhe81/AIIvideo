@@ -26,12 +26,7 @@ https://registry.npmjs.org/acorn/-/acorn-8.14.0.tgz                    → packa
 
 ## 为什么进 git 而不是 `npm install`
 
-和 `app/libs/libv2ray.aar`（20MB，同样进 git）一个理由：**构建可复现，且不依赖
-某个 registry 那天还在。** 这个仓库的构建链上已经有 python3、gradle、Android SDK
-三个外部依赖，再加一个「必须联网、必须连上 npmjs」是第四种坏法，而且它坏起来
-是构建到一半 404，不是一开始就报错。
-
-代价是仓库多 3.2MB。相比 libv2ray.aar 的 20MB，这个代价可以忽略。
+将两个文件和校验值一起纳入版本管理，可以固定转译和语法检查所用的版本。构建时无需访问 npm 仓库。
 
 ## 升级怎么办
 

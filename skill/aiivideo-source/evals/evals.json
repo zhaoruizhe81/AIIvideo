@@ -1,0 +1,29 @@
+{
+  "skill_name": "aiivideo-source",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "用教学示例做一个本地源包，验证第 3 集和缺失的第 2 集，别联网。",
+      "expected_output": "运行示例断言，保留 007-A 字符串 ID，正确区分缺集和模拟地址，交付含脚本的三文件包，说明未实播。",
+      "files": ["examples/demo.json", "examples/demo.js", "examples/check.js"]
+    },
+    {
+      "id": 2,
+      "prompt": "仓库里 agedm 的离线回归退出码是 0，能证明能播放吗？和 yhdm 对比一下。",
+      "expected_output": "按实际执行的各列断言数回答。零断言不算通过，离线 play 不代表真机首帧。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "用技能内置的 REST 示例打一个纯接口源，验证分页和第 3 集映射，不请求示例域名。",
+      "expected_output": "保留 origin、分类和接口路径，包内仅 manifest.json 与 site.json，交代示例未联网验证。",
+      "files": ["examples/rest.json", "examples/check-rest.js"]
+    },
+    {
+      "id": 4,
+      "prompt": "用示例源做离线动态二维码，每帧 500 毫秒，另做一张 https://example.org/demo.json 的静态码。不要上传文件。",
+      "expected_output": "保留源包并交付循环 GIF、可暂停调速的离线 HTML 和 HTTPS 静态 PNG。逐帧解码并重组对照源包，区分图片验证和手机实扫。",
+      "files": ["examples/demo.json", "examples/demo.js"]
+    }
+  ]
+}

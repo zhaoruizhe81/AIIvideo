@@ -23,10 +23,8 @@ android {
     ndkVersion = "27.0.12077973"
 
     // spider 宿主的跨进程通道（ISpiderChannel.aidl）。AGP 8 起 aidl 默认关。
-    // buildConfig：埋点密钥从本地 properties 注入，别写进源码 —— 仓库是公开的。
     buildFeatures {
         aidl = true
-        buildConfig = true
     }
 
     defaultConfig {
@@ -90,23 +88,16 @@ android {
         }
     }
 
-    // 埋点密钥：只在本地 keystore.properties 里有（不进 git）。
-    // 没有就留空串 —— 空密钥的请求服务端一律 401，等于这条链静默关掉，
-    // 不影响任何用户路径，也免得把「开发机没配密钥」变成构建失败。
-    val trackSecret = keystoreProps.getProperty("trackSecret") ?: ""
-
     buildTypes {
         release {
             if (keystoreProps.isNotEmpty()) {
                 signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = false
-            buildConfigField("String", "TRACK_SECRET", "\"" + trackSecret + "\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
             isMinifyEnabled = false
-            buildConfigField("String", "TRACK_SECRET", "\"" + trackSecret + "\"")
         }
     }
 
@@ -152,6 +143,9 @@ android {
 }
 
 dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.sparrowwallet:hummingbird:1.8.0")
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
@@ -159,23 +153,13 @@ dependencies {
     implementation("androidx.webkit:webkit:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.10.0")
 
-    // Parse：官方 artifact 只在 jitpack 上有，mavenCentral 是 404
-    implementation("com.github.parse-community.Parse-SDK-Android:parse:4.4.0")
+    implementation("androidx.room:room-runtime:2.6.1")
+    annotationProcessor("androidx.room:room-compiler:2.6.1")
 
     // libVLC：自带 FFmpeg 软解，so 只留 arm64-v8a
     implementation("org.videolan.android:libvlc-all:3.7.7")
 
-    // libv2ray（2dust/AndroidLibV2rayLite 打出来的 AAR）：给 app 起一个本地 SOCKS5，
-    // 让 OkHttp 与 libVLC 自己走代理，不碰 VpnService、不改系统路由。
-    //
-    // 仓库里这份是精简过的：原包 68MB 带四个 ABI，这里 20.4MB —— 只留
-    // arm64-v8a/libgojni.so（42MB，压缩后约 20MB）+ classes.jar + geoip/geosite。
-    // 上面 splits.abi 已经 include 了 arm64-v8a，两边口径一致：32 位机器上
-    // libgojni.so 不会出现，ProxyCore.available() 返回 false，功能整体退成直连。
-    //
-    // 放进 app/libs 并进 git，比「去某个地址下载」多换一份可复现的构建。
-    implementation(files("libs/libv2ray.aar"))
-
+    testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("junit:junit:4.13.2")
     // 单测的 classpath 里 android.jar 排在前面，它的 org.json 是空壳
     // （put() 不存值、size() 恒 0）。换成真的实现，否则所有断言都失真 ——

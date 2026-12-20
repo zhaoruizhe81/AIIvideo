@@ -87,7 +87,7 @@ final class SiteRepository {
      *
      * <p>只带 {@code Referer: <源 origin>} —— Referer 本身不是秘密，防盗链
      * 通常只认它；绝不带源 cookie / 源 UA。「能泄露的只有我们拉了这个地址」，凭据
-     * 不给就无从借道外传。走全局路由，不吃源钉死的 hosts/DoH。
+     * 不给就无从借道外传。采用系统解析，忽略源声明的 hosts/DoH。
      * 超时不用这边传：AiiHttp 默认 8s 连接 / 15s 读取，与原来 15s 的意图一致。
      *
      * <p>返回**原始字节**，解密和验图由调用方流水线做 —— aes-cbc 源的封面是密文，
@@ -147,29 +147,14 @@ final class SiteRepository {
         }
     }
 
-    /** 首次进观测集的上报（方案 §4.2）。服务端据此看轮换族，不用人翻日志。 */
-    private void reportHostTrusted(String host) {
-        try {
-            Report.event("cover", "cover_host_trusted", new JSONObject().put("host", host));
-        } catch (Throwable ignored) {
-            // 上报永远不挡出图。
-        }
-    }
-
     // ── 封面失败的负缓存 ────────────────────────────────────────────────
     //
     // 前台滚动时会不停重试同一张封面（cover.js 每 30 秒一次、且列表重绘又会问）。
-    // 没有这一层的话，一次故障能刷出几百条一模一样的上报 —— 线上那 1340 条
-    // 「封面解密结果无效」里绝大多数是这么来的。第一次照常抛、照常报；
-    // 五分钟内同样的地址直接抛缓存里那条，并且带上 Report.Once，dispatch 不再上报。
-    //
     // ── 键分两层（2026-10-25）────────────────────────────────────────
     // 只按 URL 存是不够的：一个源的封面主机挂了，**每一张封面的 URL 都不同**，
     // 缓存一次都命中不了。线上证据：一台设备 34 条「无效封面域名」，横跨 351 分钟
     // —— 那是列表里 34 张不同封面的同一个配置错误。
     //
-    // 所以再存一份按**主机**的：同一个主机上的失败，后面那些不再逐个上报。
-    // 消息里带上第一次的原文，方便知道是哪一类问题（白名单/网络/解密）。
     private static final long FAIL_CACHE_MS = 5 * 60 * 1000L;
     /**
      * 网络类失败的主机冻结期。**必须远短于 FAIL_CACHE_MS**。
@@ -188,14 +173,12 @@ final class SiteRepository {
             new java.util.concurrent.ConcurrentHashMap<String, Long>();
 
     // ── 诊断 ring：灰块要能被归因（方案 §4.5）──────────────────────────
-    // 负缓存把失败合并了、Report.Once 把上报挡了 —— 都是对的，但代价是
-    // 「此刻为什么没封面」没人答得上来。这个 ring 是给「封面诊断」页看的
-    // 本地记录，不上报：最近 20 条失败，什么时候、哪台主机、为什么。
+    // 本地保留最近 20 条失败，供封面诊断页显示。
     private static final java.util.Deque<String> RECENT_FAILURES =
             new java.util.concurrent.ConcurrentLinkedDeque<String>();
     private static final int RECENT_FAILURES_MAX = 20;
 
-    /** 缓存过的那条失败：消息和第一次一模一样，但重试时不再进上报。 */
+    /** 重试沿用第一次失败的消息和到期时间。 */
     static final class CoverFailure extends IllegalStateException implements Report.Once {
         final long until;
 
@@ -211,9 +194,7 @@ final class SiteRepository {
     }
 
     /**
-     * @param hostTtlMs 主机这一层冻多久。网络类传 {@link #FAIL_HOST_NET_MS}：
-     *                  短冻是为了让界面自己好起来，不是为了省上报 —— 上报那边
-     *                  有 Report.Once 兜着，重复的那几条本来也发不出去。
+     * @param hostTtlMs 主机失败缓存时长。网络故障使用较短的 {@link #FAIL_HOST_NET_MS}。
      */
     static void rememberFailure(String url, String message, long hostTtlMs) {
         if (FAILED.size() > FAIL_CACHE_MAX) {
@@ -257,9 +238,7 @@ final class SiteRepository {
     /**
      * 这个主机的同一条 URL 之外，还有没有别的封面在同一个坑里。
      *
-     * 命中时返回一条**带 Report.Once 的**异常：调用方照常失败（该有的错误态不变），
-     * 但 `dispatch` 里 `!Report.isOnce(error)` 会挡住上报 —— 一次主机级故障
-     * 只留一条记录，不是几十条。
+     * 命中时返回带 Report.Once 标记的异常，避免重复记录同一故障。
      */
     static CoverFailure hostFailure(String url) {
         String host = hostOf(url);
@@ -272,10 +251,6 @@ final class SiteRepository {
         }
         return new CoverFailure("封面主机刚刚失败过（" + host + "），本轮不再重复上报", until);
     }
-
-    // ── 只给单测用的两个口子 ───────────────────────────────────────────
-    // 都带 Test 后缀，生产代码里搜不到调用点。缓存是静态的，不重置的话
-    // 用例之间会互相污染（和 ReportTest 里 setSource 那个坑同一类）。
 
     static void resetCoverFailureCache() {
         FAILED.clear();
@@ -401,7 +376,7 @@ final class SiteRepository {
     }
 
     /**
-     * 控制面（源/播放器/代理/进度/HTTP）要用的 profile。
+     * 控制面（源/播放器/进度/HTTP）要用的 profile。
      *
      * 单独开一个访问器而不是把字段放开：detail 那条路是「按 id 取数据」，
      * 这条是「把当前生效的源配置交给状态机」—— 两者语义不同，
@@ -462,7 +437,7 @@ final class SiteRepository {
         // 线上 2.0.23 里 13 台设备 15 条，ms 全是 0~3 —— 压根没到网络。
         //
         // 前端那侧也补了判空。两层都要有：前端哪天再漏一个空值下来，这里仍然
-        // 不该把它当成一场网络/配置故障去上报。
+        // 不该把空值视为网络故障。
         if (isBlankCover(str)) {
             return "";
         }
@@ -470,7 +445,7 @@ final class SiteRepository {
         // ── 负缓存查在 coverUrl() **之前** ─────────────────────────────
         // coverUrl() 自己会抛「无效封面域名 / 无效封面地址」（配置问题，不是网络问题）。
         // 缓存原来是放在它后面的，于是这两类失败永远进不了 rememberFailure ——
-        // 一张被白名单拒掉的封面会被每 30 秒重试一次、次次都上报。
+        // 一张被白名单拒掉的封面会被每 30 秒重试一次。
         // 线上证据：一台设备 34 条「无效封面域名」，横跨 351 分钟。
         //
         // 缓存键用**原始 URL**：coverUrl() 可能抛，那时拿不到归一化后的键。
@@ -492,7 +467,7 @@ final class SiteRepository {
         try {
             target = this.profile.coverTarget(str);
         } catch (IllegalArgumentException configError) {
-            // 配置缺主机这类失败，重试一万次结果一样 —— 缓存住，别再刷上报。
+            // 缓存配置错误，避免重复校验。
             rememberFailure(str, configError.getMessage() == null ? "封面配置不合法" : configError.getMessage());
             throw configError;
         }
@@ -504,8 +479,7 @@ final class SiteRepository {
         // 目录里带点的路径不算。
         boolean hasExtension = dot > path.lastIndexOf(47);
         String lowerCase = hasExtension ? path.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
-        // 没有扩展名的地址放过去 —— 图床用 /covers/12345/aBcDeF 这种裸路径很常见，
-        // pornhub 一批缩略图就是这样（埋点里那串「不支持的封面格式」全是它们）。
+        // 图床常用无扩展名的裸路径。
         // 真正的边界是上面那道 allowedHosts 白名单，加上拿回来之后必须解得开图片；
         // 有扩展名却不是图片类型，才说明这条地址可疑。
         if (this.profile.object("cover").optBoolean("checkExtension", true)
@@ -573,8 +547,7 @@ final class SiteRepository {
             try {
                 raw = probe ? probeBare(target) : fetchCover(strCoverUrl);
             } catch (Exception fetchError) {
-                // 抓不下来（超时、连接重置、图床回 4xx）就照原样抛 —— dispatch 会记一条。
-                // 同一条地址五分钟内再问，走上面的缓存，不再重复上报。
+                // 同一地址五分钟内复用失败缓存。
                 // 但主机那一层只冻 45 秒：网络是活的，冻结期满就让它自己重试，
                 // 别让一次抖动把整页封面按死五分钟。
                 rememberFailure(str, fetchError.getMessage() == null ? "请求失败" : fetchError.getMessage(),
@@ -605,10 +578,7 @@ final class SiteRepository {
             if (probe) {
                 // 裸拉 + 解密 + 验图全过了，这台主机才配进观测集 —— 信任由响应决定，
                 // 不是由「请求没抛异常」决定（图床回个错误页也算失败）。
-                boolean first = CoverTrustStore.record(this.appContext, this.profile.fingerprint, target.host);
-                if (first) {
-                    reportHostTrusted(target.host);
-                }
+                CoverTrustStore.record(this.appContext, this.profile.fingerprint, target.host);
             }
             FileOutputStream fileOutputStream2 = new FileOutputStream(file);
             try {

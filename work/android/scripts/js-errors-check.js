@@ -1,39 +1,5 @@
 #!/usr/bin/env node
-/**
- * 未捕获异常钩子的离线回归：给 `assets/js-errors.js` 一个假 window，灌几个真实的
- * ErrorEvent / rejection，看它发出的载荷对不对。
- *
- * ## 为什么要有这个脚本
- *
- * 这个钩子有三条**看不见的约束**，违反任何一条都不会报错，只会让数据悄悄消失：
- *
- *   ① 堆栈的键必须叫 `trace`。叫 `stack` 的话 Java 侧 Report.fit() 不认识这个键，
- *      收缩不了，整条顶穿 EVENT_BUDGET(3800) → 服务端 4096 拦下 → 进 dead/。
- *      症状：后台一条 JS 异常都没有，logcat 里只有一行 Log.w。
- *   ② 必须走 `AndroidHost.reportJs` 而不是 `bridgeCall('report')`。后者要回包，
- *      回包调 `window.NativeCallbacks.resolve`，而那个对象在 app.js 里 ——
- *      app.js 整份没执行时回包自己就抛 TypeError，钩子接住再报 → 死循环。
- *      症状：JS 异常一出现，页面就卡死或者直接闪退。
- *   ③ 不能带 `source`。带了就用假值覆盖掉 Java 侧回落的真实源标签。
- *      症状：后台「源」那一列全是 hongguo。
- *
- * 三条都是「静默」的，真机上要等出故障才看得出来。所以在构建期钉住。
- *
- * ## 用法
- *
- *   node scripts/js-errors-check.js           # 跑全部断言（对着源码树）
- *   node scripts/js-errors-check.js --dump    # 顺手打出第一份载荷
- *
- *   node scripts/js-errors-check.js \
- *        --file app/build/generated/assets/webview/js-errors.js \
- *        --html app/build/generated/assets/webview/app.html
- *
- * **构建链上必须传 --file / --html 指向生成目录。** 那三条约束（trace 键名、
- * 不走桥、不带 source）验的是「打进包的那份」，而降级之后包里的是 Babel 的输出，
- * 不是 `src/main/assets` 里这份。验源码等于没验 —— 而这三条失效全是静默的。
- *
- * 退出码：0 全过 / 1 有断言失败 / 2 环境问题（文件缺失、沙箱起不来）
- */
+// 回归检查本地异常日志及旧 WebView 的启动兜底。
 'use strict';
 
 const fs = require('fs');
@@ -101,11 +67,8 @@ function makeSandbox(options = {}) {
     addEventListener(type, handler) {
       (listeners[type] = listeners[type] || []).push(handler);
     },
-    AndroidHost: {
-      reportJs(json) {
-        posted.push(JSON.parse(json));
-      }
-    }
+    AndroidHost: {},
+    console: { error(prefix, json) { if (prefix === '[AIIvideo]') posted.push(JSON.parse(json)); } }
   };
 
   if (options.withEncoder !== false) {
@@ -139,7 +102,7 @@ function makeSandbox(options = {}) {
     Object,
     JSON,
     Promise,
-    console
+    console: win.console
   };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(TARGET, 'utf8'), sandbox, { filename: 'js-errors.js' });
@@ -198,7 +161,7 @@ console.log('js-errors.js 离线回归');
 {
   const s = makeSandbox({ route: 'detail' });
   s.error('x is not a function', 'https://appassets.androidplatform.net/assets/app.js', 1234, 7, realError('x is not a function'));
-  check('抛一次就发一条', s.posted.length === 1, '实际 ' + s.posted.length);
+  check('抛一次写一条本地日志', s.posted.length === 1, '实际 ' + s.posted.length);
   const event = s.posted[0];
   if (dump && event) console.log(JSON.stringify(event, null, 2));
   check('kind 是 js', event.kind === 'js', String(event.kind));
@@ -220,35 +183,34 @@ console.log('js-errors.js 离线回归');
   check('40 帧被裁到 12 帧以内',
     (event.props.trace.match(/\n/g) || []).length <= 12,
     '实际 ' + ((event.props.trace.match(/\n/g) || []).length + 1) + ' 行');
-  // Report.EVENT_BUDGET = 3800，服务端 MAX_EVENT_BYTES = 4096。
-  // 这里按「Java 侧再补 at/id/session/device/source 大约 200 字节」估算余量。
-  const size = bytesOf(event) + 200;
-  check('整条估算 ' + size + ' 字节 ≤ 3800', size <= 3800);
+  const size = bytesOf(event);
+  check('单条日志 ' + size + ' 字节 ≤ 3800', size <= 3800);
 }
 
 // 3. 没有 TextEncoder 时也不炸，且截断仍然有效（老内核兜底路径）
 {
   const s = makeSandbox({ withEncoder: false });
   s.error('中文错误「测试」', 'https://x/assets/a.js', 3, 4, realError('中文错误'.repeat(50)));
-  check('没有 TextEncoder 也发得出去', s.posted.length === 1);
+  check('没有 TextEncoder 也能记录', s.posted.length === 1);
   const trace = s.posted[0] && s.posted[0].props.trace;
   check('兜底路径下堆栈仍被裁住', typeof trace === 'string' && Buffer.byteLength(trace, 'utf8') <= 2000,
     '实际 ' + (trace ? Buffer.byteLength(trace, 'utf8') : 0) + ' 字节');
   check('没有切出替换字符', !String(trace).includes('\uFFFD'));
 }
 
-// 4. 约束 ②：只调 reportJs，绝不碰桥（NativeCallbacks / request 都不该被用到）
+// 4. 异常只进入本地控制台，即使存在旧桥也不调用。
 {
   const s = makeSandbox();
   let bridgeTouched = false;
   s.win.NativeCallbacks = { resolve() { bridgeTouched = true; }, reject() { bridgeTouched = true; } };
   s.win.AndroidHost.request = function () { bridgeTouched = true; };
+  s.win.AndroidHost.reportJs = function () { bridgeTouched = true; };
   s.error('boom', 'https://x/assets/a.js', 1, 1, realError('boom'));
   check('没有回包、没有走 request 桥', bridgeTouched === false);
-  check('仍然发出去了一条', s.posted.length === 1);
+  check('本机记录了一条', s.posted.length === 1);
 }
 
-// 5. 约束 ③：不带 source（让 Java 回落到真实源标签）
+// 5. 日志不带源信息。
 {
   const s = makeSandbox();
   s.error('boom', 'https://x/assets/a.js', 1, 1, realError('boom'));
@@ -259,7 +221,7 @@ console.log('js-errors.js 离线回归');
 {
   const s = makeSandbox({ route: 'home' });
   s.rejection(realError('async 挂了'));
-  check('Error 形态的 rejection 上报',
+  check('记录 Error 形态的 rejection',
     s.posted.length === 1 && s.posted[0].props.stage === 'unhandledrejection',
     String(s.posted[0] && s.posted[0].props.stage));
 
@@ -295,7 +257,7 @@ console.log('js-errors.js 离线回归');
     '实际发了 ' + s.posted.length + ' 条（cover.js 已经按封面失败报过一遍，这里不能重复）');
 }
 
-// 8. 防刷：同一错误连抛 30 次，只在第 1 / 10 次上报
+// 8. 防刷：同一错误连抛 30 次，只在第 1 / 10 次记录
 {
   const s = makeSandbox();
   for (let i = 0; i < 30; i += 1) {
@@ -307,7 +269,7 @@ console.log('js-errors.js 离线回归');
   check('第 10 次带 suppressed 计数', s.posted[1].props.suppressed === 8, String(s.posted[1].props.suppressed));
 }
 
-// 9. 会话硬上限：第 51 条起不再发
+// 9. 会话硬上限：第 51 条起不再记录
 {
   const s = makeSandbox();
   for (let i = 0; i < 200; i += 1) {
@@ -334,15 +296,17 @@ console.log('js-errors.js 离线回归');
 // 11. 钩子自身出错也不能把原始错误吃掉（卫兵）
 {
   const s = makeSandbox();
-  s.win.AndroidHost.reportJs = function () { throw new Error('上报自己炸了'); };
+  const log = s.win.console.error;
+  s.win.console.error = function () { throw new Error('控制台异常'); };
   let threw = false;
   try {
     s.error('原始错误', 'https://x/assets/a.js', 1, 1, realError('原始错误'));
+    s.win.console.error = log;
     s.error('第二条', 'https://x/assets/a.js', 2, 1, realError('第二条'));
   } catch (error) {
     threw = true;
   }
-  check('上报抛异常不外泄，钩子还能继续用', threw === false);
+  check('控制台异常不外泄，钩子还能继续用', !threw && s.posted.length === 1 && s.posted[0].props.msg === '第二条');
 }
 
 // 12. app.html 里 js-errors.js 必须是第一个 <script>
@@ -382,24 +346,6 @@ console.log('js-errors.js 离线回归');
   check('内联脚本全部是 ES5（兜底不能自己白屏）', es5, detail);
 }
 
-// 14. 订阅流程不许预置 subTesting / freeTesting = true
-//
-// 2.0.24 及以前，「更新订阅 → 拉完顺手测一次」这条流程是**永久卡死**的：
-// 订阅那个 handler 把 subTesting 预置成 true，紧接着调 runSpeedTest()，
-// 而它第一句就是「已经在测就直接 return」—— 于是一次都不跑，finally 不执行，
-// 按钮永远「测速中…」且 disabled，只有刷新页面才解得开。用户实测挂了近一小时，
-// 还以为是在测速。
-//
-// 这条断言只认一件事：测速开关只归 runSpeedTest 自己管。别人预置就是死锁。
-{
-  const src = fs.readFileSync(path.resolve(HERE, '../app/src/main/assets/app.js'), 'utf8');
-  // 先剥注释：这条不变量的说明文字里本身就写着 `subTesting: true`，
-  // 不剥的话断言会被自己的注释判失败。
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-  const bad = code.match(/subTesting:\s*true|freeTesting:\s*true/g) || [];
-  check('没有别处预置测速开关（会和 runSpeedTest 的守卫死锁）', bad.length === 0,
-    bad.join(', ') + ' —— 删掉它，让 runSpeedTest 自己置位');
-}
 
 if (process.exitCode) {
   console.error('\n有断言没通过');

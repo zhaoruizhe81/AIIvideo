@@ -2,7 +2,6 @@
 
 (function () {
   const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
-  const STORE_KEY = 'hgpref:progress';
   const URL_KEY = 'hgpref:epurl';
   const SPEED_KEY = 'hgpref:feedrate';
   const ORIENTATION_KEY = 'hgpref:feedorientation';
@@ -14,7 +13,6 @@
   // 现在两条一起上：TTL 收到 2 分钟，播放器报错时主动 urlForget。
   // 采集站的 m3u8 本来就活不长，长缓存省下的那点时间不值这个坑。
   const URL_TTL = 2 * 60 * 1000;
-  const PROGRESS_LIMIT = 300;   // 进度记忆的条数上限：这份数据只增不删，见 remember
   const HOLD_MS = 280;
   const PRELOAD_DISTANCE = 1;
   const KEEP_DISTANCE = 3;
@@ -23,6 +21,24 @@
   const SEEK_BIAS = 1.2;   // 横向位移要超过纵向的倍数，否则算纵向滑动（切集）
   const BRIGHT_SPAN = 0.7; // 竖向划满一屏 = 亮度走 70% 的量程
   const BRIGHT_SLOP = 16;  // 竖向死区（px）
+
+  function episodeKey(id, ep) {
+    return JSON.stringify([window.HG_SOURCE_KEY || '', String(id), Number(ep)]);
+  }
+
+  // 与原生 eps/index 保持相同顺序。源可能跳号、倒序，甚至返回重复集号。
+  function episodeNumbers(rows) {
+    return Array.from(new Set(rows.map(row => Number(row?.number ?? row?.episode ?? row?.ep))
+      .filter(n => Number.isInteger(n) && n > 0 && n <= 2147483647)));
+  }
+
+  function episodeTarget(episodes, episode, completed) {
+    const index = episodes.indexOf(Number(episode));
+    if (index < 0) return { episode: episodes[0], action: '播放' };
+    if (!completed) return { episode: episodes[index], action: '续播' };
+    if (index + 1 < episodes.length) return { episode: episodes[index + 1], action: '接着看' };
+    return { episode: episodes[index], action: '重播' };
+  }
 
   function createFeedPlayer(deps) {
     let observer = null;
@@ -156,7 +172,7 @@
 
     function urlRecall(videoId, ep) {
       try {
-        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[videoId + ':' + ep];
+        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[episodeKey(videoId, ep)];
         if (!hit || !hit.url) return '';
         if (Date.now() - (hit.at || 0) > URL_TTL) return '';
         return hit.url;
@@ -166,7 +182,7 @@
     /** 从缓存里取备选线路（和 urlRecall 同一条记录，同一个 TTL）。 */
     function urlLinesRecall(videoId, ep) {
       try {
-        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[videoId + ':' + ep];
+        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[episodeKey(videoId, ep)];
         if (!hit || !Array.isArray(hit.alts)) return [];
         if (Date.now() - (hit.at || 0) > URL_TTL) return [];
         return hit.alts.map(u => ({ url: u }));
@@ -182,7 +198,7 @@
         const alts = Array.isArray(lines)
           ? lines.map(l => l && (l.url || l.source)).filter(Boolean).filter(u => u !== url).slice(0, 6)
           : [];
-        all[videoId + ':' + ep] = { url, at: Date.now(), alts };
+        all[episodeKey(videoId, ep)] = { url, at: Date.now(), alts };
         const keys = Object.keys(all);
         if (keys.length > 80) {
           keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0))
@@ -196,49 +212,9 @@
     function urlForget(videoId, ep) {
       try {
         const all = JSON.parse(localStorage.getItem(URL_KEY) || '{}');
-        delete all[videoId + ':' + ep];
+        delete all[episodeKey(videoId, ep)];
         localStorage.setItem(URL_KEY, JSON.stringify(all));
       } catch (error) {}
-    }
-
-    function storeAll() {
-      try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); } catch (error) { return {}; }
-    }
-
-    function remember(videoId, ep, time, dur) {
-      if (!videoId || !dur || dur < 30) return;
-      try {
-        const all = storeAll();
-        all[videoId] = { ep, time, dur, at: Date.now() };
-        // 只留最近 300 条。这份数据原本只增不删，攒到 localStorage 配额爆掉之后
-        // setItem 会永远抛错、进度从此静默不存 —— 裁剪跟 urlRemember 同一套写法。
-        const keys = Object.keys(all);
-        if (keys.length > PROGRESS_LIMIT) {
-          keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0))
-            .slice(0, keys.length - PROGRESS_LIMIT)
-            .forEach(key => { delete all[key]; });
-        }
-        localStorage.setItem(STORE_KEY, JSON.stringify(all));
-      } catch (error) {
-        // 写不进去（多半是配额）必须留痕，不然「进度怎么没了」无从查起。
-        console.warn('[feed] 进度保存失败：' + (error && error.message ? error.message : error));
-      }
-    }
-
-    // 自动同步的防抖定时器。
-    //
-    // 原生侧的 sync() 只在**登录时**和**点「立即同步片单」**时才会跑
-    // （见 app.js 的 data-sync-now）。于是「看完一集直接退出」的进度永远不会
-    // 传上去 —— 服务器上那份还是几天前的。这里在每次进度上报之后约 20 秒
-    // 触发一次同步；连续上报会不断把它往后推，所以一次连续观看只同步一次。
-    let syncTimer = null;
-    function scheduleSync() {
-      if (!state.account || !state.account.loggedIn) return;   // 没登录就没什么可同步的
-      if (syncTimer) clearTimeout(syncTimer);
-      syncTimer = setTimeout(() => {
-        syncTimer = null;
-        api('sync').catch(() => {});      // 同步失败不打扰用户，下次还会再来
-      }, 20000);
     }
 
     // 进度上报的节流表：videoId → 上次送出去的秒数。
@@ -246,21 +222,10 @@
     const reported = new Map();
     const REPORT_GAP = 10;
 
-    /**
-     * 把进度送到原生侧。
-     *
-     * remember() 那份 localStorage 记忆只够「这台设备上次看到哪」；送到
-     * AppStore 之后才进得了「我的 → 观看历史」，登录了还会同步到账号后端。
-     * 之前只写了 localStorage，「观看历史」永远是空的。
-     *
-     * 走 progress 桥的 set 指令（2026-10-18 起控制面独立 action）——
-     * MainActivity 的 dispatch 是 packed-switch 按编号跳的，加动作要同时改两张表。
-     */
     function report(page, time, dur, force) {
       if (!bridgeCall || !page) return;
       const videoId = String(page.dataset.videoId || '');
-      // 原生那边有 matches("\\d+") 这一关，非数字的 id 送过去是白跑一趟。
-      if (!/^\d+$/.test(videoId)) return;
+      if (!videoId) return;
       if (!dur || !isFinite(dur) || dur < 30) return;
 
       const seconds = Math.floor(time || 0);
@@ -290,14 +255,19 @@
       });
       bridgeCall('progress', { id: 'set?payload=' + encodeURIComponent(payload) })
         .catch(() => {});
-      scheduleSync();
     }
 
-    function recall(videoId) {
-      const entry = storeAll()[videoId];
-      if (!entry) return null;
-      if (Date.now() - (entry.at || 0) > 30 * 864e5) return null;
-      return entry;
+    async function recall(id, episode) {
+      try {
+        const entry = episode > 0
+          ? await bridgeCall('get-progress', { id, episode })
+          : await bridgeCall('get-latest-progress', { id });
+        if (!entry) return null;
+        return { ep: Number(entry.episode), completed: entry.completed, time: entry.completed ? 0 : entry.position / 1000, dur: entry.duration / 1000 };
+      } catch (error) {
+        console.warn('[feed] 读取本地进度失败');
+        return null;
+      }
     }
 
     function fmtClock(sec) {
@@ -313,6 +283,7 @@
       currentFeed = null;
       state.feedListMode = false;
       openToken++;      // 有打开流程（openAt）在路上就作废它，见 alive()
+      opening = false;
       const feed = document.querySelector('.feed');
       if (feed) {
         feed.querySelectorAll('.feed-page video').forEach(video => {
@@ -333,13 +304,16 @@
       // boot 屏（还没有 .feed 元素）时上面那句不会跑，代币在这里也要作废 ——
       // 不然返回之后解析完成，播放器还是会自己弹出来。
       openToken++;
+      opening = false;
       // 离开播放器把亮度交回系统 —— 播放器里调暗是为了看片，退出之后还黑着
       // 就成了「这个 App 把我的屏幕调暗了」。
       playerCommand?.('brightness?value=-1').catch(() => {});
       brightness = null;
       if (state.route !== 'feed') return hadFeed;
       state.route = 'detail';
-      if (state.detail) renderDetail(); else goHome();
+      if (state.detail) {
+        if (!window.restorePlayerDetail?.(state.feedReturnId)) renderDetail();
+      } else goHome();
       updateBackEnabled();
       return true;
     }
@@ -373,7 +347,8 @@
       }
       const info = await api('episode', { id: videoId, episode: ep });
       const rawLines = Array.isArray(info.lines) ? info.lines : [];
-      let url = info.source || info.url || '';
+      const direct = rawLines.map(line => line && (line.url || line.source)).find(value => /^https?:\/\//i.test(value));
+      let url = info.source || info.url || direct || '';
       if (!url) throw new Error('未取得播放地址');
       // AGE动漫 给的是密文，解密要跑站点的 wasm —— 最长十几秒，期间把进度写出来。
       if (url.indexOf(AGEDM_MARKER) === 0) {
@@ -384,10 +359,13 @@
             ? await window.HG_AGEDM_PLAY.resolveAny(lines, step)
             : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step);
         } catch (error) {
-          throw new Error('解析失败：' + (error && error.message ? error.message : String(error)));
+          // 只使用本次源响应给出的可播放备选，不猜测或替换服务地址。
+          if (!direct) throw error;
+          url = direct;
         }
       }
-      if (url) urlRemember(videoId, ep, url, rawLines);
+      if (!url) throw new Error('未取得播放地址');
+      urlRemember(videoId, ep, url, rawLines);
       return { url, lines: rawLines };
     }
 
@@ -402,9 +380,34 @@
      * 起播位置从进度记忆里读。原来靠 <video>.currentTime 记的那一套在这里没有
      * 载体了，直接换算成毫秒塞进 payload.start。
      */
+    function showFailure(error, retry, backLabel, episode) {
+      // 服务端错误可能带完整请求、凭据和脚本信息，界面只显示本地文案。
+      const message = String(error?.message || '');
+      const status = /HTTP\s+(\d{3})\b/i.exec(message)?.[1];
+      const reason = status === '404' || status === '410' ? '当前内容源的播放地址已失效。请稍后重试，或换个内容源。'
+        : status === '429' ? '请求过于频繁，请稍后再试。'
+        : /timeout|timed out|超时|UnknownHost|网络不可用|连接失败/i.test(message) ? '连接失败，请检查网络后重试。'
+        : status?.startsWith('5') ? '播放服务暂时没有响应，请稍后重试。'
+        : '未能打开视频，请重试或选择其他剧集。';
+      const token = openToken;
+      const current = () => token === openToken && state.route === 'feed';
+      content.innerHTML = `<section class="feed-boot play-failure" role="alert">
+        <h2>${episode > 0 ? `第 ${Number(episode)} 集` : ''}暂时无法播放</h2><p>${reason}</p>
+        <button type="button" data-play-retry>重新尝试</button>
+        <button type="button" data-play-back>${backLabel}</button>
+        ${deps.goSourceSettings ? '<button type="button" data-play-source>更换内容源</button>' : ''}</section>`;
+      const again = content.querySelector?.('[data-play-retry]');
+      const back = content.querySelector?.('[data-play-back]');
+      const source = content.querySelector?.('[data-play-source]');
+      if (again) again.onclick = () => { if (current() && !opening) retry(); };
+      if (back) back.onclick = () => { if (current()) close(); };
+      if (source) source.onclick = () => { if (current()) { close(); deps.goSourceSettings(); } };
+    }
+
     async function openAt(videoId, episode) {
       const id = String(videoId);
       cleanup();
+      opening = true;
       state.route = 'feed';
       state.feedReturnId = id;
       // 代币守卫：下面有三段 await（取详情 / 解析地址 / 唤起原生），任何一段的
@@ -412,42 +415,49 @@
       // 落定后把原生播放器又拉起来。cleanup()/close() 会作废这里的代币。
       const token = ++openToken;
       const alive = () => token === openToken && state.route === 'feed';
-      const boot = text => {
-        if (!alive()) return;   // 解析中的进度文字同理：退出后别再往 content 里写
-        content.innerHTML = '<div class="feed-boot">' + esc(text) + '</div>';
+      const fail = (error, target = episode) => {
+        if (!alive()) return;
+        showFailure(error, () => { urlForget(id, target); open(id, target); }, state.detail ? '返回选集' : '返回', target);
       };
-      boot('正在打开播放器…');
+      content.innerHTML = '<div class="feed-boot play-pending"><span role="status">正在准备播放…</span><button type="button" data-play-back>取消</button></div>';
+      const cancel = content.querySelector?.('[data-play-back]');
+      if (cancel) cancel.onclick = () => { if (alive()) close(); };
+      const progress = content.querySelector?.('.play-pending span');
+      const boot = text => {
+        if (!alive() || !progress) return;
+        const count = /(\d{1,3}\/\d{1,3})\b/.exec(String(text));
+        if (count) progress.textContent = '正在尝试线路 ' + count[1];
+      };
 
       let detail = (state.detail && String(state.detail.id) === id && asArray(state.detail.episodes).length)
         ? state.detail : null;
       if (!detail) {
         try { detail = await api('detail', { id }); }
-        catch (error) { if (alive()) boot(error.message || '加载失败'); return; }
+        catch (error) { fail(error); return; }
       }
       if (!alive()) return;
-      const episodes = asArray(detail.episodes)
-        .map(entry => Number(entry.number ?? entry.episode ?? entry.ep ?? 0))
-        .filter(Boolean);
-      if (!episodes.length) { if (alive()) boot('这部剧还没有可播放的选集'); return; }
+      const episodes = episodeNumbers(asArray(detail.episodes));
+      if (!episodes.length) { fail(); return; }
 
-      let ep = Number(episode) || episodes[0];
-      // 记忆里的集数可能已经不在这部剧里（下架、换源后选集变了）。index 退到 0
-      // 的同时 episode 也得跟着归一 —— 不然原生按 index 高亮第 1 集，却按 episode
-      // 去取旧集数的流、记旧集数的进度，两边对不上。
-      if (episodes.indexOf(ep) < 0) ep = episodes[0];
+      let memory = await recall(id, episode);
+      if (!alive()) return;
+      const ep = episodeTarget(episodes, episode || memory?.ep, !episode && memory?.completed).episode;
+      if (!episode && memory && memory.ep !== ep) {
+        memory = await recall(id, ep);
+        if (!alive()) return;
+      }
       const index = episodes.indexOf(ep);
-      const memory = recall(id);
-      const start = (memory && Number(memory.ep) === ep && memory.time > 5)
+      const start = (memory && memory.ep === ep && memory.time > 5 && memory.time < memory.dur)
         ? Math.round(memory.time * 1000) : 0;
 
       let resolved;
       try { resolved = await resolveUrl(id, ep, boot); }
-      catch (error) { if (alive()) boot(error.message || '取不到播放地址'); return; }
+      catch (error) { fail(error, ep); return; }
       if (!alive()) return;
       const url = resolved.url;
       const lines = Array.isArray(resolved.lines) ? resolved.lines : [];
 
-      if (!window.HG_PLAYER) { boot('这个版本没有带内置播放器'); return; }
+      if (!window.HG_PLAYER) { fail(null, ep); return; }
       const prefs = playerPrefs();
       // 备选线路：适配器排好序的 lines（第一条就是 url 本身，去掉）。
       // 内置播放器在 EncounteredError 时按这个列表换线重试 —— 这条兜底
@@ -456,7 +466,7 @@
       const alts = lines
         .map(line => line && (line.url || line.source))
         .filter(Boolean)
-        .filter(u => u !== url);
+        .filter(u => u !== url && /^https?:\/\//i.test(u));
       const payload = {
         url,
         alts,
@@ -475,9 +485,9 @@
       try {
         const reply = await window.HG_PLAYER.command('native?payload=' + encodeURIComponent(JSON.stringify(payload)));
         if (!alive()) return;
-        if (reply && reply.fallback) boot('这个安装包没有带本机架构的解码库（需要 arm64-v8a）');
+        if (reply && reply.fallback) fail(null, ep);
       } catch (error) {
-        if (alive()) boot(error.message || '内置播放器打不开');
+        fail(error, ep);
       }
     }
 
@@ -488,13 +498,11 @@
       // 第二条 —— 双击「立即播放」本来会对原生连发两次 native?payload=。
       if (opening) return;
       primeBrightness();
-      const memory = recall(String(id));
-      const explicit = episode != null && Number(episode) > 0;
-      const ep = explicit ? Number(episode) : (memory ? memory.ep : 1);
-      opening = true;
-      openAt(String(id), Math.max(1, ep))
-        .catch(error => toast(error.message || '播放失败，请重试', true))
-        .then(() => { opening = false; });
+      const pending = openAt(String(id), Number(episode) > 0 ? Number(episode) : 0);
+      const token = openToken;
+      pending.catch(error => {
+        if (token === openToken && state.route === 'feed') showFailure(error, () => open(id, episode), '返回选集', episode);
+      }).then(() => { if (token === openToken) opening = false; });
     }
 
     /**
@@ -527,11 +535,12 @@
       state.feedReturnId = feedContext.items[startIndex] ? feedContext.items[startIndex].id : '';
       // 把当前上下文挂到 state，续页回调（__hgNativeFeedMore）从这里按 listToken 找。
       state.feedContext = feedContext;
-      // 预热收藏状态缓存：原生右侧星标进入某条时会同步问 __hgFeedBookmarkState(id)，
+      // 预热喜欢和收藏状态缓存：原生进入某条时会同步查询两种状态，
       // 而查收藏是异步 api。这里先把起点及相邻几条的收藏状态后台查好塞缓存，把
       // 「首次 activate 恒 false」的窗口压到最小。实现与缓存都在 app.js。
-      if (typeof window.__hgFeedWarmBookmarks === 'function') {
-        try { window.__hgFeedWarmBookmarks(feedContext.items, startIndex); } catch (ignored) {}
+      for (const warm of [window.__hgFeedWarmLikes, window.__hgFeedWarmBookmarks]) {
+        try { warm?.(feedContext.items, startIndex); }
+        catch (error) { console.warn('[feed] 预热片单失败', error); }
       }
       // 预热圆形封面头像的解密数据：原生右侧头像进入某条时会同步问 __hgFeedCoverData(id)，
       // 而解密是异步的。这里先把起点及相邻几条的封面后台解好塞缓存，尽量让首次就命中。
@@ -566,18 +575,13 @@
         const reply = await window.HG_PLAYER.command('native?payload=' + encodeURIComponent(JSON.stringify(payload)));
         if (!alive()) return;
         if (reply && reply.fallback) {
-          boot('这个安装包没有带本机架构的解码库（需要 arm64-v8a）');
+          showFailure(null, () => openFeedList(feedContext, startIndex), '返回');
         }
       } catch (error) {
-        if (alive()) boot(error.message || '内置播放器打不开');
+        if (alive()) showFailure(error, () => openFeedList(feedContext, startIndex), '返回');
       } finally {
-        opening = false;
+        if (token === openToken) opening = false;
       }
-    }
-
-    function boot(text) {
-      if (state.route !== 'feed') return;
-      content.innerHTML = '<div class="feed-boot">' + esc(text) + '</div>';
     }
 
     function bindVideo(page) {
@@ -601,12 +605,10 @@
         const tick = Math.floor(video.currentTime);
         if (tick % 5 === 0 && tick !== Number(video.dataset.lastSave)) {
           video.dataset.lastSave = String(tick);
-          remember(page.dataset.videoId, Number(page.dataset.ep), video.currentTime, dur);
           report(page, video.currentTime, dur);
         }
       });
       video.addEventListener('ended', () => {
-        remember(page.dataset.videoId, Number(page.dataset.ep), video.duration, video.duration);
         report(page, video.duration, video.duration, true);
         const next = page.nextElementSibling;
         if (next?.classList.contains('feed-page')) scrollToPage(page.parentElement, next, 'smooth');
@@ -848,7 +850,7 @@
       applyRate(page.closest('.feed') || document, selectedRate());
 
       const episodeNo = Number(page.dataset.ep);
-      const memory = recall(page.dataset.videoId);
+      const memory = await recall(page.dataset.videoId, episodeNo);
       if (memory && memory.ep === episodeNo && memory.time > 5 && (!memory.dur || memory.time < memory.dur - 15)) {
         let tries = 0;
         const timer = setInterval(() => {
@@ -1014,13 +1016,8 @@
       const session = result && result.session;
       if (!session || !session.id) return;
       const id = String(session.id);
-      if (!/^\d+$/.test(id)) return;         // 原生那边只认纯数字 id，别的存不了
 
       // ── 刷视频模式（跨视频竖滑）：只续位置，绝不记观看历史（契约 H-6）──────────
-      // feedList 会话滑走的都是「随手刷过」的片子，不应进观看历史；只有点进详情
-      // 认真看才由详情页正常记录。这里直接返回：不 remember()（本地进度记忆）、
-      // 不 report()（进度上报）。位置由原生自保活维持（H-5），前端不需要动播放头
-      // —— 这个页面里本来就没有 .feed-page（播放全在原生）。
       if (session.mode === 'feedList') {
         return;
       }
@@ -1028,7 +1025,6 @@
       const ep = Number(session.episode) || 1;
       const pos = Math.max(0, (Number(session.position) || 0) / 1000);
       const dur = Math.max(0, (Number(session.duration) || 0) / 1000);
-      if (dur > 0) remember(id, ep, pos, dur);
 
       // 来源形态：原生侧两份进度（整部剧 feed / 单集）共用同一个 prefs key "last"，
       // 靠 session.mode 区分。单集（single）这一场跟当前 feed 的页码无关 —— 它的
@@ -1036,23 +1032,24 @@
       // 下一集（那会把用户正在看的 feed 页带跑）。单集只回收进度、不碰 feed 页。
       const isSingle = session.mode === 'single';
       const page = (!isSingle && feed)
-        ? feed.querySelector('.feed-page[data-video-id="' + id + '"][data-ep="' + ep + '"]')
+        ? Array.from(feed.querySelectorAll('.feed-page')).find(p => p.dataset.videoId === id && Number(p.dataset.ep) === ep)
         : null;
       if (dur > 0) {
         if (page) report(page, pos, dur, true);
         else if (bridgeCall) {
           // 记的这一集不在当前这部里（用户从观看历史进来的），照样要把进度送回去。
-          bridgeCall('progress', {
+          await bridgeCall('progress', {
             id: 'set?payload=' + encodeURIComponent(JSON.stringify({
               id,
               episode: ep,
+              completed: Boolean(session.finished || session.completed),
               position: Math.round(pos * 1000),
               duration: Math.round(dur * 1000),
               title: session.title || '',
               cover: session.cover || '',
               source: session.source || ''
             }))
-          }).catch(() => {});
+          }).catch(error => console.warn('[feed] 写回进度失败', error));
         }
       }
       if (!page) return;
@@ -1140,7 +1137,6 @@
       const video = page.querySelector('video');
       if (!video || video.paused) return;
       try { video.pause(); } catch (error) {}
-      remember(page.dataset.videoId, Number(page.dataset.ep), video.currentTime, video.duration);
       report(page, video.currentTime, video.duration, true);      // 暂停时必送
     }
 
@@ -1650,5 +1646,5 @@
     return { open, openFeedList, close, cleanup, resume: () => checkNativeReturn() };
   }
 
-  window.HGFeedPlayer = { create: createFeedPlayer };
+  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeNumbers, episodeTarget };
 })();

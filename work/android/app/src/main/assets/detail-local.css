@@ -1,0 +1,29 @@
+.detail-art:empty {
+    height:calc(140px + var(--status-bar-height));
+    background:var(--bg);
+}
+.detail-page .episode-grid button {
+    position:relative;
+    overflow:hidden;
+    font-variant-numeric:tabular-nums;
+}
+.detail-page .episode-grid button.active {
+    box-shadow:inset 0 0 0 1px currentColor;
+    font-weight:700;
+}
+.episode-done {
+    position:absolute;
+    right:5px;
+    top:2px;
+    color:var(--accent);
+    font-size:11px;
+    font-weight:700;
+}
+.episode-progress {
+    position:absolute;
+    bottom:0;
+    left:0;
+    height:3px;
+    background:var(--accent);
+    border-radius:0 2px 2px 0;
+}

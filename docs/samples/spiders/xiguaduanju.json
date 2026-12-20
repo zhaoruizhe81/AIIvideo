@@ -132,8 +132,5 @@
       ]
     },
     "_notes": "分类有两种写法都能过：slug（ai-duanju）走 /api/videos/category/<slug>，纯数字（24）走 /api/videos?cate_id=24。现在 ui 里用的是 slug，和站点导航一致；cate_id 对应关系是 24=AI成人短剧、25=AI成人漫剧、26=西瓜原创、27=AI魔改。"
-  },
-  "net": {
-    "_why": "故意不写 net 块：站点挂在 Cloudflare（LAX 边缘），裸请求实测 200、无挑战，播放 CDN 是境内域（hzjvlo.cn / drleao.cn）。所以跟随 App 的全局代理开关最灵活 —— 用户在国内直连能过，节点用户也不会被硬钉到直连上。真机若出现「首页 45 秒超时」，那才是需要改成 declared + proxy: [\"uxbu.j4g3wltg.cc\"] 的信号（只代理入口域，CDN 仍直连）。"
   }
 }

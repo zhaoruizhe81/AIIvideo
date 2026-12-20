@@ -25,7 +25,7 @@ import okhttp3.ResponseBody;
  * 源配置 —— 读、写、校验、缓存、源清单、恢复出厂。
  *
  * ── 为什么单独一个类 ────────────────────────────────────────────────
- * 2026-10-18 之前它和**代理核心、播放器控制、进度上报、播放层 HTTP 出口**
+ * 2026-10-18 之前它和**播放器控制、进度上报、播放层 HTTP 出口**
  * 一起挤在 {@code UserSource}（2492 行）里。五个子系统共用一个类，
  * 唯一原因是它们历史上都借同一座 detail 桥 —— 桥早就拆成独立 action 了，
  * 这个类只是一直没人动。
@@ -219,6 +219,15 @@ final class SourceConfig {
      * @param usedCache 长度 ≥1 的数组，出参：这次是不是吃的缓存（页面要显示「本地缓存」）
      */
     static String applySource(Context context, String url, boolean preferCache, boolean[] usedCache) {
+        if (SourcePackageStore.local(url)) {
+            try {
+                SourcePackageStore.activate(context, url);
+                usedCache[0] = true;
+                return null;
+            } catch (Exception e) {
+                return "本地源切换失败：" + e.getMessage();
+            }
+        }
         if (preferCache) {
             JSONObject cached = readJson(cacheFile(context, url));
             JSONObject config = cached == null ? null : cached.optJSONObject("config");
@@ -400,6 +409,7 @@ final class SourceConfig {
      * 用戶刚看着界面回来又要被重启一次。下一次切到这个源用的就是新的。
      */
     static void refreshCacheAsync(final Context context, final String url) {
+        if (SourcePackageStore.local(url)) return;
         final Context app = context.getApplicationContext() == null ? context : context.getApplicationContext();
         new Thread(new Runnable() {
             @Override public void run() {
@@ -496,43 +506,34 @@ final class SourceConfig {
      * **用户写的备注（alias）原样带着走。** 这个函数每次切换、每次添加都会被调一次，
      * 而它按 url 重建那一行 —— 忘了带 alias 的话，用户改完备注、切一次源，备注就没了。
      */
-    static void remember(Context context, String url) {
+    static synchronized void remember(Context context, String url) {
         try {
-            JSONObject store = readJson(listFile(context));
-            if (store == null) store = new JSONObject();
-            JSONArray items = store.optJSONArray("saved");
-            if (items == null) items = new JSONArray();
-
-            String name = "";
             JSONObject config = read(context);
-            if (config != null) name = config.optString("name", "");
-            if (name.length() == 0) {
-                JSONObject row = find(items, url);
-                name = row == null ? "" : row.optString("name", "");
-            }
-            if (name.length() == 0) name = guessName(url);
-
-            JSONObject row = find(items, url);
-            String alias = row == null ? "" : row.optString("alias", "");
-
-            JSONArray next = new JSONArray();
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null || url.equals(item.optString("url", ""))) continue;
-                next.put(item);
-            }
-            JSONObject entry = new JSONObject();
-            entry.put("url", url);
-            entry.put("name", name);
-            entry.put("alias", alias);
-            entry.put("at", System.currentTimeMillis());
-            next.put(entry);
-
-            store.put("saved", next);
-            writeJson(listFile(context), store);
+            writeJson(listFile(context), remembered(context, url, config == null ? "" : config.optString("name", "")));
         } catch (Exception e) {
             UserSource.log("源清单写入失败：" + e);
         }
+    }
+
+    static JSONObject remembered(Context context, String url, String name) throws Exception {
+        JSONObject store = readJson(listFile(context));
+        if (store == null && listFile(context).exists()) throw new IOException("源清单读取失败");
+        if (store == null) store = new JSONObject();
+        JSONArray items = store.optJSONArray("saved");
+        if (items == null) items = new JSONArray();
+        JSONObject row = find(items, url);
+        if (name.isEmpty() && row != null) name = row.optString("name", "");
+        if (name.isEmpty()) name = guessName(url);
+        String alias = row == null ? "" : row.optString("alias", "");
+        JSONArray next = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || url.equals(item.optString("url", ""))) continue;
+            next.put(item);
+        }
+        next.put(new JSONObject().put("url", url).put("name", name).put("alias", alias)
+                .put("at", System.currentTimeMillis()));
+        return store.put("saved", next);
     }
     /**
      * 写/清一个源的备注。传空串 = 清掉备注，退回自动取的那个名字。
@@ -540,7 +541,7 @@ final class SourceConfig {
      * 备注只是给人看的一行字，不参与任何判断 —— 源身份（identity()）算的是
      * 「这个源的 id 会翻到哪儿去」，跟名字无关。别把它接到别的地方去。
      */
-    static void note(Context context, String url, String alias) {
+    static synchronized void note(Context context, String url, String alias) {
         try {
             String clean = alias == null ? "" : alias.trim();
             if (clean.length() > 40) clean = clean.substring(0, 40);   // 一行放得下，别让它撑破布局
@@ -596,7 +597,7 @@ final class SourceConfig {
      *
      * 缓存只是「省一次往返」的优化，源都不要了就没有保留它的理由。
      */
-    static void forget(Context context, String url) {
+    static synchronized void forget(Context context, String url) {
         try {
             JSONObject store = readJson(listFile(context));
             JSONArray items = store == null ? null : store.optJSONArray("saved");
@@ -611,8 +612,10 @@ final class SourceConfig {
             JSONObject out = new JSONObject();
             out.put("saved", next);
             writeJson(listFile(context), out);
-            File cached = cacheFile(context, url);
-            if (cached.isFile()) {
+            File cached = SourcePackageStore.local(url) ? SourcePackageStore.directory(context, url) : cacheFile(context, url);
+            if (cached.isDirectory() && SourcePackageStore.local(url)) {
+                SourcePackageStore.remove(cached);
+            } else if (cached.isFile()) {
                 UserSource.log(cached.delete() ? "源缓存一并清掉 " + cached.getName()
                         : "源缓存删不掉（下次加回来会命中旧的那份）：" + cached.getName());
             }
@@ -785,7 +788,7 @@ final class SourceConfig {
 
 
 
-    static void save(Context context, JSONObject config) throws IOException {
+    static synchronized void save(Context context, JSONObject config) throws IOException {
         // 原子写：先落 .tmp 再 renameTo（同 writeJson），user-source.json 被杀
         // 在半路时保住上一份完整配置，而不是留一个解析不了的空壳。
         File target = file(context);
@@ -811,26 +814,18 @@ final class SourceConfig {
     }
 
 
-    static void clear(Context context) {
+    static synchronized void clear(Context context) {
         File target = file(context);
         if (target.isFile() && !target.delete()) UserSource.log("配置删除失败：" + target);
     }
     /**
      * 「我的 → 设置 → 恢复出厂设置」的执行体。回来之后这台设备该和刚装完一样。
      *
-     * ── 为什么登录态不在这里退 ────────────────────────────────────────
-     * 它得由前端先做（api('logout') → AccountService.logout）。因为**退出登录不是
-     * 一件发生在盘上的事**：ParseUser 的当前用户活在内存里，写盘的那份只是它的影子，
-     * 而这里的清盘（连同 cacheDir 里的 ParseKeyValueCache 一起删掉）只处理影子。
-     * 内存那份还在的话，重建出来的 MainActivity 照样从 `ParseUser.getCurrentUser()`
-     * 拿到 objectId、`store.activateUser()` 照样把它当登录用户 —— 界面还是登录态，
-     * 只是片单空了。所以顺序是：前端先退，退干净了再进来清。
-     *
      * ── 为什么清得掉的和清不掉的都要说出来 ────────────────────────────
      * 这个动作没有撤销，所以返回体里带上「清了几个 prefs、哪几个删不掉」——
      * 真机出问题时 logcat 里那句 `已恢复出厂设置` 是唯一能对账的东西。
      */
-    static JSONObject factoryReset(Context context, JSONObject out) throws Exception {
+    static synchronized JSONObject factoryReset(Context context, JSONObject out) throws Exception {
         StringBuilder failed = new StringBuilder();
 
         // ① 内容源：当前生效那份配置 + 存过的地址清单。
@@ -846,39 +841,25 @@ final class SourceConfig {
         CoverTrustStore.resetAll(context);
         CoverParamMemory.resetAll(context);
 
-        // ② 网络代理。setProxy 同时把两个 OkHttp 客户端置空，下一次请求按直连重建。
-        String proxyProblem = AiiHttp.setProxy("");
-        if (proxyProblem != null) failed.append("proxy ").append(proxyProblem).append(' ');
-
-        // ②' 内置核心。**必须在这里显式停**：setProxy("") 清的是用户手填的那个串，
-        //    而内置核心在跑的时候 AiiHttp.effectiveProxy() 根本不看它 —— 核心的
-        //    socksUrl() 优先。不停的话，用户点完「恢复出厂设置」被告知已直连，
-        //    实际流量还从节点出去。下面 clearPreferences 会连 aii-proxy-core 一起清，
-        //    但清盘只改内存和 XML，停不了 native 那边已经在跑的 goroutine。
+        // ② 先清数据库，再清所有版本留下的偏好文件。
         try {
-            ProxyCore.get(context).stop();
-            AiiHttp.invalidateClients();
-        } catch (Throwable e) {
-            failed.append("core ").append(e.getClass().getSimpleName()).append(' ');
+            AppStore.resetAll(context);
+        } catch (Exception e) {
+            failed.append("database ").append(e).append(' ');
         }
+        int prefs = clearPreferences(context, failed);
 
-        // ③ 本机数据：片单、头像索引、DoH 缓存、更新器的记录……（两份例外见
-        //    clearPreferences 的说明：hot-updates 与 content-access 不清）
-        int prefs = clearPreferences(context);
-
-        // ④ 头像文件。按 objectId 命名，退不退出登录都不会被自己的生命周期清掉，
-        //    不删的话换个人登录还能在相册里翻出上一个用户的脸。
+        // ③ 清理旧版头像文件。
         emptyDir(new File(context.getFilesDir(), "avatars"), failed);
 
-        // ④' 源配置缓存与用户装的 spider。config 和清单都清了，它们没有留下的理由：
+        // ④ 源配置缓存与用户装的 spider。config 和清单都清了，它们没有留下的理由：
         //    source-cache 留着，「use」那条缓存捷径还会吃到重置前的旧文件；
         //    spiders 留着，ensureSpider 看到「已装过」就跳过重下，用的还是旧 js。
         //    都和「这台设备该和刚装完一样」矛盾。
         emptyDir(new File(context.getFilesDir(), CACHE_DIR), failed);
         emptyDir(new File(context.getFilesDir(), "spiders"), failed);
 
-        // ⑤ 缓存目录。封面的解码结果、接口响应缓存、WebView 的 HTTP 缓存，
-        //    以及 ParseKeyValueCache（SDK 把「当前登录用户」写在这里）。
+        // ⑤ 清理封面、接口响应和 WebView 的 HTTP 缓存。
         emptyDir(context.getCacheDir(), failed);
 
         // ⑥ WebView 那边的存储。DOM storage 前端自己会清，但 **Cookie 只有这里
@@ -921,29 +902,9 @@ final class SourceConfig {
      * 文件 —— 删掉的文件会自己长回来，还带着刚清掉的数据。必须走 API 清：
      * clear() 同时改内存和盘。
      *
-     * ── 为什么是遍历目录，而不是列一张名字清单 ──────────────────────────
-     * 清单会漏，而且漏了没有任何症状。今天在里面的是 huangguo-data（片单）、
-     * aii-net（代理）、aii-dns（DoH 缓存）、huangguo-avatars（头像索引）、
-     * updates（更新器），明天再加一个就静默漏一个 —— 目录里有什么就清什么，
-     * 名字本身就是唯一真相。
-     *
-     * ── 两个例外，都不是用户数据，清了反而出事 ──────────────────────────
-     *
-     * ① hot-updates —— 它守着一位 `originMigrated`：应用还从 file:// 起源启动的
-     *    年代留下的标志。清掉它，下一次启动会先载 file:///android_asset/app.html、
-     *    跑完那次起源迁移再跳回 appassets —— 用户看到的是「刚恢复完出厂，启动还闪
-     *    一下」，而这一位跟用户数据毫无关系。
-     *
-     * ② content-access —— 成人门槛与私密模式解锁。这个**不能清**，清完当场坏：
-     *    ContentMode 的解锁状态是「内存一份、盘上一份」，清盘只会清掉后面那份，
-     *    而 require() 恰好卡在这个夹角上 —— 内存里 active 还是 huangguo（进程不死），
-     *    盘上 unlocked 已经 false，于是**每一个带 source 的桥指令**都抛
-     *    「内容已切换，请重新打开」，包括设置页那次 __source:get。表现就是：刚恢复
-     *    完出厂，设置源那一屏顶上多一行红字。而它压根不是用户数据 —— 前端每次冷启动
-     *    都会自动 enter-private + confirm-private-age 把两位写回来（密码内置），
-     *    清与不清，用户看到的完全一样。
+     * 遍历目录以覆盖旧版本留下的偏好文件。
      */
-    static int clearPreferences(Context context) {
+    private static int clearPreferences(Context context, StringBuilder failed) {
         File[] files = new File(context.getDataDir(), "shared_prefs").listFiles();
         if (files == null) return 0;
         int count = 0;
@@ -951,18 +912,20 @@ final class SourceConfig {
             String name = file.getName();
             if (!name.endsWith(".xml")) continue;
             name = name.substring(0, name.length() - 4);
-            // 上面①②那两个例外。
-            if ("hot-updates".equals(name) || "content-access".equals(name)) continue;
             try {
-                context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit();
-                count++;
+                if (context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()) {
+                    count++;
+                } else {
+                    failed.append(name).append(' ');
+                }
             } catch (Throwable e) {
+                failed.append(name).append(' ');
                 UserSource.log("偏好清空失败 " + name + "：" + e);
             }
         }
         return count;
     }
-    /** 把一个目录里的东西删干净，但保留目录本身 —— WebView 和 Parse 都会自己往里再找。 */
+    /** 清空目录但保留目录本身。 */
     static void emptyDir(File dir, StringBuilder failed) {
         File[] children = dir == null ? null : dir.listFiles();
         if (children == null) return;
@@ -1089,23 +1052,6 @@ final class SourceConfig {
                 return out;
             }
 
-            if ("proxy:get".equals(action)) {
-                out.put("ok", true);
-                out.put("proxy", AiiHttp.proxyRaw());
-                return out;
-            }
-
-            if ("proxy:set".equals(action)) {
-                // 只写不重建连接：setProxy 会把客户端置空，下一次请求自然重建。
-                // 这里不主动发请求验证 —— 代理通不通要等真流量才知道，而「填完
-                // 立刻测一次」会在代理没起来时给一个吓人的报错。
-                String problem = AiiHttp.setProxy(value);
-                if (problem != null) return UserSource.fail(out, problem);
-                out.put("ok", true);
-                out.put("proxy", AiiHttp.proxyRaw());
-                return out;
-            }
-
             if ("web".equals(action)) {
                 // 把**当前生效**的 web 块交给前端。内置那份 site-web.js 是打包时
                 // 从模板生成的，用户换源之后 paths/categories/fields 可能都不一样，
@@ -1131,24 +1077,13 @@ final class SourceConfig {
                 boolean[] usedCache = new boolean[1];
                 String problem = applySource(context, url, "use".equals(action), usedCache);
                 if (problem != null) return UserSource.fail(out, problem);
-                remember(context, url);
+                if (!SourcePackageStore.local(url)) remember(context, url);
                 // 换源只重建 Activity，**进程不死** —— 而预热结果和连接池都是 static，
                 // 不清的话新源会拿到旧源的首页字节（实测：切完直接弹「内容更新失败」）。
                 AiiHttp.resetForSourceChange();
                 // 同 clear：旧源的封面观测集/参数记忆/负缓存不能带进新源
                 //（profile 此刻还是换之前的那个，指纹正好用来定点清）。
                 resetCoverCaches(context, profile);
-                // 内置核心的分流表也是「启动时固化」的（XrayConfig.buildString 抄的是
-                // 那一刻的 NetRoute.declaredProxyHosts）。换源不重建它，就会出现
-                // 「App 判代理、核心判直连」各走各的 —— 2026-10-20 黄果 62 秒超时
-                // 就是这么来的。这里跟着连接池一起重置。
-                try {
-                    ProxyCore.get(context).reapplyRouting();
-                } catch (Throwable broken) {
-                    // 核心没起来 / 正在切换时重建失败不该拦住换源本身 ——
-                    // 下一次连节点还会按新声明重建一次。
-                    UserSource.log("核心分流表重建失败（不影响换源）：" + broken);
-                }
                 JSONObject saved = read(context);
                 long spent = System.currentTimeMillis() - started;
                 UserSource.log("已设置用户源 → " + (saved == null ? "" : saved.optString("origin", ""))
@@ -1202,6 +1137,7 @@ final class SourceConfig {
             // 下一次切到这个源时用的就是新的。前端也可以手动调（排障用）。
             if ("refresh".equals(action)) {
                 if (url.length() == 0) return UserSource.fail(out, "没有提供源地址");
+                if (SourcePackageStore.local(url)) return UserSource.fail(out, "本地源请重新导入文件更新");
                 try {
                     JSONObject fresh = load(url);
                     String problem = UserSource.validate(fresh);
@@ -1269,7 +1205,6 @@ final class SourceConfig {
 
             // 恢复出厂设置。前端那个入口在「我的 → 设置」的最后一块，语义就是
             // 把这台设备变回刚装好的样子：没有片单、没有缓存、没有源。
-            // 登录态不在这里退 —— 它必须由前端的 logout 先做掉，理由见 factoryReset。
             if ("reset".equals(action)) {
                 return factoryReset(context, out);
             }

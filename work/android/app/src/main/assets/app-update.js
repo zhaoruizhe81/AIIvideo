@@ -10,7 +10,12 @@ let updateRequest = 0;
 
 function renderUpdateCheck() {
   const tail = document.getElementById('update-check-tail');
-  if (tail) tail.innerHTML = updateTailMarkup();
+  if (!tail) return;
+  const markup = updateTailMarkup();
+  if (tail.hgMarkup !== markup) {
+    tail.innerHTML = markup;
+    tail.hgMarkup = markup;
+  }
 }
 
 function clearUpdateProgress() {

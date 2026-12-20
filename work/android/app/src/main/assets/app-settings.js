@@ -56,36 +56,269 @@ function updateTailMarkup() {
   return '<button type="button" class="settings-mini" data-check-update="1">检查</button>';
 }
 
-function renderSettings() {
-  const account = state.account;
-  const net = proxyChip();
-  const player = playerChip();
-  const historyCount = asArray(state.library?.progress).length;
-  const bookmarkCount = asArray(state.library?.bookmarks).length;
+let settingsFrame = 0;
+let settingsMain;
+function scheduleSettingsRefresh() {
+  if (settingsFrame || state.route !== 'settings') return;
+  settingsFrame = requestAnimationFrame(() => {
+    settingsFrame = 0;
+    if (state.route === 'settings' && !window.localDataPageOpen()) renderSettings();
+  });
+}
 
-  content.innerHTML = `<div class="settings-page">
+function renderSettingsKeepScroll() {
+  if (!window.localDataPageOpen() && content.firstElementChild?.classList?.contains('settings-main')) {
+    renderSettings();
+    return;
+  }
+  const top = scroll.scrollTop;
+  renderSettings();
+  scroll.scrollTop = top;
+}
+
+function playerChip() {
+  if (!state.nativeInfo) return { text:'检测中', tone:'' };
+  if (!state.nativeInfo.native) return { text:'不支持', tone:'is-warn' };
+  return { text:playerPrefs().decode === 'sw' ? '软解' : '硬解', tone:'is-ok' };
+}
+
+let localOperation = '';
+let localPage = null;
+const backupScope = '全部来源的逐集观看进度、喜欢、收藏和搜索历史';
+
+window.localDataPageOpen = function () {
+  return !!localPage && state.route === 'settings' && localPage.token === routeToken
+    && localPage.parent === state.settingsReturn;
+};
+
+window.closeLocalDataPage = function () {
+  if (!window.localDataPageOpen()) return false;
+  const top = localPage.top;
+  localPage = null;
+  renderSettings();
+  scroll.scrollTop = top;
+  return true;
+};
+
+function openLocalDataPage() {
+  if (state.route !== 'settings' || window.localDataPageOpen()) return;
+  localPage = { token:routeToken, parent:state.settingsReturn, top:scroll.scrollTop };
+  scroll.scrollTop = 0;
+  return readLocalData();
+}
+
+async function readSearchCount() {
+  await searchWrites;
+  await migrateSearchHistory();
+  const words = await api('search-history');
+  if (!Array.isArray(words)) throw new Error('搜索历史格式有误');
+  return words.length;
+}
+
+async function readLocalData() {
+  if (!window.localDataPageOpen()) return;
+  const page = localPage;
+  if (window.HGSetup?.unconfigured) { renderSettingsKeepScroll(); return; }
+  // 恢复可能先于首次读取结束，旧请求不得解锁清空按钮。
+  const pending = Promise.all([refreshLibrary(), readSearchCount()]);
+  page.loading = pending;
+  page.error = '';
+  page.searchCount = null;
+  renderSettingsKeepScroll();
+  try {
+    const [loaded, count] = await pending;
+    if (!loaded) throw new Error('本机记录读取失败');
+    if (page.loading === pending) page.searchCount = count;
+  } catch (error) {
+    if (page.loading === pending) page.error = error.message || '本机记录读取失败';
+  } finally {
+    if (page.loading === pending) page.loading = null;
+    if (page === localPage && window.localDataPageOpen()) renderSettingsKeepScroll();
+  }
+}
+
+function localSourceName() {
+  return state.library?.sourceName || state.sourceName || '';
+}
+
+function localReadError() {
+  if (localPage.loading) return '';
+  if (state.library?.source && window.HG_SOURCE_KEY && state.library.source !== window.HG_SOURCE_KEY) return '内容源已切换，请重新读取';
+  return state.libraryError || localPage.error || (!state.library || !localSourceName() ? '未能读取当前内容源' : '');
+}
+
+function localCount(list) {
+  if (localPage.loading || state.libraryLoading || localReadError()) return null;
+  return list ? state.library[list]?.length : localPage.searchCount;
+}
+
+function localDataSection() {
+  const disabled = localOperation ? 'disabled' : '';
+  const rows = librarySections.concat({ tab:'search', label:'搜索历史', icon:'history' });
+  const error = localReadError();
+  return `<div class="settings-page settings-local">
+    <button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
+    <h1>本机数据管理</h1>
+    ${window.HGSetup?.unconfigured ? '<p class="local-message">添加对应的内容源后，即可查看和管理该源的记录。</p>' : `<section class="settings-card" aria-label="按内容源清空">
+    <div class="local-heading"><strong>${esc(localSourceName() || '当前内容源')}</strong>
+      <small>清空仅影响这个来源，其他来源的记录会保留。</small></div>
+    ${error ? `<div class="local-read-error" role="alert"><span>读取失败 · ${esc(error)}</span><button type="button" class="settings-mini" data-local-retry ${disabled}>重试</button></div>`
+      : localPage.loading || state.libraryLoading ? '<div class="local-message" role="status">正在读取记录…</div>' : ''}
+    ${rows.map(({tab, list, label, icon: symbol}) => {
+      const count = localCount(list);
+      return `<div class="settings-row is-static">
+        <span class="settings-icon">${icon(symbol)}</span>
+        <span class="settings-body"><strong>${esc(label)}</strong></span>
+        <span class="settings-tail"><small>${count == null ? '—' : `${count} ${list ? '部' : '条'}`}</small>
+          <button type="button" class="settings-mini" data-clear="${tab}" aria-label="清空${esc(label)}" ${count > 0 ? disabled : 'disabled'}>清空</button></span>
+      </div>`;
+    }).join('')}
+    </section>`}
+    <section class="settings-card" aria-label="备份与恢复">
+      <div class="local-heading"><strong>备份与恢复</strong>
+        <small>${backupScope}。明文 JSON，最大 16 MiB，请妥善保管。恢复时保留较新的记录。</small></div>
+      <div class="local-actions">
+        <button type="button" class="settings-mini" data-backup="export-data" ${disabled}>${localOperation === 'export-data' ? '备份中…' : '导出备份'}</button>
+        <button type="button" class="settings-mini" data-backup="import-data" ${disabled}>${localOperation === 'import-data' ? '恢复中…' : '从文件恢复'}</button>
+      </div>
+      ${localPage.feedback ? `<div class="local-message" role="status">${esc(localPage.feedback)}</div>` : ''}
+    </section>
+    <section class="settings-card" aria-label="缓存">
+      <div class="settings-row is-static">
+        <span class="settings-icon">${icon('storage')}</span>
+        <span class="settings-body"><strong>内容缓存</strong><small>目录、封面和接口响应</small></span>
+        <button type="button" class="settings-mini" data-clear="cache" ${disabled}>清理</button>
+      </div>
+    </section>
+    <section class="settings-card is-danger" aria-label="恢复出厂设置">
+      <div class="settings-row is-static">
+        <span class="settings-icon">${icon('reset')}</span>
+        <span class="settings-body"><strong>恢复出厂设置</strong><small>删除全部内容源、片单、搜索历史、偏好和缓存。此操作不可撤销。</small></span>
+      </div>
+      <div class="settings-row is-action">
+        <button type="button" class="settings-danger-button" data-factory-reset="1" ${disabled}>${localOperation === 'reset' ? '正在重置…' : '恢复出厂设置'}</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+function setLocalOperation(action) {
+  localOperation = action;
+  if (state.route === 'settings') renderSettingsKeepScroll();
+}
+
+async function transferLocalData(action) {
+  if (localOperation) return;
+  const importing = action === 'import-data';
+  const label = importing ? '恢复' : '备份';
+  if (importing && !await askConfirmation('从备份恢复', `选择明文 JSON 备份（最大 16 MiB）。将合并${backupScope}，相同记录保留较新的版本。`, '选择文件')) return;
+  if (localOperation) return;
+  if (window.localDataPageOpen()) localPage.feedback = '';
+  setLocalOperation(action);
+  try {
+    await searchWrites;
+    await migrateSearchHistory();
+    const result = await api(action, {}, 0);
+    if (result === false) return;
+    let message = label + '完成';
+    if (importing) {
+      if (!['added', 'updated', 'skipped'].every(key => Number.isSafeInteger(result?.[key]) && result[key] >= 0)) throw new Error('未收到恢复统计');
+      message += ` · 新增 ${result.added} · 更新 ${result.updated} · 跳过 ${result.skipped}`;
+      hideSearchHistory();
+      invalidateLibrary();
+      if (window.localDataPageOpen()) await readLocalData();
+      else await refreshLibrary();
+      if (state.libraryError) message += '，片单读取失败，请重试';
+    } else if (result !== true) throw new Error('文件操作未完成');
+    if (window.localDataPageOpen()) localPage.feedback = message;
+    toast(message, importing && !!state.libraryError);
+  } catch (error) {
+    toast(`${label}失败：${error.message}`, true);
+  } finally { setLocalOperation(''); }
+}
+
+async function clearLocalData(tab) {
+  if (localOperation) return;
+  const section = librarySections.find(item => item.tab === tab);
+  const cache = tab === 'cache';
+  const page = window.localDataPageOpen() ? localPage : null;
+  const source = state.library?.source || window.HG_SOURCE_KEY;
+  const allowed = () => {
+    if (localOperation || source !== (state.library?.source || window.HG_SOURCE_KEY)) return false;
+    if (!page) return tab === 'search' && state.route !== 'settings';
+    if (page !== localPage || !window.localDataPageOpen()) return false;
+    return cache || ((section || tab === 'search') && localCount(section?.list) > 0);
+  };
+  if (!allowed()) return;
+  const label = cache ? '内容缓存' : section?.label || '搜索历史';
+  const prompt = cache ? '删除缓存的目录、封面和接口响应，保留本机片单与搜索历史。' : `只删除「${localSourceName() || '当前内容源'}」的${label}，此操作不可撤销。`;
+  if (!await askConfirmation('清空' + label, prompt, '清空', true) || !allowed()) return;
+  setLocalOperation(tab);
+  try {
+    if (tab === 'search') {
+      await writeSearchHistory('clear-search');
+      if (page) page.searchCount = 0;
+      hideSearchHistory();
+    } else if (cache) {
+      await api('clear-content-cache');
+      clearContentCache();
+    } else if (section) {
+      if (await api('clear-' + tab) !== true) throw new Error('记录未更新');
+      invalidateLibrary(section.list);
+      repaintLibrary();
+      await refreshLibrary();
+    }
+    toast(label + '已清空');
+  } catch (error) { toast(`${label}清空失败：${error.message}`, true); }
+  finally { setLocalOperation(''); }
+}
+
+function renderSettings() {
+  if (window.localDataPageOpen()) {
+    content.innerHTML = localDataSection();
+    const retry = content.querySelector('[data-local-retry]');
+    if (retry) retry.onclick = readLocalData;
+    return;
+  }
+  localPage = null;
+  const player = playerChip();
+  const source = state.sourceName || '还没有源';
+  const badge = state.sourceName ? (state.sourceCount > 1 ? `${state.sourceCount} 个` : '已启用') : '未配置';
+  const sourceTone = state.sourceName ? 'is-ok' : 'is-warn';
+  if (settingsMain && settingsMain.debug === !!window.__hgDebugBuild) {
+    const page = settingsMain.node;
+    mountScreen(page);
+    const text = (selector, value, tone) => {
+      const node = page.querySelector(selector);
+      if (node.textContent !== value) node.textContent = value;
+      if (tone != null && node.className !== 'settings-chip ' + tone) node.className = 'settings-chip ' + tone;
+    };
+    text('[data-source-settings] small', source);
+    text('[data-source-settings] .settings-chip', badge, sourceTone);
+    text('[data-player-settings] .settings-chip', player.text, player.tone);
+    text('#update-check-area .settings-body small', appVersion ? `v${appVersion}` : '读取中…');
+    const mode = themeMode();
+    page.querySelectorAll('[data-theme-mode]').forEach(button => {
+      const selected = button.dataset.themeMode === mode;
+      button.classList.toggle('selected', selected);
+      if (button.getAttribute('aria-checked') !== String(selected)) button.setAttribute('aria-checked', String(selected));
+    });
+    renderUpdateCheck();
+    return;
+  }
+
+  content.innerHTML = `<div class="settings-page settings-main">
     <button type="button" class="listing-back" data-back="1">${icon('back')} 返回我的</button>
     <h1>设置</h1>
 
     <section class="settings-card" aria-label="内容">
-      ${settingsRow('data-source-settings="1"', 'source', '内容源', state.sourceName || '还没有源',
-        state.sourceName ? (state.sourceCount > 1 ? `${state.sourceCount} 个` : '已启用') : '未配置',
-        state.sourceName ? 'is-ok' : 'is-warn')}
-      ${settingsRow('data-market="1"', 'market', '源市场', '点一下换一个源', '', '')}
-    </section>
-
-    <section class="settings-card" aria-label="播放与网络">
-      ${settingsRow('data-proxy-settings="1"', 'proxy', '网络代理', '', net.text, net.tone)}
+      ${settingsRow('data-source-settings="1"', 'source', '内容源', source, badge, sourceTone)}
+      ${settingsRow('data-market="1"', 'market', '源市场')}
       ${settingsRow('data-player-settings="1"', 'player', '播放器', '', player.text, player.tone)}
+      ${settingsRow('data-local-data="1"', 'library', '本机数据管理', '清空记录、备份与恢复、缓存和重置')}
     </section>
 
     ${appearanceSection()}
-
-    <section class="settings-card" aria-label="账号">
-      ${settingsRow('data-account-management="1"', 'account', '账号',
-        account.loggedIn ? esc(account.username) : '登录后同步片单',
-        account.loggedIn ? '已登录' : '登录', account.loggedIn ? 'is-ok' : '')}
-    </section>
 
     ${updateSection()}
 
@@ -93,32 +326,11 @@ function renderSettings() {
       ${settingsRow('data-cover-diagnostics="1"', 'storage', '封面诊断', '观测集 · 最近失败 · 冻结中', 'debug', '')}
     </section>` : ''}
 
-    <section class="settings-card" aria-label="片单与缓存">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('library')}</span>
-        <span class="settings-body"><strong>片单</strong><small>历史 ${historyCount} · 收藏 ${bookmarkCount}</small></span>
-        <span class="settings-tail">
-          <button type="button" class="settings-mini" data-clear="history" ${historyCount ? '' : 'disabled'}>清历史</button>
-          <button type="button" class="settings-mini" data-clear="bookmarks" ${bookmarkCount ? '' : 'disabled'}>清收藏</button>
-        </span>
-      </div>
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('storage')}</span>
-        <span class="settings-body"><strong>缓存</strong><small>目录、封面、接口响应</small></span>
-        <span class="settings-tail"><button type="button" class="settings-mini" data-clear="cache">清理</button></span>
-      </div>
-    </section>
-
-    <section class="settings-card is-danger" aria-label="恢复出厂设置">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('reset')}</span>
-        <span class="settings-body"><strong>恢复出厂设置</strong><small>退出登录，清空内容源、代理、片单和缓存</small></span>
-      </div>
-      <div class="settings-row is-action">
-        <button type="button" class="settings-danger-button" data-factory-reset="1">恢复出厂设置</button>
-      </div>
-    </section>
   </div>`;
+  content.querySelector('[data-local-data]').onclick = openLocalDataPage;
+  if (content.firstElementChild?.classList?.contains('settings-main')) {
+    settingsMain = {node:content.firstElementChild, debug:!!window.__hgDebugBuild};
+  }
 }
 
 /**
@@ -288,84 +500,29 @@ function renderCoverDiagnostics() {
   </div>`;
 }
 
-function renderAccountManagement() {
-  const account = state.account;
-  content.innerHTML = `<div class="settings-page account-page"><button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button><h1>账号管理</h1>
-    ${account.loggedIn ? `<section class="account-identity"><img src="${esc(account.avatar || 'user.svg')}" alt=""><div><strong>${esc(account.username)}</strong><span>已登录应用账号</span></div></section>
-      <section class="settings-account"><h2>个人资料</h2><button type="button" data-choose-avatar="1">从相册更换头像</button></section>
-      <section class="settings-account"><h2>修改密码</h2><p>先验证旧密码，再设置至少 8 位的新密码。</p>
-        <form id="password-form" class="password-form">
-          <label for="old-password">旧密码</label><input id="old-password" type="password" autocomplete="current-password" required>
-          <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" minlength="8" required>
-          <label for="confirm-password">再次输入新密码</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="8" required>
-          <p id="password-error" class="auth-error" role="alert" hidden></p><button type="submit">确认修改</button>
-        </form></section>
-      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>` : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>`}</div>`;
-}
-
-// ── 恢复出厂设置 ──────────────────────────────────────────────────────
-//
-// 「像刚装好一样」拆开是四件事：没有登录、没有片单、没有缓存、没有源。账号本身
-// 和云端的片单不动 —— 重新登录还能拿回来。
-//
-// 顺序是硬要求：
-//   ① 先退出登录。ParseUser 的当前用户活在**内存**里，而重启走的是 Activity 重建、
-//      进程不死；MainActivity 在 onCreate 里照样能从它拿到 objectId，界面照样是
-//      登录态。所以「把盘上那份账号文件删掉」不等于退出登录，必须让 logout 真的
-//      跑完（这正是它排在清盘前面的原因，而不是反过来）。
-//   ② 再让 Java 清盘（__source:reset）：源、片单、代理、头像、缓存目录，外加 WebView
-//      的 Cookie —— HttpOnly 的 Cookie 前端看不见也删不掉，只有 CookieManager 够得着。
-//      这一步又必须在①之后：清盘会把 cacheDir 端掉，而 Parse 的登录态就在那底下，
-//      先清它就等于让①没得退。
-//   ③ 然后清前端自己这份（localStorage 为主）。排在②之后才有效 —— 反过来的话，
-//      ②里那次 cacheDir 清理正好会抽掉③还在写的文件。
-//   ④ 最后重启。「配置」是 MainActivity.onCreate 那条链里读的，源没了，重进来的
-//      那一屏就是「设置源」，和第一次装好打开时一模一样。
-async function runFactoryReset(button) {
+async function runFactoryReset() {
+  if (localOperation || !window.localDataPageOpen()) return;
+  const page = localPage;
   const accepted = await askConfirmation('恢复出厂设置',
-    '退出登录，并清掉这台设备上的收藏、观看历史、内容缓存、内容源和代理。清完会重启，回到刚装好、还没填源的样子（要重新填一次源地址）。账号本身和云端片单不受影响。',
-    '确认重置');
-  if (!accepted) return;
-
-  const original = button.textContent;
-  button.disabled = true;
-  button.classList.add('is-loading');
-  button.textContent = '正在重置…';
+    '将删除全部内容源、观看历史、喜欢、收藏、搜索历史、偏好和缓存。重启后需要重新配置内容源。',
+    '确认重置', true);
+  if (!accepted || localOperation || page !== localPage || !window.localDataPageOpen()) return;
+  setLocalOperation('reset');
   try {
-    // ① 退出登录。离线时 Parse 的登出要等它自己的超时，而后面三步全是本地操作，
-    //    没理由陪着一起等 —— 给它封个顶：只有**明确回来了**才算退干净，超时（undefined）
-    //    和报错（false）都当没退，下一次启动补（finishResetLogout）。
-    let loggedOut = true;
-    if (state.account.loggedIn) {
-      loggedOut = await settleWithin(api('logout').then(() => true).catch(() => false), 6000) === true;
-    }
-    // ② Java 清盘
     await sourceCommand('reset');
-    // ③ 前端存储
     await wipeWebStorage();
-    // ④ 没退干净的记一笔给下一次启动（必须在③之后写），然后重启
-    if (!loggedOut) {
-      try { localStorage.setItem(RESET_FLAG, String(Date.now())); } catch (error) {}
-    }
     toast('已恢复出厂设置，正在重启…');
     restartAfterSource(() => { location.reload(); });
   } catch (error) {
     console.log('[reset] 重置中断：' + (error.message || error));
     toast('重置没做完：' + (error.message || error), true);
-    button.disabled = false;
-    button.classList.remove('is-loading');
-    button.textContent = original;
+    setLocalOperation('');
   }
-}
-
-/** 给一个动作封顶：到点就往下走，不管它做没做完。做没做完由调用方自己判断。 */
-function settleWithin(promise, ms) {
-  return Promise.race([promise, new Promise(resolve => window.setTimeout(resolve, ms))]);
 }
 
 /**
  * 前端这一侧的存储。Java 那边清的是 Cookie 和 DOM storage（见 source 桥的 reset 指令），
- * 这里把页面自己看得见的全部清空 —— 重点是 localStorage：片单、接口缓存、
+ * 这里把页面自己看得见的全部清空 —— 重点是 localStorage：接口缓存、
  * 首页骨架屏、缓存作用域、倍速档位，全在它里面。
  *
  * Cache Storage 和 IndexedDB 现在没人用，但「像刚装好一样」要成立，就不能按
@@ -385,20 +542,4 @@ async function wipeWebStorage() {
     const databases = await indexedDB.databases();
     (databases || []).forEach(db => { if (db && db.name) indexedDB.deleteDatabase(db.name); });
   } catch (error) {}
-}
-
-/**
- * 上一次恢复出厂设置如果没能当场退出登录（离线时网络那一截要等超时），这里补一刀。
- * 标记读一次就删 —— 它记的是「还有件事没干完」，不是配置。
- *
- * 为什么不能省：登出没回来，内存里那个 ParseUser 就还在；Activity 重建之后界面
- * 照样是登录态、只是片单空了 —— 「恢复出厂设置」这句承诺就不成立。
- */
-function finishResetLogout() {
-  let pending = '';
-  try { pending = localStorage.getItem(RESET_FLAG) || ''; } catch (error) {}
-  if (!pending) return;
-  try { localStorage.removeItem(RESET_FLAG); } catch (error) {}
-  console.log('[reset] 上一次重置的登出没跑完，补一次');
-  api('logout').then(setAccount).catch(() => {});
 }

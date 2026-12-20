@@ -1,0 +1,617 @@
+/* ---- 竖屏沉浸流：一屏一集，上下滑切换，自动续播 ---- */
+.feed-boot {
+    min-height:60vh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:40px 20px;
+    color:var(--muted);
+    font-size:14px;
+    text-align:center;
+}
+.play-pending,.play-failure {
+    flex-direction:column;
+    max-width:360px;
+    margin:auto;
+    min-height:75vh;
+    padding:40px 28px;
+}
+.play-failure h2 { color:var(--text); font-size:21px; margin:0 0 10px; }
+.play-failure p { font-size:15px; line-height:1.65; margin:0 0 24px; }
+.feed-boot button {
+    border:0; border-radius:14px; min-height:48px; width:100%;
+    background:transparent; color:var(--text); font-size:16px; font-weight:550;
+}
+.feed-boot [data-play-retry] { color:white; background:#0667d6; margin-bottom:6px; }
+.feed-boot [data-play-source] { color:var(--muted); font-size:14px; }
+.play-pending button { margin-top:14px; }
+.feed-boot button:active { opacity:.65; }
+.feed {
+    position:fixed;
+    inset:0;
+    z-index:80;
+    background:#000;
+    overflow-y:scroll;
+    overflow-x:hidden;
+    scroll-snap-type:y mandatory;
+    overscroll-behavior-y:contain;
+    -webkit-overflow-scrolling:touch;
+    scrollbar-width:none;
+    touch-action:pan-y;
+}
+.feed::-webkit-scrollbar {
+    display:none;
+}
+.feed-page {
+    position:relative;
+    height:100vh;
+    scroll-snap-align:start;
+    scroll-snap-stop:always;
+    background:#000;
+    overflow:hidden;
+}
+/* 内容舞台：竖屏时铺满整页；横屏时只旋转它，滚动容器 .feed 保持竖向不动。
+   转舞台而不是转 .feed 的原因：触摸滚动是按手指在屏幕坐标里的位移判定的，
+   一旦把滚动容器也转过去，手指竖滑就对不上容器的滚动轴，切集会直接失效。 */
+.feed-stage {
+    position:absolute;
+    inset:0;
+    background:#000;
+}
+.feed-stage video {
+    display:block;
+    width:100%;
+    height:100%;
+    object-fit:contain;
+    background:#000;
+}
+.feed-page.is-paused .feed-stage::after {
+    content:'';
+    position:absolute;
+    inset:0;
+    background:rgba(0,0,0,.26);
+}
+.feed-page.is-speed .feed-stage video {
+    filter:brightness(1.07);
+}
+/* 拖进度时播放头是停住的，但那是手感需要，不是"暂停"——别把画面压暗。 */
+.feed-page.is-seek .feed-stage::after {
+    background:transparent;
+}
+/* 返回键与倍速/横屏控件只放一份，固定在视口上：不随集数重复，也不随滚动移动。
+   横屏时叠加与舞台完全相同的变换，两边的局部坐标系才对得齐。 */
+.feed-overlay {
+    position:fixed;
+    inset:0;
+    z-index:82;
+    pointer-events:none;
+}
+.feed-overlay .feed-back,.feed-overlay .feed-controls {
+    pointer-events:auto;
+}
+.feed-back {
+    position:absolute;
+    top:calc(12px + var(--status-bar-height,24px));
+    left:12px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    width:38px;
+    height:38px;
+    padding:0;
+    border:0;
+    border-radius:50%;
+    background:rgba(0,0,0,.55);
+    color:#fff;
+    box-shadow:0 2px 10px rgba(0,0,0,.5);
+}
+.feed-back svg {
+    width:20px;
+    height:20px;
+}
+.feed-hud {
+    position:absolute;
+    left:16px;
+    right:76px;
+    bottom:calc(48px + var(--status-bar-height,24px));
+    z-index:2;
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    color:#fff;
+    text-shadow:0 1px 6px rgba(0,0,0,.72);
+    pointer-events:none;
+}
+.feed-hud b {
+    font-size:15px;
+    font-weight:700;
+}
+.feed-hud span {
+    font-size:13px;
+    opacity:.86;
+    overflow:hidden;
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    -webkit-box-orient:vertical;
+}
+.feed-speed {
+    position:absolute;
+    top:50%;
+    left:50%;
+    z-index:3;
+    padding:9px 18px;
+    border-radius:22px;
+    background:rgba(0,0,0,.62);
+    color:#fff;
+    font-size:17px;
+    font-weight:700;
+    letter-spacing:.5px;
+    opacity:0;
+    transform:translate(-50%,-50%) scale(.82);
+    transition:opacity .16s ease,transform .16s ease;
+    pointer-events:none;
+}
+.feed-page.is-speed .feed-speed {
+    opacity:1;
+    transform:translate(-50%,-50%) scale(1);
+}
+.feed-bar {
+    position:absolute;
+    left:0;
+    right:0;
+    bottom:calc(18px + var(--status-bar-height,24px));
+    z-index:3;
+    height:24px;
+    touch-action:none;
+}
+.feed-bar::before {
+    content:'';
+    position:absolute;
+    left:16px;
+    right:16px;
+    bottom:10px;
+    height:2px;
+    border-radius:2px;
+    background:rgba(255,255,255,.28);
+}
+.feed-bar.dragging::after {
+    content:'';
+    position:absolute;
+    left:16px;
+    right:16px;
+    bottom:8px;
+    height:6px;
+    border-radius:3px;
+    background:rgba(255,255,255,.18);
+}
+.feed-bar-fill {
+    position:absolute;
+    left:16px;
+    bottom:10px;
+    width:0;
+    height:2px;
+    border-radius:2px;
+    background:#f0b400;
+    transition:width .2s linear;
+}
+.feed-bar.dragging .feed-bar-fill {
+    transition:none;
+    background:#ffd24a;
+}
+.feed-times {
+    position:absolute;
+    left:16px;
+    right:16px;
+    bottom:calc(1px + var(--status-bar-height,24px));
+    z-index:3;
+    display:flex;
+    justify-content:space-between;
+    color:rgba(255,255,255,.74);
+    font-size:11px;
+    font-variant-numeric:tabular-nums;
+    pointer-events:none;
+}
+/* spinner / error 现在挂在 .feed-stage 下，舞台不再是 flex 容器，这里显式居中。 */
+.feed-spinner {
+    position:absolute;
+    top:50%;
+    left:50%;
+    width:34px;
+    height:34px;
+    margin:-17px 0 0 -17px;
+    box-sizing:border-box;
+    border:3px solid rgba(255,255,255,.25);
+    border-top-color:#fff;
+    border-radius:50%;
+    animation:feed-spin .8s linear infinite;
+}
+.feed-spinner.hidden {
+    display:none;
+}
+/* 解析加密播放地址时的进度文字。AGE动漫 那条链要跑 wasm、要一条条试线路，最长能到
+   十几秒 —— 只有一圈转不停的 spinner 时，用户分不清是在干活还是卡死了。
+   文案由 feed-player.js 逐步更新（「取播放页… 2/6」「线路 ffm3u8（3/5）」）。 */
+.feed-spinner-text {
+    position:absolute;
+    top:calc(50% + 30px);
+    left:0;
+    right:0;
+    padding:0 24px;
+    box-sizing:border-box;
+    color:rgba(255,255,255,.72);
+    font-size:12px;
+    font-weight:600;
+    text-align:center;
+    pointer-events:none;
+}
+.feed-spinner-text.hidden {
+    display:none;
+}
+.feed-error {
+    position:absolute;
+    top:50%;
+    left:50%;
+    transform:translate(-50%,-50%);
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:14px;
+    width:100%;
+    padding:0 24px;
+    box-sizing:border-box;
+    color:#fff;
+    font-size:14px;
+    line-height:1.5;
+    text-align:center;
+}
+/* 地址那种长串会顶破旋转后的舞台，两边各被切掉一截 */
+.feed-error-text {
+    overflow-wrap:anywhere;
+    word-break:break-word;
+}
+.feed-error.hidden {
+    display:none;
+}
+.feed-error button {
+    min-height:46px;
+    min-width:150px;
+    padding:0 20px;
+    border:1px solid rgba(255,255,255,.4);
+    border-radius:23px;
+    background:rgba(255,255,255,.12);
+    color:#fff;
+    font:inherit;
+}
+.feed-controls {
+    position:absolute;
+    right:14px;
+    bottom:calc(76px + var(--status-bar-height,24px));
+    display:flex;
+    flex-direction:column;
+    align-items:flex-end;
+    gap:10px;
+    color:#fff;
+}
+.feed-control {
+    min-width:54px;
+    height:36px;
+    padding:0 12px;
+    border:1px solid rgba(255,255,255,.28);
+    border-radius:19px;
+    background:rgba(0,0,0,.52);
+    color:#fff;
+    font-size:12px;
+    font-weight:800;
+    box-shadow:0 2px 10px rgba(0,0,0,.38);
+    backdrop-filter:blur(10px);
+}
+.feed-control[aria-pressed=true] {
+    background:#ffd24a;
+    color:#201a08;
+    border-color:transparent;
+}
+.feed-rate-panel {
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    padding:8px;
+    border:1px solid rgba(255,255,255,.22);
+    border-radius:18px;
+    background:rgba(0,0,0,.68);
+    box-shadow:0 8px 24px rgba(0,0,0,.45);
+    backdrop-filter:blur(14px);
+}
+.feed-rate-panel.hidden {
+    display:none;
+}
+.feed-rate-option {
+    min-width:58px;
+    height:32px;
+    border:0;
+    border-radius:14px;
+    background:rgba(255,255,255,.10);
+    color:#fff;
+    font-size:12px;
+    font-weight:800;
+}
+.feed-rate-option.active {
+    background:#ffd24a;
+    color:#201a08;
+}
+/* 清晰度面板：和倍速同一个壳，多一行「这个源只有这一路」的说明。
+   档位标签用 CDN 自己声明的宽度（1080x608 → 1080P），note 里摊开原始两个数。 */
+.feed-quality-panel {
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    min-width:150px;
+    padding:8px;
+    border:1px solid rgba(255,255,255,.22);
+    border-radius:18px;
+    background:rgba(0,0,0,.68);
+    box-shadow:0 8px 24px rgba(0,0,0,.45);
+    backdrop-filter:blur(14px);
+}
+.feed-quality-panel.hidden {
+    display:none;
+}
+.feed-quality-option {
+    display:flex;
+    flex-direction:column;
+    align-items:flex-start;
+    gap:2px;
+    min-width:134px;
+    padding:8px 12px;
+    border:0;
+    border-radius:14px;
+    background:rgba(255,255,255,.10);
+    color:#fff;
+    font-size:12px;
+    font-weight:800;
+    text-align:left;
+}
+.feed-quality-option small {
+    font-size:10px;
+    font-weight:600;
+    opacity:.7;
+}
+.feed-quality-option.is-current {
+    background:#ffd24a;
+    color:#201a08;
+}
+.feed-quality-option.is-current small {
+    opacity:.75;
+}
+.feed-quality-note {
+    margin:2px 4px 0;
+    color:rgba(255,255,255,.66);
+    font-size:10px;
+    line-height:1.4;
+}
+/* 上一集 / 下一集只在横屏出现：横屏那条竖向轴给了亮度，切集就只剩这两个按钮。 */
+.feed-ep-prev,.feed-ep-next {
+    display:none;
+}
+.feed[data-orientation=landscape] .feed-ep-prev,
+.feed[data-orientation=landscape] .feed-ep-next {
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+}
+/* 播放中收起播放器外壳：进度条 / 集数 / 时间 / 倍速·横屏按钮。
+   暂停（含尚未起播）时展开 —— 点一下屏幕暂停即可操作，再点继续播放即隐去。
+   返回键不在收起范围：它是导航而不是播放信息，留着省一次点击。
+   收起状态由 .feed.is-playing 驱动，见 feed-player.js 的 setChrome()。 */
+.feed-hud,.feed-bar,.feed-times,.feed-controls {
+    transition:opacity .22s ease;
+}
+.feed.is-playing .feed-hud,
+.feed.is-playing .feed-bar,
+.feed.is-playing .feed-times,
+.feed.is-playing .feed-controls {
+    opacity:0;
+    pointer-events:none;
+}
+@media(prefers-reduced-motion:reduce) {
+    .feed-hud,.feed-bar,.feed-times,.feed-controls {
+        transition:none;
+    }
+}
+/* ---- 左右滑动拖进度 ----
+   手势在 feed-player.js：屏幕横向位移映射成时间偏移，松手才 seek。
+   这里只管三件事：中央的目标位置提示、拖动中把隐藏的外壳临时拉回来、
+   以及横屏时不需要额外处理（提示块在 .feed-stage 里，跟着舞台一起转）。 */
+.feed-seek {
+    position:absolute;
+    top:50%;
+    left:50%;
+    z-index:4;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:3px;
+    padding:12px 20px;
+    border-radius:16px;
+    background:rgba(0,0,0,.62);
+    color:#fff;
+    opacity:0;
+    transform:translate(-50%,-50%) scale(.86);
+    transition:opacity .14s ease,transform .14s ease;
+    pointer-events:none;
+}
+.feed-page.is-seek .feed-seek {
+    opacity:1;
+    transform:translate(-50%,-50%) scale(1);
+}
+.feed-seek b {
+    font-size:19px;
+    font-weight:800;
+    font-variant-numeric:tabular-nums;
+    letter-spacing:.5px;
+}
+.feed-seek span {
+    font-size:12px;
+    opacity:.8;
+    font-variant-numeric:tabular-nums;
+}
+.feed.is-seeking .feed-hud,.feed.is-seeking .feed-bar,.feed.is-seeking .feed-times {
+    opacity:1;
+}
+@media(prefers-reduced-motion:reduce) {
+    .feed-seek {
+        transition:none;
+    }
+}
+/* ---- 横屏上下滑调亮度 ----
+   和拖进度同一套 HUD 位置（舞台中央，横屏时跟着舞台一起转）。
+   亮度本身走原生窗口属性（__player:brightness），这里只是把它显示出来。 */
+.feed-brightness {
+    position:absolute;
+    top:50%;
+    left:50%;
+    z-index:4;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:6px;
+    padding:12px 20px;
+    border-radius:16px;
+    background:rgba(0,0,0,.62);
+    color:#fff;
+    opacity:0;
+    transform:translate(-50%,-50%) scale(.86);
+    transition:opacity .14s ease,transform .14s ease;
+    pointer-events:none;
+}
+.feed-page.is-bright .feed-brightness {
+    opacity:1;
+    transform:translate(-50%,-50%) scale(1);
+}
+.feed-brightness b {
+    font-size:15px;
+    font-weight:800;
+    font-variant-numeric:tabular-nums;
+}
+.feed-brightness i {
+    display:block;
+    width:120px;
+    height:4px;
+    border-radius:2px;
+    background:rgba(255,255,255,.25);
+    overflow:hidden;
+}
+.feed-brightness-fill {
+    display:block;
+    height:100%;
+    width:50%;
+    border-radius:2px;
+    background:#ffd24a;
+    transition:width .1s linear;
+}
+.feed.is-bright .feed-hud,.feed.is-bright .feed-bar,.feed.is-bright .feed-times {
+    opacity:1;
+}
+@media(prefers-reduced-motion:reduce) {
+    .feed-brightness {
+        transition:none;
+    }
+}
+/* 横屏把竖向手势收归亮度，所以原生竖向滚动要关掉 —— touch-action 得在**手势开始前**
+   就生效，所以它跟着 data-orientation 走，而不是在 pointerdown 里现改。 */
+.feed[data-orientation=landscape] {
+    touch-action:none;
+}
+/* ---- 横屏播放：旋转「内容舞台」，不调 Fullscreen API ----
+   Manifest 里 MainActivity 是 screenOrientation="portrait"，且 MainActivity$2 这个
+   WebChromeClient 没实现 onShowCustomView，所以 requestFullscreen() 与
+   screen.orientation.lock() 在这个包里都不会生效。改用纯 CSS 旋转。
+
+   尺寸取 100vh × 100vw，即「横过来的视口」；transform-origin 取左上角。
+   非翻转（手机逆时针横过来）：先右移一个视口宽，再顺时针转 90°。
+   翻转  （手机顺时针横过来）：先下移一个视口高，再逆时针转 90°。
+
+   局部坐标 → 视口坐标：
+     非翻转  (x,y) → (-y + 100vw, x)
+     翻转    (x,y) → (y, -x + 100vh)
+   两种情况下局部左上角都落在使用者视角的左上角、局部右下角都落在右下角，
+   所以舞台内的 right/bottom 定位仍然指向使用者的右下角，控件无需单独换算。
+   进度条拖拽要按这个映射反解（见 feed-player.js 的 ratioAt）。 */
+.feed[data-orientation=landscape] .feed-stage,
+.feed[data-orientation=landscape] .feed-overlay {
+    top:0;
+    left:0;
+    right:auto;
+    bottom:auto;
+    width:100vh;
+    height:100vw;
+    transform-origin:0 0;
+    transform:translateX(100vw) rotate(90deg);
+}
+/* 舞台留在各自的 .feed-page 里（absolute），由页容器的 overflow:hidden 裁到视口大小；
+   只有共享的控件层用 fixed —— 它不随集数重复，也不随滚动移动。 */
+.feed[data-orientation=landscape] .feed-overlay {
+    position:fixed;
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-stage,
+.feed[data-orientation=landscape][data-flip="1"] .feed-overlay {
+    transform:translateY(100vh) rotate(-90deg);
+}
+/* 横屏时状态栏变成屏幕侧边的一条竖带，占哪一边取决于手机往哪边转。 */
+.feed[data-orientation=landscape] .feed-back {
+    top:12px;
+    left:calc(12px + var(--status-bar-height,24px));
+}
+.feed[data-orientation=landscape] .feed-hud {
+    left:calc(16px + var(--status-bar-height,24px));
+    right:120px;
+    bottom:48px;
+}
+.feed[data-orientation=landscape] .feed-controls {
+    right:14px;
+    bottom:48px;
+}
+.feed[data-orientation=landscape] .feed-bar {
+    left:calc(16px + var(--status-bar-height,24px));
+    right:16px;
+    bottom:18px;
+}
+.feed[data-orientation=landscape] .feed-times {
+    left:calc(16px + var(--status-bar-height,24px));
+    right:16px;
+    bottom:1px;
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-back {
+    left:12px;
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-hud {
+    left:16px;
+    right:calc(120px + var(--status-bar-height,24px));
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-controls {
+    right:calc(14px + var(--status-bar-height,24px));
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-bar {
+    left:16px;
+    right:calc(16px + var(--status-bar-height,24px));
+}
+.feed[data-orientation=landscape][data-flip="1"] .feed-times {
+    left:16px;
+    right:calc(16px + var(--status-bar-height,24px));
+}
+/* 翻转按钮只在横屏下有意义 */
+.feed-flip-toggle {
+    display:none;
+}
+.feed[data-orientation=landscape] .feed-flip-toggle {
+    display:block;
+}
+@keyframes feed-spin {
+    to {
+        transform:rotate(360deg);
+    }
+}
+@media(prefers-reduced-motion:reduce) {
+    .feed-spinner {
+        animation:none;
+    }
+}

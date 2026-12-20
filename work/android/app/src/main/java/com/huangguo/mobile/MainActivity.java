@@ -33,19 +33,17 @@ import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedCallback;
 import androidx.webkit.WebViewAssetLoader;
-import com.parse.ParseUser;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 /** 托管本地页面、AndroidHost 接口及窗口生命周期。命令注册见 BridgeCommands。 */
 public final class MainActivity extends Activity {
-    private static final int AVATAR_PICKER = 7101;
     private static final String TAG = "AIIvideo";
 
     public static volatile MainActivity host;
-    private AccountService account;
+    private LibraryTransfer transfer;
+    private SourceFileTransfer sourceFiles;
     private OnBackInvokedCallback backCallback;
     private float backLeadPx;
     private int backProgressGeneration;
@@ -54,7 +52,6 @@ public final class MainActivity extends Activity {
     private int backViewLeft;
     private int backViewWidth;
     private boolean detailSystemBars;
-    private boolean migratingOrigin;
     private BridgeCommands commands;
     private BridgeQueue queue;
     private final UpdateInstaller installer = new UpdateInstaller(this);
@@ -63,7 +60,7 @@ public final class MainActivity extends Activity {
     private AppStore store;
     private volatile WebView webView;
     private final ExecutorService requests = Executors.newFixedThreadPool(4);
-    // 异常上报独占一个线程，避免错误风暴阻塞页面请求。
+    // 异常日志独占一个线程，避免错误风暴阻塞页面请求。
     private final ExecutorService reports = Executors.newSingleThreadExecutor();
     private float pendingBackProgress = -1.0f;
 
@@ -91,15 +88,22 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
-        host = this;
         SiteProfile site = SiteProfile.current(this);
         DualContentRepository repository = new DualContentRepository(this, site);
         this.store = new AppStore(this);
-        SharedPreferences sharedPreferences = getSharedPreferences("hot-updates", 0);
-        String objectId = "";
+        host = this;
+        transfer = new LibraryTransfer(this, store);
+        sourceFiles = new SourceFileTransfer(this);
+        UpdateManager updates = new UpdateManager(this);
+        queue = new BridgeQueue(requests, updates::isDownloading);
+        commands = new BridgeCommands(this, repository, store, updates, installer);
+        SharedPreferences sharedPreferences = getSharedPreferences("site-cache", 0);
         String previousFingerprint = sharedPreferences.getString("siteFingerprint", "");
+        if (!previousFingerprint.equals(site.fingerprint)) {
+            // 仅清偏好中的页面缓存，须在新源请求开始前完成。
+            store.clearCache();
+        }
         if (!previousFingerprint.isEmpty() && !previousFingerprint.equals(site.fingerprint)) {
-            this.store.clearCache();
             // 指纹变了 = 换了源（或同源改了配置）。旧指纹名下的封面观测集和
             // 参数记忆一起作废 —— CoverTrustStore/CoverParamMemory 是静态内存层，
             // 跨 recreate 存活，不在这里定点清就一直是旧源的记录。
@@ -107,21 +111,6 @@ public final class MainActivity extends Activity {
             CoverParamMemory.reset(this, previousFingerprint);
         }
         sharedPreferences.edit().putString("siteFingerprint", site.fingerprint).apply();
-        this.migratingOrigin = !sharedPreferences.getBoolean("originMigrated", false);
-        this.account = new AccountService(this, this.store);
-        try {
-            ParseUser currentUser = ParseUser.getCurrentUser();
-
-            if (currentUser != null) {
-                objectId = currentUser.getObjectId();
-            }
-            store.activateUser(objectId);
-        } catch (Exception e) {
-            Log.w(TAG, "无法恢复账号数据", e);
-        }
-        UpdateManager updates = new UpdateManager(this);
-        queue = new BridgeQueue(requests, updates::isDownloading);
-        commands = new BridgeCommands(this, repository, store, account, requests, updates, installer);
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
@@ -144,7 +133,9 @@ public final class MainActivity extends Activity {
         applyTheme();
         this.webView.getSettings().setJavaScriptEnabled(true);
         this.webView.getSettings().setDomStorageEnabled(true);
-        this.webView.getSettings().setAllowFileAccess(this.migratingOrigin);
+        this.webView.getSettings().setBuiltInZoomControls(true);
+        this.webView.getSettings().setDisplayZoomControls(false);
+        this.webView.getSettings().setAllowFileAccess(false);
         this.webView.getSettings().setAllowFileAccessFromFileURLs(false);
         this.webView.getSettings().setAllowUniversalAccessFromFileURLs(false);
         this.webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
@@ -152,7 +143,7 @@ public final class MainActivity extends Activity {
                 new WebViewAssetLoader.AssetsPathHandler(this)).build()));
         this.webView.setWebChromeClient(new PageChromeClient());
         this.webView.addJavascriptInterface(new Bridge(), "AndroidHost");
-        this.webView.loadUrl(this.migratingOrigin ? "file:///android_asset/app.html" : "https://appassets.androidplatform.net/assets/app.html");
+        this.webView.loadUrl("https://appassets.androidplatform.net/assets/app.html");
         if (getIntent() != null && getIntent().hasExtra("spider_demo")) {
             // 命令行自检：只跑**已安装**的源（SpiderStore 现在只有这一个来源）。
             //   adb shell am start -n com.huangguo.mobile/.MainActivity \
@@ -211,26 +202,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (migratingOrigin && "file:///android_asset/app.html".equals(url)) {
-                view.evaluateJavascript("localStorage.getItem('adult-confirmed')", value -> migrateOrigin(view, value));
-            } else {
-                publishWindowInsets();
-            }
-        }
-
-        private void migrateOrigin(WebView view, String value) {
-            if (isDestroyed() || webView != view) return;
-            // originMigrated 先落盘：解析 localStorage 失败只该丢成年确认态，
-            // 不能拖住迁移标记 —— 否则每次冷启动都重走一遍 file:// 迁移。
-            getSharedPreferences("hot-updates", 0).edit().putBoolean("originMigrated", true).apply();
-            try {
-                getSharedPreferences("hot-updates", 0).edit().putBoolean("adultConfirmed", Text.REQUEST_HEADER_ENABLE_METADATA_VALUE.equals(new JSONTokener(value).nextValue())).apply();
-            } catch (Exception error) {
-                Log.w(TAG, "迁移读取 localStorage 失败，成年确认态没搬过来", error);
-            }
-            migratingOrigin = false;
-            view.getSettings().setAllowFileAccess(false);
-            view.loadUrl("https://appassets.androidplatform.net/assets/app.html");
+            if (pageReady() && webView == view) publishWindowInsets();
         }
 
         @Override
@@ -328,13 +300,6 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
-        // 用户很可能这一下就再也没回来 —— 手上这批先发出去
-        Report.flushNow();
-    }
-
-    @Override
     protected void onResume() {
         super.onResume();
         applySystemBars();
@@ -343,19 +308,7 @@ public final class MainActivity extends Activity {
             UiRefreshRate.apply(this, webView);
             evaluateScript("window.hgResume && window.hgResume()");
         }
-        if (account != null && ParseUser.getCurrentUser() != null) {
-            requests.execute(() -> syncAccount("云端同步稍后重试"));
-        }
         installer.onResume();
-    }
-
-    private void syncAccount(String failure) {
-        try {
-            account.sync();
-            postScript("window.hgCloudSynced && window.hgCloudSynced()");
-        } catch (Exception error) {
-            Log.w(TAG, failure, error);
-        }
     }
 
     @Override
@@ -371,18 +324,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
         super.onActivityResult(requestCode, resultCode, intent);
-        if (installer.onActivityResult(requestCode, resultCode)) return;
-        if (requestCode != AVATAR_PICKER || resultCode != RESULT_OK || intent == null || intent.getData() == null) return;
-        Uri data = intent.getData();
-        requests.execute(() -> {
-            try {
-                JSONObject avatar = account.setAvatar(data);
-                postScript("window.hgAvatarUpdated && window.hgAvatarUpdated(" + avatar + ")");
-            } catch (Exception error) {
-                String message = error.getMessage() == null ? "头像保存失败" : error.getMessage();
-                postScript("window.hgAvatarError && window.hgAvatarError(" + JSONObject.quote(message) + ")");
-            }
-        });
+        if (transfer.onActivityResult(requestCode, resultCode, intent)) return;
+        if (sourceFiles.onActivityResult(requestCode, resultCode, intent)) return;
+        installer.onActivityResult(requestCode, resultCode);
     }
 
     public void updateBackRegistration(boolean enabled) {
@@ -535,14 +479,7 @@ public final class MainActivity extends Activity {
         handleBack(false);
     }
 
-    /**
-     * 已经在运行时再收到一次带 spider extra 的 intent 就跑一次自检。
-     *
-     * 为什么需要它：冷启动那一刻内置代理核心还没起来（实测启动后 0.3 秒时
-     * effectiveProxy() 仍是空串），spider 只能直连，撞上被污染的 IPv6 要烧 15 秒。
-     * 有了这条，验证流程可以先正常启动、等核心就绪、再补一条 intent 触发 ——
-     * 否则每次都要和启动时序赛跑。
-     */
+    /** 已经在运行时再收到一次带 spider extra 的 intent 就跑一次自检。 */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -575,6 +512,8 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(this.backCallback);
         }
         queue.shutdown();
+        transfer.close();
+        sourceFiles.close();
         requests.shutdownNow();
         this.reports.shutdownNow();
         // 站点侧那个隐藏 WebView（见 SiteFetchWebView）。它挂在 decor 上，
@@ -596,11 +535,18 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    public void pickAvatar() {
-        Intent intent = new Intent("android.intent.action.OPEN_DOCUMENT");
-        intent.addCategory("android.intent.category.OPENABLE");
-        intent.setType("image/*");
-        startActivityForResult(intent, AVATAR_PICKER);
+    void finishTransfer(String id, Object outcome, String error) {
+        if (!pageReady()) return;
+        if (error == null || error.isEmpty()) resolve(id, outcome);
+        else reject(id, error);
+    }
+
+    private void resolve(String id, Object result) {
+        postScript(BridgeCommands.resolveScript(id, result));
+    }
+
+    private void reject(String id, String message) {
+        postScript("window.NativeCallbacks.reject(" + JSONObject.quote(id) + "," + JSONObject.quote(message) + ")");
     }
 
     boolean pageReady() {
@@ -712,10 +658,6 @@ public final class MainActivity extends Activity {
          * 个 TypeError，被钩子接住再报一次就是死循环。偏偏「app.js 没跑起来」正是
          * 这条链最该抓到的故障，所以它不能有回程。
          *
-         * <p>参数是一条完整事件 {@code {kind,name,props}}，和前端 {@code track()} 同形，
-         * 只是不带 source —— 不传才能让 {@link Report#build} 回落到 SiteProfile 装配时
-         * 挂上的真实源标签（前端那个 contentSource 恒为 hongguo，传了就是假源）。
-         *
          * <p>线程：{@link #reports}。js-errors.js 已经把量压到每会话 50 条以内，这里
          * 只是再兜一层 —— 一个坏掉的渲染循环不该把请求池顶住。
          */
@@ -728,7 +670,7 @@ public final class MainActivity extends Activity {
                 try {
                     Report.fromFrontend(new JSONObject(json));
                 } catch (Throwable ignored) {
-                    // 上报失败不影响页面，也不该在 logcat 里制造噪音。
+                    // 丢弃格式错误的前端日志，避免重复记录。
                 }
             });
         }
@@ -736,57 +678,31 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void request(String id, String action, String json) {
             try {
-                String owner = commands.pendingWriteOwner(action);
-                queue.execute(action, () -> runRequest(id, action, json, owner));
-            } catch (RuntimeException error) {
-                reject(id, action, error);
-            }
-        }
-
-        private void runRequest(String id, String action, String json, String owner) {
-            try {
-                Object result = commands.dispatchQueued(action, new JSONObject(json), owner);
-                String value = result == null || result instanceof JSONObject || result instanceof Boolean || result instanceof Number
-                        ? String.valueOf(result) : JSONObject.quote(String.valueOf(result));
-                String script = "window.NativeCallbacks.resolve(" + JSONObject.quote(id) + "," + value + ")";
-                String userId = result instanceof JSONObject ? ((JSONObject) result).optString("userId") : "";
-                runOnUiThread(() -> {
-                    if (!pageReady()) return;
-                    evaluateScript(script);
-                    if (userId.isEmpty()) return;
-                    if ("login".equals(action) || "register".equals(action)) {
-                        requests.execute(() -> {
-                            syncAccount("登录后片单稍后同步");
-                            refreshAccount(userId, false);
-                        });
-                    } else if ("account".equals(action)) {
-                        requests.execute(() -> refreshAccount(userId, true));
-                    }
-                });
+                if ("source".equals(action)) {
+                    JSONObject args = new JSONObject(json);
+                    queue.executeSource(args.optString(Text.ATTR_ID), () -> runRequest(id, action, json, args));
+                } else {
+                    queue.execute(action, () -> runRequest(id, action, json, null));
+                }
             } catch (Exception error) {
-                reject(id, action, error);
+                failRequest(id, action, error);
             }
         }
 
-        private void reject(String id, String action, Exception error) {
+        private void runRequest(String id, String action, String json, JSONObject parsed) {
+            try {
+                if (transfer.request(id, action)) return;
+                if (action != null && action.startsWith("source-file-")
+                        && sourceFiles.request(id, action, new JSONObject(json))) return;
+                resolve(id, commands.dispatch(action, parsed == null ? new JSONObject(json) : parsed));
+            } catch (Exception error) {
+                failRequest(id, action, error);
+            }
+        }
+
+        private void failRequest(String id, String action, Exception error) {
             Log.e(TAG, action + " failed", error);
-            String message = error.getMessage() == null ? "请求失败" : error.getMessage();
-            postScript("window.NativeCallbacks.reject(" + JSONObject.quote(id) + "," + JSONObject.quote(message) + ")");
-        }
-    }
-
-    private void refreshAccount(String userId, boolean verifySession) {
-        try {
-            JSONObject profile = account.refreshProfile();
-            if (verifySession) {
-                ParseUser user = ParseUser.getCurrentUser();
-                if (user == null || !userId.equals(user.getObjectId())) return;
-            }
-            if (userId.equals(profile.optString("userId"))) {
-                postScript("window.hgAccountRefreshed && window.hgAccountRefreshed(" + profile + ")");
-            }
-        } catch (Exception error) {
-            Log.w(TAG, "账号后台刷新稍后重试", error);
+            reject(id, error.getMessage() == null ? "请求失败" : error.getMessage());
         }
     }
 }

@@ -10,15 +10,26 @@
  */
 'use strict';
 
-function readSearchHistory() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed.filter(word => typeof word === 'string' && word) : [];
-  } catch (error) { return []; }
+let searchMigration;
+let searchRevision = 0;
+let searchWrites = Promise.resolve();
+
+// 老版本的搜索词没有来源。首次启动时交给当前源，原生用迁移标记保证重试幂等。
+function migrateSearchHistory() {
+  if (window.HGSetup?.unconfigured) return Promise.resolve();
+  if (!searchMigration) searchMigration = (async () => {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return;
+    const old = JSON.parse(raw);
+    if (!Array.isArray(old)) throw new Error('旧搜索历史格式有误');
+    const items = old.filter(word => typeof word === 'string' && word.trim());
+    if (await api('migrate-search', { items }) !== true) throw new Error('旧搜索历史未导入');
+    localStorage.removeItem(SEARCH_HISTORY_KEY);
+  })().catch(error => { searchMigration = null; throw error; });
+  return searchMigration;
 }
 
-function paintSearchHistory() {
-  const words = readSearchHistory();
+function paintSearchHistory(words) {
   // 用 data-* 带回原词，不放 textContent 里 —— 词里可能有引号或 & ，esc 转义之后
   // 读回来还是原文。按钮的可见文字也走 esc，长词由 CSS 截断加省略号。
   searchHistoryTags.innerHTML = words.map(word => `<button type="button" data-history-word="${esc(word)}">${esc(word)}</button>`).join('');
@@ -33,30 +44,46 @@ function alignSearchHistory() {
   searchHistoryPanel.style.top = (rect.bottom + 8) + 'px';
 }
 
-function showSearchHistory() {
+async function showSearchHistory() {
   if (LIBRARY_ROUTES.includes(state.route)) return;
   if (searchInput.value.trim()) return;
-  if (!paintSearchHistory()) { searchHistoryPanel.hidden = true; return; }
-  alignSearchHistory();
-  searchHistoryPanel.hidden = false;
+  const revision = ++searchRevision;
+  try {
+    await searchWrites;
+    await migrateSearchHistory();
+    const words = await api('search-history');
+    if (revision !== searchRevision || searchInput.value.trim() || document.activeElement !== searchInput) return;
+    if (!Array.isArray(words)) throw new Error('记录格式有误');
+    if (!paintSearchHistory(words)) { hideSearchHistory(); return; }
+    alignSearchHistory();
+    searchHistoryPanel.hidden = false;
+    updateBackEnabled();
+  } catch (error) {
+    if (revision === searchRevision) toast('搜索历史读取失败：' + error.message, true);
+  }
 }
 
 function hideSearchHistory() {
-  if (!searchHistoryPanel.hidden) searchHistoryPanel.hidden = true;
+  ++searchRevision;
+  if (!searchHistoryPanel.hidden) {
+    searchHistoryPanel.hidden = true;
+    updateBackEnabled();
+  }
 }
 
-function refreshSearchHistory() {
-  if (searchHistoryPanel.hidden) return;
-  if (!paintSearchHistory()) hideSearchHistory();
+function writeSearchHistory(action, args) {
+  const operation = searchWrites.then(async () => {
+    await migrateSearchHistory();
+    if (await api(action, args) !== true) throw new Error('记录未更新');
+  });
+  searchWrites = operation.catch(error => console.warn('[搜索历史]', error.message));
+  return operation;
 }
 
 function recordSearchHistory(query) {
   const word = String(query || '').trim();
   if (!word) return;
-  const rest = readSearchHistory().filter(one => one.toLowerCase() !== word.toLowerCase());
-  rest.unshift(word);
-  try { localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(rest.slice(0, SEARCH_HISTORY_LIMIT))); } catch (error) {}
-  refreshSearchHistory();
+  return writeSearchHistory('save-search', { query:word }).catch(error => toast('搜索历史保存失败：' + error.message, true));
 }
 
 function syncSearchHistory() {
@@ -78,9 +105,24 @@ function renderSearch() {
   //
   // 要按分类找东西有「全部类型」，那里列的是源自己的分类。搜索只负责搜索。
   const items = asArray(state.search?.items);
-  content.innerHTML = `<div class="search-page"><h1>搜索结果</h1><p>${esc(state.query)} · ${items.length} 部作品</p>${searchFeedback()}
-    ${items.length ? `<div class="search-grid">${items.map(itemCard).join('')}</div>` : '<div class="empty-state">没有找到匹配的影片</div>'}</div>`;
-  cover.hydrate();
+  let page = content.querySelector('.search-page');
+  const images = page ? [] : null;
+  if (!page) {
+    content.innerHTML = '<div class="search-page"><h1>搜索结果</h1><p></p><div class="search-status"></div><div class="search-grid"></div><div class="empty-state">没有找到匹配的影片</div></div>';
+    page = content.firstElementChild;
+  }
+  const status = searchFeedback();
+  if (status !== page.feedback) {
+    page.querySelector('.search-status').innerHTML = status;
+    page.feedback = status;
+  }
+  patchText(page.querySelector('p'), `${state.query} · ${items.length} 部作品`);
+  const grid = page.querySelector('.search-grid');
+  grid.hidden = !items.length;
+  page.querySelector('.empty-state').hidden = !!items.length;
+  patchFilmCards(grid, items, images);
+  if (!images) cover.hydrate();
+  else if (images.length) cover.hydrateList(images, 6);
 }
 
 function searchFeedback() {

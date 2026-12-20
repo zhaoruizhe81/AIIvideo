@@ -3,7 +3,6 @@ package com.huangguo.mobile;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 
-import java.io.InputStream;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -44,7 +43,7 @@ import okhttp3.ResponseBody;
  * 是媒体域名就 fetch() 拿一个 WebResourceResponse 回去，否则照旧交给
  * WebViewAssetLoader。
  *
- * 只接管下面那三个域名，不做「所有媒体都走代理」—— 别的 CDN 现在好好的，
+ * 只接管下面那三个域名，不做「所有媒体都走中继」—— 别的 CDN 现在好好的，
  * 没有理由把它们也拽进这条新路径上来试错。
  */
 public final class MediaProxy {
@@ -65,7 +64,7 @@ public final class MediaProxy {
      *
      * 所以它挂的是「WebView 自己发的那个请求」，不是这个地址本身。接过来
      * 用 OkHttp 发（HTTP/1.1、我们自己的头），是唯一能改的那一层。
-     * 真机日志里修完之后会看到 `[media] 媒体代理 206 http/1.1`。
+     * 真机日志里修完之后会看到 `[media] 媒体中继 206 http/1.1`。
      *
      * ⚠️ 加新域名之前先量一次。判据：**服务器侧正常、只有 WebView 发才挂** ——
      *    如果服务器侧本身就出错（403 / 404），那接管过来也救不了，
@@ -103,126 +102,27 @@ public final class MediaProxy {
      *
      * 超时给得比一般请求长：一集 90 MB，虽然每次只取一个 Range，但播放途中
      * 连着取的时候别让读超时把连接掐了。
-     *
-     * ── 代理（为什么跟随 AiiHttp.effectiveProxy()）────────────────────
-     * 这 4 个域是视频 CDN。以前 MediaProxy 是完全直连的，因为当初接手它们
-     * 只是为了绕开 h2 那个 403，跟路由无关。
-     *
-     * 但内置核心一起来，只代理 API 不代理 CDN 是个半吊子状态：封面、接口都通了，
-     * 视频仍卡在同一个连不上的 CDN 上，用户看到的是「能刷出列表但点开就转圈」，
-     * 比全不通还难解释。所以这里跟随同一条代理串。
-     *
-     * 代价说清楚：CDN 本地能直连时，这么走是绕路。要直连就别启动内置核心 ——
-     * 那是唯一开关，没有「核心开、媒体却直连」的组合。真需要那种组合的话，
-     * 在这里加判断即可（UrlPattern 之外，AiiHttp 已经有了 host 的形态）。
      */
-    private static volatile OkHttpClient mediaClient;
-    private static volatile String mediaAppliedProxy = null;
+    private static final OkHttpClient MEDIA = new OkHttpClient.Builder()
+            .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build();
 
-    /** 代理来源变了（内置核心启停 / 用户改手填地址）时调用，下一条请求重建。 */
-    static void invalidate() {
-        synchronized (MediaProxy.class) {
-            mediaClient = null;
-            mediaAppliedProxy = null;
-            relayClient = null;
-            relayAppliedProxy = null;
-            relayClientDirect = null;
-        }
-    }
+    // 播放中继允许长时间等待上游数据，沿用相同的系统网络设置。
+    private static final OkHttpClient RELAY = MEDIA.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
 
-    private static OkHttpClient client() {
-        final String want = AiiHttp.effectiveProxy();
-        OkHttpClient c = mediaClient;
-        if (c != null && want.equals(mediaAppliedProxy)) return c;
-        synchronized (MediaProxy.class) {
-            if (mediaClient == null || !want.equals(mediaAppliedProxy)) {
-                OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                        .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                        .connectTimeout(15, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS)
-                        .writeTimeout(15, TimeUnit.SECONDS);
-                // 解析和鉴权复用 AiiHttp 那一套：外部代理的写法（socks5://、user:pass@）
-                // 只该有一个实现，否则两边认得的格式会慢慢分叉。
-                String broken = AiiHttp.attachProxy(builder, want);
-                if (broken != null) log("代理地址认不出来，媒体直连：" + broken);
-                mediaClient = builder.build();
-                mediaAppliedProxy = want;
-            }
-            return mediaClient;
-        }
-    }
-
-    /**
-     * 给 {@link VlcRelay} 用的客户端：同一套代理，但读超时放得很长。
-     *
-     * 为什么不能直接复用 {@link #client()}：那个 readTimeout 是 30 秒，是按
-     * 「WebView 每次取一个 Range」设计的。VlcRelay 是把整条流顺序搬给 libVLC，
-     * 一部片可能连着读几十分钟，中间只要有一次 30 秒没吐字节就会被掐断。
-     *
-     * 读超时给 120 秒，不是 0（无限）：0 的话上游 CDN 一旦半开/停滞，中继线程
-     * 会永远卡在 read 上，线程和连接都不释放 —— VlcRelay 那头的 SO_TIMEOUT 只管
-     * 从 VLC 读请求，管不到上游这一段。120 秒足够盖过正常的慢段；真停滞由
-     * 超时收尾，VLC 会自己换一条连接重试。
-     *
-     * 注意不要把它和 mediaClient 混用同一个字段：两者的超时语义不同，
-     * 谁覆盖谁都会让另一方行为出错。
-     */
-    private static volatile OkHttpClient relayClient;
-    private static volatile String relayAppliedProxy = null;
-
-    /** 直连那一份：同样的超时语义，只是不挂代理。 */
-    private static volatile OkHttpClient relayClientDirect;
-
-    /**
-     * 给 {@link VlcRelay} 用的客户端，按「这条地址该不该走代理」分两份。
-     *
-     * <p>这一层原来不存在：中继只会收 {@code mustProxy} 的地址（见
-     * VlcRelay.wrap 的老逻辑），所以无条件跟随 {@link AiiHttp#effectiveProxy()}
-     * 是对的。2.0.16 把播放列表改成「一律绕中继」（要拿列表才能剔广告、才能
-     * 改写相对地址）之后，那道闸被绕开了 —— 直连域名也进了中继，又被这里
-     * 塞回代理节点。
-     *
-     * <p>真机上的样子（2026-10-21，用户报「AGE动漫一个都看不了」）：AGE 的
-     * ffm3u8 线路解出 {@code vip.ffzy-plays.com}，而 DirectHosts 里明明白白
-     * 写着它该直连（樱花同款采集站 CDN）。走代理出去是境外 IP，CDN 直接回
-     * {@code 403 The region has been denied} —— 一个源的所有集一起挂。
-     *
-     * <p>语义收敛成一句：**代理只给 mustProxy 的地址用**。改前靠 wrap 拦，
-     * 现在播放列表绕开了 wrap，就得在这里判。
-     *
-     * @param viaProxy 这条地址要不要走代理（调用方用 NetRoute.mustProxy 算）
-     */
-    static synchronized OkHttpClient relayClient(boolean viaProxy) {
-        if (!viaProxy) {
-            OkHttpClient direct = relayClientDirect;
-            if (direct != null) return direct;
-            direct = new OkHttpClient.Builder()
-                    .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(120, TimeUnit.SECONDS)
-                    .writeTimeout(0, TimeUnit.MILLISECONDS)
-                    .build();
-            relayClientDirect = direct;
-            return direct;
-        }
-        final String want = AiiHttp.effectiveProxy();
-        OkHttpClient c = relayClient;
-        if (c != null && want.equals(relayAppliedProxy)) return c;
-        OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .writeTimeout(0, TimeUnit.MILLISECONDS);
-        String broken = AiiHttp.attachProxy(builder, want);
-        if (broken != null) log("中继代理地址认不出来，媒体直连：" + broken);
-        relayClient = builder.build();
-        relayAppliedProxy = want;
-        return relayClient;
+    static OkHttpClient relayClient() {
+        return RELAY;
     }
 
     /**
      * 转发一次。拿不到响应就返回 null，调用方回落到 WebView 自己的路径 ——
-     * 代理是来补洞的，不该变成新的单点。
+     * 中继是来补洞的，不该变成新的单点。
      *
      * **必须原样带上客户端的 Range。** 媒体栈靠它做 seek 和拖进度；抽掉的话
      * 要么整集从头读，要么直接判「不支持」。
@@ -239,7 +139,7 @@ public final class MediaProxy {
             // 媒体栈要求原样字节（identity;q=1, *;q=0），转过去。
             builder.header("Accept-Encoding", "identity");
 
-            response = client().newCall(builder.build()).execute();
+            response = MEDIA.newCall(builder.build()).execute();
             ResponseBody body = response.body();
             if (body == null) {
                 response.close();
@@ -260,7 +160,7 @@ public final class MediaProxy {
             // encoding 传 null —— 二进制流，写 "utf-8" 会让 WebView 去做文本解码。
             WebResourceResponse out = new WebResourceResponse(
                     mime, null, response.code(), reason(response.code()), headers, body.byteStream());
-            log("媒体代理 " + response.code() + " " + response.protocol()
+            log("媒体中继 " + response.code() + " " + response.protocol()
                     + " " + url.substring(0, Math.min(90, url.length())));
             // 不 close()：流要一直活到 WebView 读完。它读完会把流关掉，
             // OkHttp 那边跟着释放连接。
@@ -272,7 +172,7 @@ public final class MediaProxy {
             if (response != null) {
                 try { response.close(); } catch (Throwable ignored) {}
             }
-            log("媒体代理失败，回落到 WebView：" + e.getClass().getSimpleName() + " " + e.getMessage());
+            log("媒体中继失败，回落到 WebView：" + e.getClass().getSimpleName() + " " + e.getMessage());
             return null;
         }
     }
@@ -297,7 +197,7 @@ public final class MediaProxy {
             case 404: return "Not Found";
             case 416: return "Range Not Satisfiable";
             // 空串不行：WebResourceResponse 的 reasonPhrase 为空在部分实现上直接抛
-            // IllegalArgumentException，这条代理对未列举的状态码就整个失效了。
+            // IllegalArgumentException，这条中继对未列举的状态码就整个失效了。
             default:  return "Status " + code;
         }
     }

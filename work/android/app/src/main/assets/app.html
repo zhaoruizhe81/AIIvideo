@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f5f2e9" id="theme-color">
   <!-- ── 内容安全策略 ────────────────────────────────────────────────────
@@ -34,36 +34,6 @@
   <!-- 必须是第一个脚本：放后面就漏掉前面所有脚本的解析错误，而「某个分片没打进包 /
        语法坏了导致白屏」正是它最该抓到的那类故障。见 js-errors.js 文件头。 -->
   <script src="js-errors.js"></script>
-  <!-- CSP 违规观察钩子：真机上验证策略没误伤靠它。track（上报）定义在 app.js ——
-       整包最后一个脚本，这里比它早得多，所以违规先进缓冲，track 一就绪当场补发；
-       三个定时器兜「早期违规之后再也没有违规」的场景。缓冲上限 20 条：每条要走
-       一次 report 桥，有上限就不会被坏循环刷爆（Java 侧 ReportQueue 另有自己的
-       防刷）。手写 ES5，同下面那段判据脚本的约束。若这份策略把 js-errors.js 本身
-       误拦了，这里收不到违规，但 boot-fail 面板会亮 stage:'hook' —— 两条路都通。 -->
-  <script>
-    (function () {
-      var pending = [];
-      function clip(value) {
-        var text = String(value == null ? '' : value);
-        return text.length > 120 ? text.slice(0, 120) : text;
-      }
-      function flush() {
-        if (typeof track !== 'function') return;
-        while (pending.length) {
-          try { track('js', 'csp_violation', pending.shift()); } catch (ignored) {}
-        }
-      }
-      document.addEventListener('securitypolicyviolation', function (event) {
-        if (pending.length < 20) {
-          pending.push({ directive: clip(event.violatedDirective), block: clip(event.blockedURL) });
-        }
-        flush();
-      });
-      window.setTimeout(flush, 3000);
-      window.setTimeout(flush, 8000);
-      window.setTimeout(flush, 15000);
-    })();
-  </script>
   <script>
     /* 主题要在 CSS 之前定下来。放到 app.js 里会先画一帧浅色再翻成深色，
        冷启动的闪白在 OLED 上特别明显。这里只读偏好、算一次，不碰任何 DOM。 */
@@ -80,6 +50,14 @@
     })();
   </script>
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="player.css">
+  <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="settings.css">
+  <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="detail-local.css">
+  <link rel="stylesheet" href="settings-local.css">
+  <link rel="stylesheet" href="setup-local.css">
+  <link rel="stylesheet" href="motion.css">
 </head>
 <body>
   <!-- ── 白屏兜底 ────────────────────────────────────────────────────────
@@ -122,7 +100,7 @@
       function show() {
         if (shown || window.__hgParsed === 1) return;
         shown = true;
-        // 钩子活着 = 异常上报这条路是通的，那么 app.js 没到就只有一种解释：
+        // 钩子活着 = 本地异常日志这条路是通的，那么 app.js 没到就只有一种解释：
         // 它整份没解析过。钩子也没活着，说明这个包或者运行环境更早就坏了。
         var hookAlive = window.__hgJsHook === 1;
         var why = hookAlive
@@ -167,10 +145,7 @@
   </script>
   <div id="app">
     <header class="app-top">
-      <button id="account-avatar" class="account-avatar" type="button" aria-label="登录账号">
-        <img class="account-avatar-default" src="user.svg" alt="">
-        <img id="account-avatar-image" alt="" hidden>
-      </button>
+      <strong class="welcome-brand">AIIvideo</strong>
       <form id="search-form" class="search-form" role="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
         <input id="search-input" class="search-input" type="search" placeholder="搜索剧名或 #标签" autocomplete="off" aria-label="搜索剧名或标签">
@@ -195,30 +170,15 @@
       <button type="button" data-nav="library"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 21c.5-4.3 3-6.5 7.5-6.5s7 2.2 7.5 6.5"/></svg></span><span>我的</span></button>
     </nav>
     <div id="toast-host" role="status" aria-live="polite"></div>
-    <div id="auth-overlay" hidden>
-      <section class="auth-panel" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-        <button id="auth-close" class="auth-close" type="button" aria-label="关闭">×</button>
-        <h2 id="auth-title">登录应用账号</h2>
-        <p>登录后同步收藏和观看历史</p>
-        <div class="auth-tabs" role="tablist"><button type="button" data-auth-mode="login" class="selected">登录</button><button type="button" data-auth-mode="register">注册</button></div>
-        <form id="auth-form">
-          <label for="auth-username">账号</label><input id="auth-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="24" required placeholder="字母、数字或下划线">
-          <label for="auth-password">密码</label><input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="8" required placeholder="至少 8 位">
-          <p id="auth-error" class="auth-error" role="alert" hidden></p>
-          <button id="auth-submit" class="auth-submit" type="submit" aria-live="polite">登录</button>
-        </form>
-        <p class="auth-footnote">忘记密码请联系管理员重置。</p>
-      </section>
-    </div>
     <div id="unlock-overlay" hidden>
-      <section class="auth-panel" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
-        <button id="unlock-close" class="auth-close" type="button" aria-label="关闭">×</button>
+      <section class="unlock-panel" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
+        <button id="unlock-close" class="unlock-close" type="button" aria-label="关闭">×</button>
         <h2 id="unlock-title">验证访问密码</h2>
         <form id="unlock-form">
           <label for="unlock-password">密码</label>
           <input id="unlock-password" type="password" autocomplete="off" required>
-          <p id="unlock-error" class="auth-error" role="alert" hidden></p>
-          <button class="auth-submit" type="submit">进入</button>
+          <p id="unlock-error" class="form-error" role="alert" hidden></p>
+          <button class="unlock-submit" type="submit">进入</button>
         </form>
       </section>
     </div>
@@ -235,7 +195,7 @@
     <section class="setup-panel" role="dialog" aria-modal="true" aria-labelledby="setup-title">
       <div class="setup-symbol">A</div>
       <h1 id="setup-title">设置源</h1>
-      <p class="setup-lead">这个应用不自带任何内容源。填一个配置地址才能开始使用。</p>
+      <p class="setup-lead">选择可信的源文件或配置地址，随时可以返回首页。</p>
       <div id="setup-market" class="setup-market" hidden></div>
       <button id="setup-market-apply" type="button" class="setup-market-apply" hidden disabled>先勾选至少一个源</button>
       <input id="setup-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
@@ -257,6 +217,7 @@
   </div>
   <script src="vendor/rematrix-0.2.2.js"></script>
   <script src="vendor/flip-toolkit-7.2.6.js"></script>
+  <script src="app-motion.js"></script>
   <script src="card-transition.js"></script>
   <script src="site-web.js"></script>
   <script src="setup.js"></script>
@@ -279,7 +240,6 @@
   <script src="app-feed.js"></script>
   <script src="app-update.js"></script>
   <script src="source-market.js"></script>
-  <script src="proxy-panel.js"></script>
   <!-- 经典脚本共享全局作用域。分片只注册函数和钩子，app.js 最后初始化状态和启动页面。 -->
   <script src="app-api.js"></script>
   <script src="app-cache.js"></script>
@@ -287,6 +247,7 @@
   <script src="app-playback.js"></script>
   <script src="app-catalog.js"></script>
   <script src="app-settings.js"></script>
+  <script src="app-library.js"></script>
   <script src="app-search.js"></script>
   <script src="app-render.js"></script>
   <script src="app-route.js"></script>

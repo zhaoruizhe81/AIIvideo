@@ -1,0 +1,82 @@
+/* 提示层已有高不透明度底色，页面移动时暂停采样背后的整块内容。 */
+#app.motion-entering .toast,#app.card-transition-active .toast,#app.predictive-active .toast {
+    -webkit-backdrop-filter:none;
+    backdrop-filter:none;
+    box-shadow:none;
+}
+#app.motion-entering #dock,#app.card-transition-active #dock,#app.predictive-active #dock,
+#app.motion-entering .hero,#app.card-transition-active .hero,#app.predictive-active .hero,
+#app.motion-entering .poster,#app.card-transition-active .poster,#app.predictive-active .poster {
+    box-shadow:none;
+}
+#app.card-transition-active .app-icon,#app.predictive-active .app-icon,
+#app.motion-entering .category-grid.is-stale {
+    filter:none;
+}
+#app.motion-entering .skeleton:after,#app.motion-entering .poster.loading:before,
+#app.card-transition-active .skeleton:after,#app.card-transition-active .poster.loading:before,
+#app.predictive-active .skeleton:after,#app.predictive-active .poster.loading:before {
+    animation-play-state:paused;
+}
+/* 快照已裁到视口。返回时只保留一层窄阴影，圆角与阴影分开合成。 */
+.card-transition-stage,.back-preview {
+    contain:paint;
+}
+.card-transition-shadow,#app.predictive-active #scroll {
+    box-shadow:0 3px 9px rgba(var(--return-shadow-rgb),var(--return-shadow-alpha));
+}
+.card-transition-photo:after {
+    content:none;
+}
+.card-transition-shade {
+    position:absolute;
+    left:0;
+    right:0;
+    bottom:0;
+    height:var(--detail-art-height);
+    background:linear-gradient(0deg,var(--bg),transparent 45%);
+    transform-origin:0 100%;
+}
+
+/* 按下快、松开慢。直接过渡已有状态，连点时从当前值折返。 */
+@media (prefers-reduced-motion: no-preference) {
+    button,.film-card,.history-card,.segmented button,#dock button {
+        transition:transform .24s cubic-bezier(.2,.86,.28,1.12),opacity .15s ease-out;
+    }
+    button:active,.film-card:active,.history-card:active,.segmented button:active,#dock button:active {
+        transition-duration:75ms;
+        transition-timing-function:ease-out;
+    }
+    #dock button:active {
+        transform:scale(.955);
+    }
+    #dock .nav-icon {
+        transform:translateY(0) scale(.96);
+        transition:transform .32s cubic-bezier(.2,.86,.26,1.28),color .14s ease-out,background-color .14s ease-out;
+    }
+    #dock button.active .nav-icon {
+        transform:translateY(-1px) scale(1.025);
+    }
+    #confirm-overlay,#unlock-overlay,#setup-overlay,#age-gate {
+        animation:hg-scrim .16s ease-out;
+    }
+    .confirm-panel,.unlock-panel,.setup-panel,.age-panel {
+        animation:hg-panel .26s cubic-bezier(.18,.86,.27,1.09);
+    }
+}
+@keyframes hg-scrim {
+    from { opacity:0; }
+    to { opacity:1; }
+}
+@keyframes hg-panel {
+    from { transform:translateY(12px) scale(.962); }
+    to { transform:translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+    #dock .nav-icon,#dock button,.film-card,.history-card,button {
+        transition:none;
+    }
+    #dock button:active,.film-card:active,.history-card:active,button:active {
+        transform:none;
+    }
+}

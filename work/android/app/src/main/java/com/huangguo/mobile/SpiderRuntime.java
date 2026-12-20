@@ -203,16 +203,8 @@ final class SpiderRuntime {
         /** 注入后从 {@code __spiderSite.hosts} 读出来的一份快照，net 只认这份。 */
         volatile String[] hosts = EMPTY_HOSTS;
 
-        /**
-         * 调用开始那一刻的源配置。net 用它走 {@link NetRoute}（当前源声明的直连/代理
-         * 规则），而不是全局代理设置 —— 两条路由真相并存的话，源声明了走代理而全局
-         * 是直连时，适配器能取到、spider 取不到，症状是「这个源在网页里好好的，
-         * 换成 spider 就打不开」。取不到（没配置）时退回全局，至少不比现在差。
-         */
+        /** 调用开始时的源配置，用于请求头和 DNS。 */
         volatile SiteProfile profile;
-
-        /** 应用上下文，给 net 里的诊断日志用（模式/代理串）。 */
-        android.content.Context ctx;
 
         /** onPageFinished 可能对同一页触发多次（子框架、重定向），注入只做一次。 */
         volatile boolean injected;
@@ -450,13 +442,8 @@ final class SpiderRuntime {
             final long waitedMs = System.currentTimeMillis() - lockBeganAt;
             s = new Session(cap, spiderSource,
                     sanitizeArgs(args), Math.max(1_000L, budget - waitedMs), gen, cannedPages);
-            // 当前生效的源配置。取不到就留 null，net 退回全局路由（见 Session.profile）。
-            s.ctx = app.getApplicationContext();
-            // profile 是 net 走哪条路由的唯一依据。取不到就别硬撑 —— 那就退回老的
-            // 全局路由（不带 NetRoute），并在日志里说清楚，否则「App 能取、spider 不能」
-            // 这种问题会被误判成站点抽风。
             try {
-                s.profile = SiteProfile.current(s.ctx);
+                s.profile = SiteProfile.current(app);
             } catch (Throwable e) {
                 UserSource.log("spider 拿不到当前源配置：" + e);
             }
@@ -553,39 +540,6 @@ final class SpiderRuntime {
                     .put("body", canned);
         }
 
-        // 打一行路由。spider 这条路最容易出的诊断困境是「App 能取、spider 取不到」，
-        // 而两者差的就是路由决策 —— 不把结论打出来，只能靠猜。
-        //
-        // 2026-10-19 补：还要把「声明了代理但没有代理」这一种说出来。那天真机日志是
-        // `net yhdm.one → 代理 profile=有 mode=direct proxy=空`，后半句写着「按直连发」，
-        // 但用户看到的仍是 45 秒超时 —— 因为当时路由层没人裁决这个冲突。现在
-        // NetRoute.proxyUnavailable 会把这种情形按直连放行，日志也要跟着改口，
-        // 否则「→ 代理」那半句会让人以为代理生效了。
-        boolean unavailable = NetRoute.proxyUnavailable(host);
-        UserSource.log("net " + host + " → "
-                + (unavailable ? "无代理可用（源声明要走代理，按直连发）"
-                               : (NetRoute.mustProxy(host) ? "代理" : "直连"))
-                + (NetRoute.directOnly(host) ? "（直连表命中）" : "")
-                + " profile=" + (s.profile != null ? "有" : "空")
-                + " mode=" + ProxyConsole.proxyMode(s.ctx)
-                + " proxy=" + (AiiHttp.effectiveProxy().length() > 0 ? "有" : "空"));
-
-        // 源说要走代理、可内置核心还没起来的时候，**等它**。
-        //
-        // 这一条和 AiiHttp 里那个 routeForProxyHost 是同一件事的两个层面：
-        // 那边负责「建客户端时别把空窗当直连」，这边负责「等之前先别发请求」。
-        // 实测（2026-10-19 00:31:14）spider 在启动 0.3 秒后触发，那一刻
-        // effectiveProxy() 是空串 —— 直连去撞被 DNS 污染的 IPv6，一个请求烧 15 秒。
-        // 等 3 秒的成本远小于一次 15 秒失败，而且用户看不出差别。
-        if (NetRoute.mustProxy(host) && AiiHttp.effectiveProxy().length() == 0) {
-            long waitBegan = System.currentTimeMillis();
-            while (System.currentTimeMillis() - waitBegan < 3000 && AiiHttp.effectiveProxy().length() == 0) {
-                try { Thread.sleep(120); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
-            }
-            UserSource.log("net 等核心就绪 " + (System.currentTimeMillis() - waitBegan) + "ms → "
-                    + (AiiHttp.effectiveProxy().length() > 0 ? "已就绪" : "仍为空，按直连发"));
-        }
-
         Map<String, String> headers = headersOf(args);
         String method = args.optString("method", "GET").trim().toUpperCase(Locale.ROOT);
         // method 白名单：认不出来的值当场抛（和下面 parseFormat「认不出就抛」同一个
@@ -597,6 +551,13 @@ final class SpiderRuntime {
                     "net 拒绝：不认识的 method：" + method + "（只认 GET / POST / HEAD）");
         }
         String body = args.isNull("body") ? null : args.optString("body", "");
+        // 二进制体的旁路。`body` 只能是 String（JSON 编解码的必然结果），而
+        // protobuf 这类请求体过一遍 UTF-8 就被改写，所以另开一个 base64 字段，
+        // 在 Java 侧解回原始字节走 AiiHttp.postRawBytes。
+        // contentType 只在走这条路时生效：OkHttp 的 BridgeInterceptor 会用 body 的
+        // MediaType 覆盖同名请求头，外面传 Content-Type 是无效的。
+        final String bodyBase64 = args.optString("bodyBase64", "");
+        final String rawContentType = args.optString("contentType", "");
         // 老站里有一批 GBK/Big5 的（返回头还常常不带 charset，或者带成 ISO-8859-1），
         // 一律按 UTF-8 解就是整页乱码，而且 spider 侧没有补救手段。所以把解码字符集
         // 交给源自己声明，默认仍是 utf-8。
@@ -701,6 +662,12 @@ final class SpiderRuntime {
                     throw httpFailure != null ? new IOException("net 失败：" + httpFailure.getMessage(), httpFailure)
                             : new IOException("net 失败：没有任何响应");
                 }
+            } else if (bodyBase64.length() > 0) {
+                // 二进制 POST。base64 是唯一能安全穿过 JSON 桥的表示：body 走的是
+                // bridge 的 stringify，任何非 UTF-8 字节都会在那一层被替换成 U+FFFD。
+                byte[] bin = android.util.Base64.decode(bodyBase64, android.util.Base64.DEFAULT);
+                raw = AiiHttp.postRawBytes(url, bin, rawContentType, headers, NET_TIMEOUT_S,
+                        cookieJar, s.profile);
             } else if (jsonFormat) {
                 // JSON 体。OpenList/AList 的 /api/fs/list、/api/fs/get、/api/fs/search
                 // 只收 application/json —— 表单体过去它当空对象，回「path 不能为空」，
@@ -709,10 +676,6 @@ final class SpiderRuntime {
                 // 不做 encodeFormBody 那套 %XX 转换：JSON 的 body 是字符串，字符集
                 // 已经在 postJsonRaw 里由 MediaType 钉成 UTF-8，转成 %XX 反而会把
                 // 中文变成字面上的 "%E4%B8%AD" 三个字符塞进 JSON 值里。
-                //
-                // 六参版本把 profile 传下去：POST 原来只能走全局路由建 client，
-                // 「源声明这个域要走代理」时兜底 client 拿不到 SmartDns，
-                // 源配置里钉死的地址就不生效 —— OpenList 三个接口全在这条路上。
                 raw = AiiHttp.postJsonRaw(url, body == null ? "" : body, headers, NET_TIMEOUT_S,
                         cookieJar, s.profile);
             } else {
@@ -725,7 +688,6 @@ final class SpiderRuntime {
                 // 把 body 里的非 ASCII 字符按目标字符集转成 %XX，实际发出的字节就对了 ——
                 // 老服务器大多本来就按自己的默认编码解表单，不看头。
                 String form = encodeFormBody(body == null ? "" : body, charset);
-                // 六参版本，理由同上面那条 JSON 分支：profile 决定兜底 client 用哪个 DNS。
                 raw = AiiHttp.postFormRaw(url, form, headers, NET_TIMEOUT_S, cookieJar, s.profile);
             }
             if (raw.length > MAX_NET_BODY) {

@@ -62,15 +62,6 @@ final class SpiderClient {
     private static volatile boolean disconnected;
     private static volatile boolean bindingDied;
 
-    /**
-     * 这一次宿主生命周期里 host_stop 报过没有。
-     *
-     * 绑上时清零，报过就置位 —— 否则 {@link #shutdown()} 和
-     * {@link ServiceConnection#onServiceDisconnected} 会各报一次，
-     * 一个 start 配出两个 stop，对账反而更乱。
-     */
-    private static volatile boolean hostStopReported;
-
     private SpiderClient() {
     }
 
@@ -79,7 +70,7 @@ final class SpiderClient {
 
     /**
      * 回填表总量上限。Binder 事务缓冲约 1MB（进程内所有在途事务共享），请求必须
-     * 留足余量 —— 顶部还有 cap/cookieHint/代理串，总量按 700KB 封顶。
+     * 留足余量 —— 顶部还有 cap/cookieHint，总量按 700KB 封顶。
      */
     private static final int MAX_SHIELD_TOTAL_CHARS = 700 * 1024;
 
@@ -118,10 +109,6 @@ final class SpiderClient {
                     .put("cap", cap)
                     .put("args", shieldPagesCapped(args))
                     .put("timeoutMs", budget)
-                    // 代理快照。内置核心的地址只在主进程内存里，必须显式带过去；
-                    // mode 也带上，服务侧用它对齐「用户按了直连」这类全局开关。
-                    .put("proxyMode", AiiHttp.proxyModeOrEmpty())
-                    .put("effectiveProxy", AiiHttp.effectiveProxy())
                     // 盾后站点的 clearance：主进程有窗口、过盾只要 1~2 秒，
                     // :spider 进程的 WebView 没有窗口，同一个挑战 45 秒都过不去。
                     // 每次调用把主进程的 cookie 带过去，子进程就不用再挑战。
@@ -142,22 +129,6 @@ final class SpiderClient {
             return out.has("payload") ? out.getJSONObject("payload") : new JSONObject();
         } finally {
             CALL_LOCK.release();
-        }
-    }
-
-    /**
-     * 报一条 host_stop。一次生命周期只报一次，且只在真的绑过之后才报 ——
-     * 没绑过就报 stop 会造出一堆配不上 start 的孤儿事件。
-     */
-    private static void reportHostStop(String reason) {
-        if (hostStopReported || !bindAttempted) return;
-        hostStopReported = true;
-        try {
-            JSONObject props = new JSONObject();
-            props.put("reason", reason);
-            props.put("pid", android.os.Process.myPid());
-            Report.event("spider", "host_stop", props);
-        } catch (Throwable ignored) {
         }
     }
 
@@ -220,25 +191,11 @@ final class SpiderClient {
      */
     static void shutdown() {
         final ServiceConnection c = connection;
-        if (c != null) reportHostStop("unbind");
         connection = null;
         channel = null;
         bound = new CountDownLatch(1);
         bindAttempted = false;
         if (c != null && appContext != null) {
-            // 埋点：宿主进程的终点，由**掌握生命周期的那一方**报。
-            //
-            // 原来只有 :spider 自己在 onDestroy 里写一条 host_stop，而那个进程
-            // canFlush=false（只写不发，队列交给主进程统一发）。两个问题叠在一起：
-            //   ① 进程被系统杀掉时 onDestroy 根本不执行，那条事件压根没写；
-            //   ② 就算写了，也要等主进程下一次启动才可能发出去。
-            // 结果是 2.0.23 上 host_start 728 / host_stop 494 —— 110 台设备缺 234 条，
-            // 而且缺的全是「宿主怎么死的」这种最该知道的情况。
-            //
-            // 主进程活得比宿主久，队列也归它发，所以由它来说这句话最可靠。
-            // SpiderService.onDestroy 里那条已经在 2.0.24 删掉了 —— 两边都写的话，
-            // 一次启动会配出两个终点。现在一个 start 对一个 stop：
-            //   count(host_start) == count(host_stop)
             try {
                 appContext.unbindService(c);
                 appContext.stopService(new Intent(appContext, SpiderService.class));
@@ -281,8 +238,6 @@ final class SpiderClient {
         if (bindAttempted && connection != null) return;
         appContext = app;
         bindAttempted = true;
-        // 新的一次绑定 = 新的一次宿主生命周期，host_stop 可以再报一次。
-        hostStopReported = false;
         disconnected = false;
         bindingDied = false;
         bound = new CountDownLatch(1);
@@ -312,10 +267,6 @@ final class SpiderClient {
                     }
                 }
                 connection = null;
-                // 这条路径比 shutdown() 重要得多：它才是「宿主自己死了」的那种死法，
-                // 而进程内的 onDestroy 在这种情况下一个字都写不出来。
-                // host_stop 依赖 bindAttempted（见 reportHostStop），先报再清。
-                reportHostStop("disconnected");
                 bindAttempted = false;
             }
 

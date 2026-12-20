@@ -1,0 +1,11 @@
+{
+  "origin": "https://example.org",
+  "cover": { "mode": "plain", "allowedHosts": ["example.org"] },
+  "http": { "hosts": ["example.org"] },
+  "web": {
+    "spider": "demo",
+    "spiderArgs": ["api"],
+    "api": "https://example.org/api",
+    "categories": { "nature": "自然" }
+  }
+}

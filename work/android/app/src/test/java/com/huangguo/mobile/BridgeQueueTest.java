@@ -54,10 +54,13 @@ public class BridgeQueueTest {
         assertTrue(retried.await(2, TimeUnit.SECONDS));
     }
 
-    @Test public void bookmarkWritesRunInOrderOnLocalQueueDespiteContentWork() throws Exception {
+    @Test public void localReadsFollowWritesAndResetDespiteContentWork() throws Exception {
+        List<String> actions = Arrays.asList("bookmark", "bookmark-state", "clear-bookmarks", "like", "like-state",
+                "clear-likes", "migrate-search", "save-search", "search-history", "clear-search", "progress",
+                "get-progress", "get-latest-progress", "clear-history", "export-data", "import-data", "reset", "library");
         CountDownLatch blocked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        CountDownLatch done = new CountDownLatch(5);
+        CountDownLatch done = new CountDownLatch(actions.size() + 1);
         CountDownLatch contentDone = new CountDownLatch(1);
         AtomicReference<Thread> localThread = new AtomicReference<>();
         AtomicReference<Thread> contentThread = new AtomicReference<>();
@@ -71,14 +74,17 @@ public class BridgeQueueTest {
             done.countDown();
         });
         assertTrue("本地队列未启动", blocked.await(2, TimeUnit.SECONDS));
-        for (String action : Arrays.asList("bookmark", "bookmark-state", "clear-history", "clear-bookmarks")) {
-            queue.execute(action, () -> {
+        assertNotSame(Thread.currentThread(), localThread.get());
+        for (String action : actions) {
+            Runnable task = () -> {
                 if (Thread.currentThread() != localThread.get()) sameThread.set(false);
                 order.add(action);
                 done.countDown();
-            });
+            };
+            if ("reset".equals(action)) queue.executeSource(action, task);
+            else queue.execute(action, task);
         }
-        queue.execute("detail", () -> {
+        queue.executeSource("fetch?url=example", () -> {
             contentThread.set(Thread.currentThread());
             contentDone.countDown();
         });
@@ -87,9 +93,8 @@ public class BridgeQueueTest {
         assertEquals(Arrays.asList("library"), new ArrayList<>(order));
         release.countDown();
         assertTrue("本地写入未完成", done.await(2, TimeUnit.SECONDS));
-        assertEquals(Arrays.asList("library", "bookmark", "bookmark-state", "clear-history", "clear-bookmarks"),
-                new ArrayList<>(order));
-        assertTrue("收藏与清空脱离了本地单线程", sameThread.get());
+        assertEquals(actions, order.subList(1, order.size()));
+        assertTrue("本地读写脱离了同一工作线程", sameThread.get());
     }
 
     @Test public void activeDownloaderRejectsBeforeEnqueue() {

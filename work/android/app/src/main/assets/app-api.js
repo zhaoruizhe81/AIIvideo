@@ -377,13 +377,21 @@ function contentFallback(action, caps, args) {
   return null;
 }
 
-// timeoutMs 只对接桥兜底的那两条路（account / library / 下载更新这类非内容动作），
+// timeoutMs 只对接桥兜底的那两条路（library / 下载更新这类非内容动作），
 // spider 与 REST 路径有各自的预算，不透传。
+const localDataActions = new Set(['library', 'library-delete', 'episode-progress', 'bookmark', 'bookmark-state', 'like', 'like-state',
+  'get-progress', 'get-latest-progress', 'clear-history', 'clear-likes', 'clear-bookmarks',
+  'search-history', 'migrate-search', 'save-search', 'clear-search', 'export-data', 'import-data',
+  'source-file-open', 'source-file-install', 'source-file-cancel', 'source-file-export',
+  'source-file-scan', 'source-file-show']);
+
 function api(action, args = {}, timeoutMs) {
   const run = async () => {
+    // 即使站点声明了同名接口，片单和搜索记录也只交给原生本地存储。
+    if (localDataActions.has(action)) return bridgeCall(action, args, timeoutMs);
     // 源声明了 spider 就整条内容通路都走它，不再碰 /api 路径。
     // 这里的分支是**穷举**的：能接的进 spiderApi，接不住的内容动作直接抛，
-    // 账号、片单和主题等非内容动作走 Java 桥。
+    // 片单和主题等非内容动作走 Java 桥。
     // 所以「spider 源 + 内容动作」永远走不到下面 apiPathFor 那一行。
     if (spiderIdOf()) {
       const cap = spiderCapFor(action);

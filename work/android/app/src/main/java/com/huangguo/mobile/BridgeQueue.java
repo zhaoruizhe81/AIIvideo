@@ -21,19 +21,45 @@ final class BridgeQueue {
         this.isDownloading = isDownloading;
     }
 
+    void executeSource(String command, Runnable task) {
+        // 重置会清空片单，须等此前的本地写入完成。其他源操作可能联网。
+        String body = command.trim();
+        if (body.equals("reset") || body.startsWith("reset?")) local.execute(task);
+        else content.execute(task);
+    }
+
     void execute(String action, Runnable task) {
         switch (action == null ? "" : action) {
             case "cached":
+            case "clear-content-cache":
             case "library":
+            case "library-delete":
+            case "episode-progress":
+            case "export-data":
+            case "import-data":
+            case "source-file-open":
+            case "source-file-scan":
+            case "source-file-show":
+            case "source-file-export":
+            case "source-file-install":
+            case "source-file-cancel":
             case "bookmark":
             case "bookmark-state":
+            case "like":
+            case "like-state":
+            case "clear-likes":
+            case "search-history":
+            case "migrate-search":
+            case "save-search":
+            case "clear-search":
+            case "progress":
             case "clear-history":
             case "clear-bookmarks":
             case "get-progress":
+            case "get-latest-progress":
             case "window-insets":
             case "app-version":
             case "cached-update": // 仅读快照，不等待下载完成。
-            case "hot-update-status":
             case "cover-diag":
                 local.execute(task);
                 break;

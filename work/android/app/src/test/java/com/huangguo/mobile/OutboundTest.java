@@ -11,16 +11,9 @@ import org.junit.Test;
 
 import okhttp3.Request;
 
-/**
- * 出站装配点的两条判据。
- *
- * <p>这个类存在的理由就是「两条通道别再各判一遍」，所以测试盯的也是这句话：
- * 请求头模板和路由判定各自只有一处实现，边界行为写在用例里。
- */
 public class OutboundTest {
 
-    /** 最小合法源配置（校验项见 AiiHttpRouteTest 那段注释）。 */
-    private static SiteProfile profile(String origin, JSONObject headers) throws Exception {
+    private static JSONObject config(String origin, JSONObject headers) throws Exception {
         JSONObject cover = new JSONObject()
                 .put("mode", "plain")
                 .put("transformation", "AES/CBC/PKCS5Padding")
@@ -29,11 +22,28 @@ public class OutboundTest {
                 .put("origin", origin)
                 .put("cover", cover);
         if (headers != null) config.put("headers", headers);
-        return new SiteProfile(new JSONObject(), config);
+        return config;
+    }
+
+    private static SiteProfile profile(String origin, JSONObject headers) throws Exception {
+        return new SiteProfile(new JSONObject(), config(origin, headers));
     }
 
     private static Request.Builder builder() {
         return new Request.Builder().url("https://cdn.example.net/a/b.ts");
+    }
+
+    @Test public void 旧源分流声明不影响源指纹和请求头() throws Exception {
+        JSONObject config = config("https://site.example", new JSONObject().put("Referer", "{origin}/"));
+        SiteProfile base = new SiteProfile(config, null);
+        for (JSONArray hosts : new JSONArray[]{new JSONArray(), new JSONArray().put("cdn.example.net")}) {
+            JSONObject old = new JSONObject().put("net", new JSONObject().put("proxy", hosts));
+            SiteProfile loaded = new SiteProfile(config, old);
+            assertEquals(base.fingerprint, loaded.fingerprint);
+            Request.Builder b = builder();
+            Outbound.applyHeaders(b, loaded, "https://cdn.example.net/a/b.ts");
+            assertEquals("https://site.example/", b.build().header("Referer"));
+        }
     }
 
     // ── 请求头模板 ─────────────────────────────────────────────────────
@@ -82,20 +92,5 @@ public class OutboundTest {
         Request.Builder b = builder().header("User-Agent", "VLC/3.0.21");
         Outbound.applyHeaders(b, profile("https://site.example", headers), "https://cdn.example.net/a/b.ts");
         assertEquals("source-ua", b.build().header("User-Agent"));
-    }
-
-    // ── 路由 ───────────────────────────────────────────────────────────
-
-    /** 直连表里的域一律不走代理，跟全局开关无关。 */
-    @Test public void directHostDoesNotTakeProxy() {
-        assertFalse(Outbound.viaProxy("https://vip.ffzy-plays.com/x/index.m3u8"));
-    }
-
-    /** 解析不出主机名时按「带代理」保守处理 —— 直连超时比 403 更难解释。 */
-    @Test public void unparsableTakesProxy() {
-        assertTrue(Outbound.viaProxy("::not a uri::"));
-        // 空串/ null 不是「解析不出」，是「没地址」，本来就不该有请求 —— 返回 false 不出错。
-        assertFalse(Outbound.viaProxy(""));
-        assertFalse(Outbound.viaProxy(null));
     }
 }

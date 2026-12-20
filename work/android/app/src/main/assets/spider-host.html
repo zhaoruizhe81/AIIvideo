@@ -3,7 +3,11 @@
 <!--
   CSP 八条，一条都别删：
   - default-src 'none'：兜底闸门，没单独放行的资源类型一律不许加载。
-  - script-src 'unsafe-inline' 'unsafe-eval'：唯一开的口子；spider 是当字符串 eval 进来的。
+  - script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'：唯一开的口子；spider 是当字符串 eval 进来的。
+    'wasm-unsafe-eval' 单独列出来的理由：Chrome 从 97 起把 WebAssembly 的编译从 'unsafe-eval'
+    里剥了出去，只给 'unsafe-eval' 不给它，WebAssembly.instantiate 会被 CSP 直接拒掉
+    （"Refused to compile or instantiate WebAssembly module"）。agedm 的播放层解析
+    要靠站点自己的 wasm 做签名与解密，这一条是它能不能跑起来的前提。
   - connect-src 'none'：断 fetch/XHR/WebSocket/EventSource/sendBeacon，上网只能走 __spider.call('net')。
   - img-src 'none'：堵 new Image().src='…?d='+数据 这种老式外带，图片加载本身就是出站 GET。
   - style-src 'none'：本页无样式，留着内联 style 只多一个注入面。
@@ -13,7 +17,7 @@
 -->
 <meta http-equiv="Content-Security-Policy" content="
   default-src 'none';
-  script-src 'unsafe-inline' 'unsafe-eval';
+  script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval';
   connect-src 'none';
   img-src 'none';
   style-src 'none';

@@ -100,26 +100,10 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     private boolean tLogged;
     private long startedAt = 0;      // 页面要求从哪开始（ms）
     private boolean ended = false;
-    private boolean errorShown = false;
     private String errorText = "";
     private long savedPosition = 0;
 
-    // ── 播放埋点 ──────────────────────────────────────────────────────
-    //
-    // 这条链路以前一条数据都没有：全库 15,932 条事件里 kind='play' 是 **0**
-    // 条。「播不了」是最常见的用户抱怨，而我们连「尝试了多少次、失败了几次、
-    // 起播多慢」都答不出来 —— 报错表里只有 bridge/spider 那些上游 HTTP 错误，
-    // 播放器自己一声不吭。
-    //
-    // 四个事件把这条链路补齐：
-    //   play_start        进了 startPlayback（用户点了播放，且走到了原生）
-    //   play_first_frame  出第一帧，带耗时。这是「卡不卡」唯一客观的数
-    //   play_error        失败。stage 说明死在哪一环，是归因的唯一依据
-    //   play_end          退出播放页，带时长和位置
-    //
-    // URL / 标题 / id 一律不上报：URL 里带 token，标题是用户内容。只留 host。
     private long playStartedAt;
-    private boolean firstFrameReported;
     private boolean playErrorReported;
     /**
      * 这一场里至少有一集播到了 EndReached。
@@ -561,23 +545,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
 
     private void startPlayback() {
         playStartedAt = System.currentTimeMillis();
-        firstFrameReported = false;
         playErrorReported = false;
-        JSONObject opening = new JSONObject();
-        try {
-            opening.put("mode", progressMode(feedMode, feedListMode));
-            // 从 payload 读而不是读 hwDecode：hwDecode 要等 startVlc 才定下来，
-            // 而 play_start 必须比任何一个失败分支都早 —— 否则「连 startVlc 都没
-            // 走到」这种失败就没有 play_start 跟它配对了。
-            opening.put("decode", "sw".equals(payload.optString("decode")) ? "sw" : "hw");
-            opening.put("host", hostOf(payload.optString("url", "")));
-            org.json.JSONArray alts = payload.optJSONArray("alts");
-            org.json.JSONArray epsJson = payload.optJSONArray("eps");
-            opening.put("alts", alts == null ? 0 : alts.length());
-            opening.put("eps", epsJson == null ? 0 : epsJson.length());
-        } catch (Throwable ignored) {}
-        reportPlay("play_start", opening);
-
         if (feedMode) {
             if (!available(this)) {
                 showError("unavailable", "这个安装包没有带内置播放器（只带了 arm64-v8a）。可以在设置里换回网页播放器。");
@@ -611,32 +579,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         }
     }
 
-    // ── 媒体流走内置核心 ────────────────────────────────────────────
-    //
-    // 这条路走的是「换地址」，不是「加选项」。原因见下面 relayUrl 的注释：
-    // libVLC 的 media option 在这套 Android 构建上对 HTTP 取流全部无效，
-    // 实测过 :socks / :http-proxy / 全局 --socks 三种，SOCKS 端口始终零连接。
-    //
-    // 所以 VLC 拿到的是一个本机 HTTP 地址（VlcRelay），真正取流的是 OkHttp，
-    // 代理、TLS、Range 全在 OkHttp 那边，和 AiiHttp 走同一套 effectiveProxy()。
-    //
-    // 已知限制：核心重启会换端口，此时 VLC 正在播的那条流会断。不做热切换 ——
-    // VLC 出错重试会重走 startVlc/switchTo，那时 relayUrl() 读到新端口能自己恢复。
-    // 另外 VlcRelay 自己的监听端口一旦启动就不变，所以换的核心端口不影响它。
-
-    /**
-     * 把播放地址换成中继地址。
-     *
-     * **这是让 VLC 走代理的唯一可行办法。** 它的 media option（:socks / :http-proxy）
-     * 实测全都不生效 —— 那两个选项挂在 Live555 的 RTSP 栈上，对 HTTP 取流没用。
-     * 所以改成「换地址」：给 VLC 一个本机 HTTP 地址，背后是走代理的 OkHttp。
-     *
-     * 没有内置核心（或中继起不来）时原样返回，行为等同于直连 —— 和以前一样。
-     */
     private String relayUrl(String url) {
         if (url == null || url.length() == 0) return url;
-        // 判据（核心在不在跑、要不要绕）全在 VlcRelay.wrap 里，这里不再重复判断 ——
-        // 两处各判一次，早晚会有一处改漏，然后表现成「核心开着但视频直连」。
         String wrapped = VlcRelay.wrap(url);
         return wrapped == null ? url : wrapped;
     }
@@ -816,23 +760,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     @Override protected void onDestroy() {
-        bookmarkRequest++;
-        // 报在 persist 之前：persist 有 1.5 秒节流，会被提前 return 掉，
-        // 而 play_end 是一次性的，不能跟着被吞。
-        if (playStartedAt > 0) {
-            JSONObject closed = new JSONObject();
-            try {
-                long now = System.currentTimeMillis();
-                closed.put("ms", (int) Math.min(Math.max(0, now - playStartedAt), 86400000L));
-                closed.put("pos", (int) Math.max(0, Math.min(currentPosition(), 86400000L)));
-                closed.put("dur", (int) Math.max(0, Math.min(durationMs, 86400000L)));
-                closed.put("finished", ended || sawEnd);
-                closed.put("err", errorShown);
-                closed.put("frame", firstFrameReported);
-                closed.put("mode", progressMode(feedMode, feedListMode));
-            } catch (Throwable ignored) {}
-            reportPlay("play_end", closed);
-        }
+        railRequests.clear();
         if (feedMode) {
             // 顺序要紧：先落盘再释放。反过来 getTime() 全是 0。
             persistFeedProgress();
@@ -874,7 +802,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             String raw = intent.getStringExtra(EXTRA_PAYLOAD);
             if (raw == null) return;
             JSONObject parsed = new JSONObject(raw);
-            bookmarkRequest++;
+            railRequests.clear();
             // payload 是 final 字段，「整体替换」= 先清空旧键再装入新 payload。
             // 以前是 merge：上一部戏的 alts/start/referer 会残留进新会话，
             // 表现是新集拿着旧集的备选线路表、从旧集的位置起播。
@@ -897,10 +825,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         startedAt = payload.optLong("start", 0L);
         savedPosition = startedAt;
         durationMs = 0;
-        // 错误状态和副标题缓存都是上一部戏的现场：错误块在下面的 buildUi 里重建过
-        // （新的 errorView 是空的），不清的话 play_end 会把上一部的错算到这一部头上，
-        // describeTrack 也会以为副标题已经写过了。
-        errorShown = false;
         errorText = "";
         lastMeta = "";
         if (feedMode) {
@@ -982,7 +906,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // 来源形态：本方法只在 !feedMode 时被调用（feed 模式 :792 早退），
             // 所以恒为 single。两份进度共用同一个 prefs key "last"，前端靠它区分
             // 「这一场是单集还是整部剧的某集」，别把单集当成 feed 去续播/翻页。
-            // 口径与 play_start/play_end 埋点（:403/:666/:1236/:1256）一致。
             record.put("mode", progressMode(feedMode));
             record.put("error", errorText);
             record.put("at", System.currentTimeMillis());
@@ -1013,7 +936,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         @Override public int durationMs() { return (int) durationMs; }
         @Override public void onLockToggle() { setLocked(!locked); }
         @Override public void onOpenDetail() { openFeedDetail(); }
-        @Override public void onToggleBookmark() { toggleFeedBookmark(); }
+        @Override public void onToggleBookmark() { requestMark(RailMark.BOOKMARK, true); }
+        @Override public void onToggleLike() { requestMark(RailMark.LIKE, true); }
     }
 
     /**
@@ -1385,7 +1309,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      */
     private void showError(String stage, String code, String text) {
         errorText = text;
-        errorShown = true;
         controls.setSpinnerVisible(false);
         controls.setError(text + "\n\n点返回可以换一个源试试。");
         controls.setMeta("播放失败");
@@ -1396,19 +1319,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         showError(stage, "", text);
     }
 
-    private void reportPlay(String name, JSONObject props) {
-        try {
-            Report.event("play", name, props);
-        } catch (Throwable ignored) {}
-    }
-
-    /**
-     * 一次播放会话只报第一条失败。
-     *
-     * EncounteredError 会重复触发（VLC 自己会重试），逐条上报的话一台设备能刷出
-     * 几十条同一件事 —— 2.0.20~2.0.21 那 1407 条「封面解密结果无效」里 1359 条
-     * 就是这么来的。要答的问题是「有没有失败」，不是「失败了几回合」。
-     */
     private void reportPlayFailure(String stage, String code, String text) {
         if (playErrorReported) return;
         playErrorReported = true;
@@ -1424,54 +1334,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             int up = VlcRelay.recentUpstreamFailure();
             if (up > 0) props.put("up", up);
         } catch (Throwable ignored) {}
-        reportPlay("play_error", props);
-    }
-
-    /** 出第一帧。单集模式认 Playing，feed 模式认 Vout（Playing 时一帧都还没解）。 */
-    private void reportFirstFrame() {
-        if (firstFrameReported) return;
-        firstFrameReported = true;
-        JSONObject props = new JSONObject();
-        try {
-            long now = System.currentTimeMillis();
-            props.put("ms", (int) Math.min(Math.max(0, now - playStartedAt), 600000L));
-            if (tPlay > 0) props.put("submit", (int) Math.min(Math.max(0, now - tPlay), 600000L));
-            props.put("hw", hwDecode);
-            props.put("mode", progressMode(feedMode, feedListMode));
-        } catch (Throwable ignored) {}
-        reportPlay("play_first_frame", props);
-    }
-
-    /**
-     * 退出播放页时的真实位置。
-     *
-     * **不能直接读 savedPosition。** feed 模式（现在的主路径）根本不写它 ——
-     * TimeChanged 走的是 handleFeedEvent，写 savedPosition 的是单集模式那条
-     * handleEvent。真机实测：feed 模式播了 41 秒，play_end.pos 报的是 0，
-     * 看着像「一秒都没播」。
-     *
-     * 所以这里现读活着的那个 player。onDestroy 里这段跑在 persist /
-     * releaseFeedPlayers 之前，player 还活着。
-     */
-    private long currentPosition() {
-        try {
-            MediaPlayer mp = feedMode ? activeFeedPlayer : player;
-            if (mp == null) return savedPosition;
-            long live = mp.getTime();
-            return live > 0 ? live : savedPosition;
-        } catch (Throwable ignored) {
-            return savedPosition;
-        }
-    }
-
-    /** 只留主机名 —— 完整 URL 带 token，标题是用户内容，都不进埋点。 */
-    private static String hostOf(String url) {
-        try {
-            String host = android.net.Uri.parse(url == null ? "" : url).getHost();
-            return host == null ? "" : host;
-        } catch (Throwable ignored) {
-            return "";
-        }
+        Report.event("play", "play_error", props);
     }
 
     // ── libVLC 回调（跑在 VLC 自己的线程上） ──────────────────────────
@@ -1508,7 +1371,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             controls.setSpinnerVisible(false);
             controls.setPlayIcon(VlcControlsView.IconButton.PAUSE);
             describeTrack();
-            reportFirstFrame();
         } else if (type == MediaPlayer.Event.Buffering) {
             if (event.getBuffering() < 100f && !player.isPlaying()) controls.setSpinnerVisible(true);
             else controls.setSpinnerVisible(false);
@@ -1790,8 +1652,12 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         if (pos == curPos && playerFor(pos) != null && playerFor(pos) == activeFeedPlayer) return;
         curPos = pos;
         updateEpisodeUi();
-        // 换到新的一条：刷新收藏星标（FEED_LIST 才做；非 feedList 内部直接返回）。
-        refreshBookmarkState();
+        if (feedListMode) {
+            for (RailMark mark : RailMark.values()) {
+                controls.setRailMark(mark, false, false);
+                requestMark(mark, false);
+            }
+        }
         // 同步刷新右侧圆形封面头像（随刷到哪条变）。
         refreshRailCover();
         // 落盘不在这儿做：此刻 activeFeedPlayer 还指着上一集的 player，会写出
@@ -2270,42 +2136,48 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         return !finishing && !destroyed;
     }
 
-    // 只在主线程递增。同一条视频上的新点击也要淘汰旧读请求。
-    private long bookmarkRequest;
+    enum RailMark {
+        LIKE("Like"), BOOKMARK("Bookmark");
 
-    private void toggleFeedBookmark() {
-        requestBookmark(true, ++bookmarkRequest, pageVideoId(curPos), 0);
+        final String name;
+        RailMark(String name) { this.name = name; }
+
+        String script(String id, boolean toggle) {
+            String action = toggle ? "Toggle" + name : name + "State";
+            return "(function(id){var on=window.__hgFeed" + action + "(id);"
+                    + "return [!!on,!!window.__hgFeed" + name + "Ready(id)];})(" + JSONObject.quote(id) + ")";
+        }
     }
 
-    private void refreshBookmarkState() {
-        bookmarkRequest++;
-        if (feedListMode) requestBookmark(false, bookmarkRequest, pageVideoId(curPos), 0);
+    // 主线程按操作分别淘汰旧请求，点赞不会中断收藏的回读。换片再刷回来也要丢弃旧回调。
+    private final java.util.EnumMap<RailMark, Object> railRequests = new java.util.EnumMap<>(RailMark.class);
+
+    private void requestMark(RailMark mark, boolean toggle) {
+        Object token = new Object();
+        railRequests.put(mark, token);
+        requestMark(mark, toggle, token, pageVideoId(curPos), 0);
     }
 
-    private boolean currentBookmark(long request, String id) {
-        return request == bookmarkRequest && feedListMode && controls != null && !isDestroyed()
+    private boolean currentMark(RailMark mark, Object token, String id) {
+        return railRequests.get(mark) == token && feedListMode && controls != null && !isDestroyed()
                 && id != null && !id.isEmpty() && id.equals(pageVideoId(curPos));
     }
 
-    private void requestBookmark(boolean toggle, long request, String id, int attempt) {
+    private void requestMark(RailMark mark, boolean toggle, Object token, String id, int attempt) {
         MainActivity host = MainActivity.host;
-        if (host == null || !currentBookmark(request, id)) return;
-        // 在同一次 JS 执行中取星标和就绪标记，避免两次调用间写入恰好完成。
-        String action = toggle ? "__hgFeedToggleBookmark" : "__hgFeedBookmarkState";
-        String script = "(function(id){var on=window." + action + "(id);"
-                + "return [!!on,!!window.__hgFeedBookmarkReady(id)];})(" + JSONObject.quote(id) + ")";
-        host.evaluatePlayerScript(script, raw -> {
-            if (!currentBookmark(request, id) || raw == null || "null".equals(raw)) return;
+        if (host == null || !currentMark(mark, token, id)) return;
+        host.evaluatePlayerScript(mark.script(id, toggle), raw -> {
+            if (!currentMark(mark, token, id) || raw == null || "null".equals(raw)) return;
             try {
                 org.json.JSONArray result = new org.json.JSONArray(raw);
-                controls.setBookmarked(result.getBoolean(0));
-                if (bookmarkNeedsReread(result.getBoolean(1), attempt)) {
+                controls.setRailMark(mark, result.getBoolean(0), toggle);
+                if (markNeedsReread(result.getBoolean(1), attempt)) {
                     // 仅复读，绝不重复触发写入。等待覆盖默认的 45 秒桥超时。
-                    ui.postDelayed(() -> requestBookmark(false, request, id, attempt + 1),
+                    ui.postDelayed(() -> requestMark(mark, false, token, id, attempt + 1),
                             Math.min(2000, 100 << Math.min(attempt, 5)));
                 }
             } catch (org.json.JSONException e) {
-                android.util.Log.w("HG.Vlc", "收藏回调格式错误", e);
+                android.util.Log.w("HG.Vlc", mark + " 回调格式错误", e);
             }
         });
     }
@@ -2420,7 +2292,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         return fallback;
     }
 
-    static boolean bookmarkNeedsReread(boolean ready, int attempt) {
+    static boolean markNeedsReread(boolean ready, int attempt) {
         return !ready && attempt < 27;
     }
 
@@ -2459,7 +2331,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      * {@code ended} 置回 false」以便自动滑下一集，于是退出/退后台时再落一次盘
      * 就会把刚写好的「已看完」覆盖成 false —— 观看历史永远记成没看完。
      * {@code sawEnd} 会在本次会话里一直留着这个事实（换集时才在 onNewIntent 清），
-     * 所以取「或」。口径与 onDestroy 的 play_end 埋点、{@link #persist(boolean)} 一致。
+     * 所以取「或」。口径与 {@link #persist(boolean)} 一致。
      *
      * <p>包内可见、纯函数：input→output 完全由参数决定，单测直接钉住。
      */
@@ -2473,7 +2345,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      * <p>{@link #persist(boolean)}（单集）与 {@link #persistFeedProgress()}（feed）
      * 共用同一个 prefs key {@code "last"}，前端 {@code checkNativeReturn} 靠这个
      * 字段区分「这一场是单集还是整部剧的某集」，避免拿 feed 的 episode 去续单集。
-     * 口径与 play_start / play_end 埋点（{@code feedMode ? "feed" : "single"}）一致。
      *
      * <p>包内可见、纯函数：两侧落盘都调它，单测直接钉住取值。
      */
@@ -2486,7 +2357,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      *
      * <p>{@link #persist(boolean)}（单集）与 {@link #persistFeedProgress()}（pager）共用
      * prefs key {@code "last"}，前端靠它区分来源：单集别拿 feed 的 episode 续播、
-     * 刷视频（feedList）只续位置不记历史。口径与 play_start/play_end 埋点一致。
+     * 刷视频（feedList）只续位置不记历史。
      */
     static String progressMode(boolean feedMode, boolean feedListMode) {
         if (!feedMode) return "single";
@@ -2512,7 +2383,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // finished 必须算上 sawEnd：feed 末集 EndReached 里「落盘后立刻把
             // ended 置回 false 以便自动滑下一集」，只读 ended 的话，退出/退后台
             // 再落一次盘就把「已看完」覆盖成 false —— 观看历史永远记成没看完。
-            // 口径对齐 onDestroy 的 play_end 埋点（ended||sawEnd）与 persist()。
             record.put("finished", feedFinished(ended, sawEnd));
             // 来源形态：本方法在 pager 形态（SERIES/FEED_LIST）被调用；feedList 刷走
             // 不应记历史，前端靠这个 mode 分派（feedList 分支只续位置、不 report）。
@@ -2628,7 +2498,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         } else if (type == MediaPlayer.Event.Vout) {
             // 视频输出就绪：这才是「画面能出来了」的时刻，把声音放开。
             unmute();
-            reportFirstFrame();
         } else if (type == MediaPlayer.Event.EncounteredError) {
             controls.setSpinnerVisible(false);
             tryNextAlt();

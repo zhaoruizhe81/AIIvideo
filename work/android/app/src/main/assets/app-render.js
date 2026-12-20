@@ -36,7 +36,15 @@ function observeListingEnd() {
 function updateListingFooter() {
   const footer = content.querySelector('.listing-footer');
   if (!footer) return;
-  footer.innerHTML = listingFooter();
+  // 首批可能为空但仍有下一页，追加完成后也要退出空态。
+  const page = footer.parentNode;
+  const empty = !state.listing.items.length;
+  const grid = page.querySelector('.listing-grid');
+  if (grid.hidden !== empty) grid.hidden = empty;
+  const placeholder = page.querySelector('.empty-state');
+  if (placeholder.hidden !== !empty) placeholder.hidden = !empty;
+  const markup = listingFooter();
+  if (footer.footerMarkup !== markup) { footer.innerHTML = markup; footer.footerMarkup = markup; }
   observeListingEnd();
 }
 
@@ -49,33 +57,120 @@ function renderListing() {
   const tagTitle = `#${tagName}`;
   const title = listing.kind === 'tag-list' ? tagTitle : listing.kind === 'recommend' ? '精选推荐' : '最新上架';
   const backLabel = listing.kind === 'tag-list' && state.listingReturn?.route === 'tags' ? '返回全部类型' : '返回首页';
-  content.innerHTML = `<div class="listing-page"><button class="listing-back" type="button" data-back="1">${icon('back')} ${backLabel}</button>
-    <h1>${esc(title)}</h1><p>已显示 ${listing.items.length} 部作品</p>
-    ${listing.items.length ? `<div class="search-grid listing-grid">${listing.items.map(itemCard).join('')}</div>` : '<div class="empty-state">这个标签下暂无作品</div>'}
-    <div class="listing-footer">${listingFooter()}</div></div>`;
-  cover.hydrate();
-  observeListingEnd();
+  let page = content.querySelector('.listing-page');
+  const images = page ? [] : null;
+  if (!page) {
+    content.innerHTML = `<div class="listing-page"><button class="listing-back" type="button" data-back="1">${icon('back')} <span></span></button>
+      <h1></h1><p></p><div class="search-grid listing-grid"></div><div class="empty-state">这个标签下暂无作品</div>
+      <div class="listing-footer"></div></div>`;
+    page = content.firstElementChild;
+  }
+  patchText(page.querySelector('.listing-back > span'), backLabel);
+  patchText(page.querySelector('h1'), title);
+  patchText(page.querySelector('p'), `已显示 ${listing.items.length} 部作品`);
+  patchFilmCards(page.querySelector('.listing-grid'), listing.items, images);
+  updateListingFooter();
+  if (!images) cover.hydrate();
+  else if (images.length) cover.hydrateList(images, 6);
+}
+
+function detailEpisodeMark(episode, row) {
+  const percent = row?.duration > 0 ? Math.max(0, Math.min(99, Math.floor(100 * row.position / row.duration))) : 0;
+  const status = row?.completed ? '已看完' : percent ? `已看 ${percent}%` : '';
+  const progress = row?.completed ? '<span class="episode-done" aria-hidden="true">✓</span>'
+    : percent ? `<span class="episode-progress" style="width:${percent}%"></span>` : '';
+  return { label: `第 ${episode} 集${status ? '，' + status : ''}`, progress };
+}
+
+function detailEpisodeButton(episode, selected) {
+  const mark = detailEpisodeMark(episode, state.detailProgress?.get(episode));
+  return `<button type="button" data-episode="${episode}" class="${selected ? 'active' : ''}" aria-current="${selected}" aria-label="${mark.label}">${episode}${mark.progress}</button>`;
+}
+
+function detailChoices(loading, episodes, target) {
+  if (loading) return '<div class="detail-loading" role="status">正在获取选集…</div>';
+  if (!target) return '';
+  return `<h2>选集</h2><div class="episode-grid">${episodes.map(number => detailEpisodeButton(number, number === target.episode)).join('')}</div>`;
+}
+
+function patchDetailChoices(page, previous, next) {
+  const { loading, episodes, target, progress } = next;
+  if (previous.loading !== loading || previous.episodes.length !== episodes.length ||
+      (previous.episodes !== episodes && episodes.some((number, i) => previous.episodes[i] !== number))) {
+    page.querySelector('.detail-choices').innerHTML = detailChoices(loading, episodes, target);
+    return;
+  }
+  if (loading || !target || previous.progress === progress) return;
+  const buttons = page.querySelector('.episode-grid').children;
+  episodes.forEach((number, i) => {
+    const selected = number === target.episode;
+    if (selected !== (number === previous.target.episode)) {
+      buttons[i].classList.toggle('active', selected);
+      buttons[i].setAttribute('aria-current', String(selected));
+    }
+    const row = progress?.get(number);
+    if (previous.progress?.get(number) === row) return;
+    const mark = detailEpisodeMark(number, row);
+    if (buttons[i].getAttribute('aria-label') === mark.label) return;
+    buttons[i].setAttribute('aria-label', mark.label);
+    buttons[i].innerHTML = number + mark.progress;
+  });
 }
 
 function renderDetail() {
   const data = state.detail;
   if (!data) { renderSkeleton(); return; }
-  const loading = state.detailLoading;
+  const loading = Boolean(state.detailLoading);
+  const page = content.firstElementChild;
+  const previous = page?.detailView;
+  const progress = state.detailProgress;
+  // 片单回包只改变按钮。详情和逐集进度都按整份替换，复用上次的集序和续播目标。
+  const episodes = previous && previous.rows === data.episodes ? previous.episodes : detailEpisodes(data);
+  const target = previous?.episodes === episodes && previous.progress === progress ? previous.target
+    : episodes.length ? detailTarget(episodes) : null;
+  const next = { loading, rows: data.episodes, episodes, target, progress, cover: data.cover || '' };
+  const busy = loading || Boolean(state.detailProgressRequest);
+  const label = loading ? '正在加载…' : !target ? '暂无选集' : `${target.action}第 ${target.episode} 集`;
+  const info = loading ? '正在获取内容…' : `${data.score ?? ''} ${data.episodeLabel ?? ''}`;
+  const art = () => next.cover || loading ? `<img data-cover="${esc(next.cover)}" alt="">` : '';
+  if (previous) {
+    if (previous.cover !== next.cover || (!next.cover && previous.loading !== loading)) {
+      const host = page.querySelector('.detail-art');
+      host.innerHTML = art();
+      if (next.cover) cover.loadInto(host.firstElementChild);
+    }
+    patchText(page.querySelector('.detail-copy h1'), data.title);
+    patchText(page.querySelector('.detail-copy p'), info);
+    patchText(page.querySelector('.detail-description'), data.description);
+    const play = page.querySelector('.detail-play');
+    patchText(play, label);
+    if (play.disabled !== (busy || !target)) play.disabled = busy || !target;
+    for (const [selector, on] of [['[data-like]', state.liked], ['[data-bookmark]', state.bookmarked]]) {
+      const button = page.querySelector(selector);
+      if (button.disabled !== loading) button.disabled = loading;
+      const pressed = String(Boolean(on));
+      if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+    }
+    patchDetailChoices(page, previous, next);
+    page.detailView = next;
+    return;
+  }
   window.AndroidHost?.setDetailMode?.(true);
-  const episodes = asArray(data.episodes);
   content.innerHTML = `<div class="detail-page"><button class="detail-back" type="button" data-back="1">${icon('back')} 返回</button>
-    <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><h1>${esc(data.title)}</h1><p>${loading ? '正在获取内容…' : `${esc(data.score)} ${esc(data.episodeLabel)}`}</p><p class="detail-description">${esc(data.description || '')}</p>
-    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : '立即播放'}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button></div>
-    ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : episodes.length ? `<h2>选集</h2><div class="episode-grid">${episodes.map((item, index) => {
-      // 选集号必须数值化 + esc：REST 路径 adapters.adaptDetail 的 number 是原值，
-      // 源返回含引号/非数字时会破 data-episode 属性（innerHTML 注入面），正常也会
-      // 显示 undefined。data-episode 用严格整数（点击侧 Number() 解析依赖它），
-      // 文本走 esc() 兜住任何残留的异常值。
-      const numberValue = Number(item.number);
-      const episodeNumber = Number.isFinite(numberValue) && numberValue > 0 ? Math.floor(numberValue) : 0;
-      return `<button type="button" data-episode="${episodeNumber}" class="${index === 0 ? 'active' : ''}">${esc(episodeNumber > 0 ? episodeNumber : (item.number ?? ''))}</button>`;
-    }).join('')}</div>` : ''}</div></div>`;
+    <div class="detail-art">${art()}</div><div class="detail-copy"><h1>${esc(data.title)}</h1><p>${esc(info)}</p><p class="detail-description">${esc(data.description || '')}</p>
+    <div class="detail-buttons">
+      <button class="detail-play" type="button" data-play="1" ${busy || !target ? 'disabled' : ''}>${label}</button>
+      <button class="bookmark-button" type="button" data-like="1" aria-label="喜欢" aria-pressed="${Boolean(state.liked)}" ${loading ? 'disabled' : ''}>${icon('heart')}</button>
+      <button class="bookmark-button" type="button" data-bookmark="1" aria-label="收藏" aria-pressed="${Boolean(state.bookmarked)}" ${loading ? 'disabled' : ''}>${icon('star')}</button>
+    </div>
+    <div class="detail-choices">${detailChoices(loading, episodes, target)}</div></div></div>`;
+  if (content.firstElementChild?.classList?.contains('detail-page')) content.firstElementChild.detailView = next;
   cover.hydrate();
+}
+
+function patchText(node, value) {
+  const text = String(value ?? '');
+  if (node.textContent !== text) node.textContent = text;
 }
 
 function skeletonCards(count = 6) {
@@ -93,7 +188,7 @@ function renderSkeleton() {
 function performRetry(retry) {
   if (retry === 'home') goHome();
   else if (retry === 'category') goCategory(state.tab);
-  else if (retry === 'library') goLibrary();
+  else if (retry === 'library') refreshLibrary();
   else if (retry === 'search') goSearch(state.query);
   else if (retry === 'listing') openListing(state.listing.kind);
   else if (retry === 'tags') goTags();
@@ -134,7 +229,7 @@ function renderError(error, retry) {
       </div>
       <div class="error-footer"><p>几秒后会自动重试，也可以现在手动来。</p>${escape}<button type="button" data-retry="${esc(retry)}">重新尝试</button></div>
     </div>`;
-    if (['home', 'category', 'listing', 'tags', 'tag-list', 'library'].includes(retry)) {
+    if (['home', 'category', 'listing', 'tags', 'tag-list'].includes(retry)) {
       errorAutoRetry.timer = setTimeout(() => {
         // 用户已经离开这一页、或错误页已被别的内容换掉，就不再补刀。
         if (state.route !== routeAtRender || !content.querySelector(`[data-retry="${retry}"]`)) return;

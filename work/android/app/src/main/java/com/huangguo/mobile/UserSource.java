@@ -1,33 +1,16 @@
 package com.huangguo.mobile;
 
 import android.content.Context;
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 
 /**
  * AIIvideo —— 用户自带的「源」。
@@ -157,26 +140,7 @@ public final class UserSource {
                 throws Exception;
     }
 
-    /**
-     * 前缀 → 实现。<b>这是整个控制面的唯一一张路由表。</b>
-     *
-     * ── 为什么是 Map 而不是 if-chain ──────────────────────────────────
-     * 2026-10-18 之前这里是一串 {@code if (command.startsWith(...))}，五个前缀
-     * 依次判断，每个分支各自切字符串。加一个子系统要在这条链上挑个位置插进去，
-     * 而位置对不对（先判谁）没有任何约束 —— 比如 {@code __source:} 必须放最后，
-     * 否则它会吃掉别的。
-     *
-     * 现在顺序由插入顺序决定，而且只有一处；每条前缀对应一个类，
-     * 实现之间没有一个共享字段（进度上报和源配置之间本来就没有）。
-     *
-     * ── 顺序 ──────────────────────────────────────────────────────────
-     * 五条前缀互不为前缀（`__source:` / `__player:` / `__proxy:` /
-     * `__progress:` / `__http:`），所以顺序其实无关紧要 —— 但 {@code __source:}
-     * 放最后是历史习惯（它最老、命中率最高，放最后不亏）。
-     */
-    /** 内置代理核心的前缀。声明在 ROUTES 之前，否则静态初始化是非法前向引用。 */
-    public static final String PROXY_PREFIX = ProxyConsole.PREFIX;
-
+    /** 按指令前缀分发到各控制模块。 */
     private static final java.util.LinkedHashMap<String, Route> ROUTES =
             new java.util.LinkedHashMap<String, Route>();
 
@@ -184,7 +148,6 @@ public final class UserSource {
         ROUTES.put(PROGRESS_PREFIX, (c, p, b, o) -> ProgressSink.report(b, o));
         ROUTES.put(HTTP_PREFIX,     (c, p, b, o) -> PlaybackHttpBridge.handle(b, o));
         ROUTES.put(PLAYER_PREFIX,   (c, p, b, o) -> PlayerControl.handle(c, b, o));
-        ROUTES.put(PROXY_PREFIX,    (c, p, b, o) -> ProxyConsole.handle(c, b, o));
         ROUTES.put(PREFIX,          (c, p, b, o) -> SourceConfig.dispatch(c, p, b, o));
     }
 
@@ -246,99 +209,6 @@ public final class UserSource {
         }
         return "";
     }
-
-    // ── 内置代理核心 ──────────────────────────────────────────────────
-    //
-    // 这一块把阶段 1 的 ProxyCore、阶段 2 的 AiiHttp.effectiveProxy() 接到前端。
-    // 三件事：存用户的选择（模式 + 节点），启停核心，以及把所有状态合成一个
-    // 「当前到底走哪条」的答复 —— 前端不自己拼这个结论，因为「模式是内置、但核心
-    // 起不来、于是回落到外部代理」这种情况在页面上有三种写法，只该有一处判断。
-    //
-    // ── 为什么走 detail 桥而不是新增 dispatch 动作 ────────────────────
-    // MainActivity.dispatch 是 packed-switch 按编号跳的，索引和稀疏哈希表耦合，
-    // 加一个动作要同时改两张表（见本文件开头 PREFIX 那段）。这里沿用 __source:
-    // 那一招，新增一个 __proxy: 前缀，MainActivity 一行都不用动。
-    //
-    // ── 三种模式的语义 ────────────────────────────────────────────────
-    //   direct    直连。核心停掉。用户手填的地址**留着**不清 —— 那是他以前填的，
-    //             不是这次选的模式，清掉之后从「外部」切到「直连」再切回去就丢了。
-    //   builtin   内置核心。核心起不来就报错，**不回落**到外部地址：用户明确选了
-    //             这条，静默改走另一条等于把出口换了还不说。
-    //   external  用户手填的地址，沿用原来的 proxy:set。切过来时停核心 ——
-    //             effectiveProxy() 让内置优先，两者同时在场的话，用户明明选了
-    //             「外部」却仍旧从内置出去，这是最难解释的一种错。
-    //
-    // 真正决定流量走向的仍然是 AiiHttp.effectiveProxy()：核心在跑就用核心的，
-    // 否则用用户手填的。模式只决定「切的时候要不要拉起/停掉核心」和「页面怎么显示」。
-
-    /** 模式与节点存在这里。节点带 uuid/密码，和 aii-net 一样是应用私有目录下的明文 XML。 */
-    private static final String PROXY_STORE = "aii-proxy-core";
-    private static final String CORE_MODE_KEY = "mode";
-    private static final String CORE_LINK_KEY = "link";
-    /** 上次导入的订阅地址。重进设置页不用再粘一遍。 */
-    private static final String SUB_URL_KEY = "subUrl";
-
-    static final String MODE_DIRECT = "direct";
-    static final String MODE_BUILTIN = "builtin";
-    static final String MODE_EXTERNAL = "external";
-
-    /** 正在启停时的重入闸。核心自己 synchronized，这里挡的是前端连点两下那两次。 */
-    private static volatile boolean coreBusy = false;
-
-
-
-
-    // ── 订阅与测速 ────────────────────────────────────────────────────
-    //
-    // 这一段是给「没有机场的人」准备的：粘一个订阅地址，App 拉下来自己测速，
-    // 挑最快的连上。有机场的人直接用 start?link= 那条，不经这里。
-
-    /**
-     * 缓存下来的测速结果。
-     *
-     * 只放内存不放盘：节点是随时会失效的东西，昨天测出来的「12ms 最快」
-     * 今天可能已经连不上了。持久化它只会让用户下次看到一个过期排序，
-     * 然后点进去转圈。
-     */
-
-    private static volatile String lastSubUrl = "";
-
-    /** 一轮测速一共测多少个。 */
-    private static final int SPEED_POOL = 12;
-    /**
-     * 每批测几个。
-     *
-     * 3 个一批，配合 SpeedTest 里 4 秒/个的硬超时 ≈ 12 秒最坏。
-     *
-     * 曾经是 3 个一批但超时不生效（native 内部死等 12 秒），实测 36 秒一批，
-     * 前端那期间只能干等 —— 体感问题就出在这。现在超时是真生效的，
-     * 3 个一批既能每 12 秒刷新一次，又不会把整轮拖到两分钟。
-     */
-    private static final int SPEED_BATCH = 3;
-    /** 分批累计。null 表示这一轮还没开始（或已结束）。 */
-
-    private static final Object SPEED_LOCK = new Object();
-
-
-
-
-
-
-
-
-
-
-
-
-
-    // ── 播放器要原生帮忙的两件事 ──────────────────────────────────────
-
-
-
-
-
-
-
 
     static JSONObject fail(JSONObject out, String message) {
         try {

@@ -18,16 +18,6 @@
       "dubo.oulehdtv.tv"
     ]
   },
-  "net": {
-    "_why": "【2026-11-08 更正】欧乐是面向海外华人的站，api.olelive.com / 播放 CDN / 封面图床对大陆出口一律 HTTP 403（真机实测：直连 403，走代理 200）。最初写 declared+proxy:[] 强制直连是错的——那会让整站 403、首页全空。现改为只把这些域走代理，其余直连：跟「源声明了 net.proxy，表里的域走代理」的语义一致。",
-    "declared": true,
-    "proxy": [
-      "api.olelive.com",
-      "static.olelive.com",
-      "cloud.yuntongclouds.com",
-      "dubo.oulehdtv.tv"
-    ]
-  },
   "web": {
     "spider": "https://149.104.21.177.sslip.io/spiders/olevod.js",
     "firstPageSize": 36,

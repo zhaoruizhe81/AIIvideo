@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** 按大小上限读取配置与节点资源。 */
+/** 按大小上限读取打包资源。 */
 final class Assets {
 
     private Assets() {

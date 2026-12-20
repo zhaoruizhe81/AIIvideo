@@ -84,25 +84,5 @@
       "7": "图文故事",
       "8": "热门推荐"
     }
-  },
-  "net": {
-    "declared": true,
-    "proxy": [
-      "926api.25xzguk9.com",
-      "926api.0a858f.com",
-      "926api.9mjcuuq.com",
-      "926api.1e079e6.com",
-      "api.u7kt9ez.com",
-      "926api.fe76wug.com",
-      "926api.9db322c.com",
-      "api926.aed8c8.com",
-      "api926.0098104.com",
-      "api926.12ee0a3.com",
-      "api.3hvkdg.com",
-      "api.ek8rmg.com",
-      "api.gpmhkg.com",
-      "api.rgydg4.com",
-      "api.xmxfmq.com"
-    ]
   }
 }

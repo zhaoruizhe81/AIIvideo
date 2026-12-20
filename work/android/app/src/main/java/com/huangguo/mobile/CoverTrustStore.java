@@ -30,8 +30,7 @@ import java.util.Map;
  * SharedPreferences 文件 {@code cover-trust}，每个源 fingerprint 一个键。
  * 用 prefs 而不是文件：「恢复出厂设置」的 {@code clearPreferences()} 遍历
  * shared_prefs 目录，新文件免登记自动清掉；静态内存层另给 reset 口子。
- * 只在主进程读写（coverData 在 coverRequests 池里），没有 RouteMemory 那种
- * 跨进程诉求，不需要 mtime 检查那套。全部方法锁类实例 —— 封面是 2 线程并发的。
+ * 只在主进程读写。封面请求并发执行，全部方法锁类实例。
  *
  * <p>时钟可注入（带 now 的包可见重载），持久化在 context == null 时自动跳过
  * —— 单测在纯 JVM 上跑，不打 Android。
@@ -79,8 +78,7 @@ final class CoverTrustStore {
     /**
      * 记一条「裸拉成功了」：C 档升 B（或给降级过的主机重新验明正身）。
      *
-     * @return 进入前观测集里有没有这台主机 —— 首次进入时调用方上报一条
-     *         {@code cover_host_trusted}，服务端据此看轮换族，不用人翻日志。
+     * @return 这台主机首次加入观测集时返回 true。
      */
     static boolean record(Context context, String fingerprint, String host) {
         if (fingerprint == null || host == null || host.length() == 0) return false;

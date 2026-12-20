@@ -1,11 +1,9 @@
 package com.huangguo.mobile;
 
 import android.util.Log;
-import com.parse.ParseUser;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.Executor;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -16,37 +14,28 @@ final class BridgeCommands {
     private final MainActivity activity;
     private final DualContentRepository repository;
     private final AppStore store;
-    private final AccountService account;
-    private final Executor requests;
     private final UpdateManager updates;
     private final UpdateInstaller installer;
 
     BridgeCommands(MainActivity activity, DualContentRepository repository, AppStore store,
-                   AccountService account, Executor requests, UpdateManager updates, UpdateInstaller installer) {
+                   UpdateManager updates, UpdateInstaller installer) {
         this.activity = activity;
         this.repository = repository;
         this.store = store;
-        this.account = account;
-        this.requests = requests;
         this.updates = updates;
         this.installer = installer;
         registerCommands();
     }
 
-    String pendingWriteOwner(String action) {
-        return "bookmark".equals(action) || "clear-history".equals(action) || "clear-bookmarks".equals(action)
-                ? store.libraryOwner() : null;
-    }
-
-    Object dispatchQueued(String action, JSONObject args, String owner) throws Exception {
-        if (owner == null) return dispatch(action, args);
-        Object result = store.writeForUser(owner, () -> dispatch(action, args));
-        syncIfSignedIn(action);
-        return result;
+    static String resolveScript(String id, Object result) {
+        String value = result == null || result instanceof JSONObject || result instanceof JSONArray
+                || result instanceof Boolean || result instanceof Number
+                ? String.valueOf(result) : JSONObject.quote(String.valueOf(result));
+        return "window.NativeCallbacks.resolve(" + JSONObject.quote(id) + "," + value + ")";
     }
 
     Object dispatch(String action, JSONObject args) throws Exception {
-        // 旧页面启动时先查询内容状态，必须在查表前固定应答。
+        // 页面启动时先查询内容状态，必须在查表前固定应答。
         if ("content-status".equals(action)) {
             return new JSONObject()
                     .put("source", "hongguo")
@@ -70,7 +59,7 @@ final class BridgeCommands {
 
     private static final java.util.Set<String> QUIET_COMMANDS =
             new java.util.HashSet<String>(java.util.Arrays.asList(
-                    "app-version", "content-status", "hot-ready", "cached"));
+                    "app-version", "cached"));
 
     private interface Command {
         Object run(JSONObject args) throws Exception;
@@ -79,7 +68,7 @@ final class BridgeCommands {
     private void registerCommands() {
         registerWindow();
         registerContent();
-        registerAccount();
+        registerLibrary();
         registerDiagnostics();
         commands.put("check-update", args -> updates.check(args.optBoolean("manual")));
         commands.put("cached-update", args -> updates.cached());
@@ -87,12 +76,6 @@ final class BridgeCommands {
             installer.download(updates);
             return true;
         });
-
-        // 旧版页面仍可能查询已经停用的热更接口。
-        commands.put("hot-ready", args -> true);
-        commands.put("apply-hot-update", args -> true);
-        commands.put("check-hot-update", args -> new JSONObject().put("enabled", false));
-        commands.put("hot-update-status", args -> new JSONObject().put("enabled", false));
     }
 
     private void registerWindow() {
@@ -117,10 +100,6 @@ final class BridgeCommands {
     }
 
     private void registerContent() {
-        commands.put("open-player", args -> {
-            args.put("source", "hongguo");
-            return true;
-        });
         commands.put("cached", args -> store.cached(args.optString("key")));
         commands.put("detail", args -> {
             String id = args.optString(Text.ATTR_ID);
@@ -132,21 +111,26 @@ final class BridgeCommands {
                 control(UserSource.PREFIX, args));
         commands.put("player", args ->
                 control(UserSource.PLAYER_PREFIX, args));
-        commands.put("proxy", args ->
-                control(UserSource.PROXY_PREFIX, args));
         commands.put("progress", args ->
                 control(UserSource.PROGRESS_PREFIX, args));
         commands.put("http", args ->
                 control(UserSource.HTTP_PREFIX, args));
         commands.put("cover", args -> repository.coverData(args.optString("url")));
-        commands.put("library", args -> store.library());
         commands.put("clear-content-cache", args -> {
             store.clearCache();
             repository.clearCovers();
             return true;
         });
-        commands.put("bookmark-state", args -> Boolean.valueOf(store.hasBookmark(args.optString(Text.ATTR_ID))));
+        commands.put("spider", this::spider);
+    }
+
+    private void registerLibrary() {
+        commands.put("library", args -> store.library());
+        commands.put("library-delete", args -> store.deleteLibraryItems(args));
+        commands.put("episode-progress", args -> store.episodeProgress(args.optString(Text.ATTR_ID)));
+        commands.put("bookmark-state", args -> store.hasBookmark(args.optString(Text.ATTR_ID)));
         commands.put("get-progress", args -> store.getProgress(args.optString(Text.ATTR_ID), args.optInt("episode", 1)));
+        commands.put("get-latest-progress", args -> store.latestProgress(args.optString(Text.ATTR_ID)));
         commands.put("bookmark", args -> store.toggleBookmark(args));
         commands.put("clear-history", args -> {
             store.clearHistory();
@@ -156,35 +140,23 @@ final class BridgeCommands {
             store.clearBookmarks();
             return true;
         });
-        commands.put("spider", this::spider);
-    }
-
-    private void syncIfSignedIn(String action) {
-        if (ParseUser.getCurrentUser() == null) return;
-        requests.execute(() -> {
-            try {
-                account.sync();
-            } catch (Exception error) {
-                UserSource.log(action + " 后同步失败：" + AiiHttp.describe(error));
-            }
+        commands.put("like", args -> store.toggleLike(args));
+        commands.put("like-state", args -> store.hasLike(args.optString(Text.ATTR_ID)));
+        commands.put("clear-likes", args -> {
+            store.clearLikes();
+            return true;
         });
-    }
-
-    private void registerAccount() {
-        commands.put("account", args -> account.profile());
-        commands.put("logout", args -> {
-            account.logout();
-            return account.profile();
+        commands.put("search-history", args -> store.searchHistory());
+        commands.put("migrate-search", args -> {
+            store.migrateSearch(args.getJSONArray("items"));
+            return true;
         });
-        commands.put("change-password", args -> account.changePassword(args.optString("oldPassword"), args.optString("newPassword")));
-        commands.put("register", args -> account.register(args.optString("username"), args.optString("password")));
-        commands.put("sync", args -> account.sync());
-        commands.put("login", args -> account.login(args.optString("username"), args.optString("password")));
-        commands.put("choose-avatar", args -> {
-            if (ParseUser.getCurrentUser() == null) {
-                throw new IllegalStateException("请先登录");
-            }
-            activity.runOnUiThread(activity::pickAvatar);
+        commands.put("save-search", args -> {
+            store.saveSearch(args.getString("query"));
+            return true;
+        });
+        commands.put("clear-search", args -> {
+            store.clearSearch();
             return true;
         });
     }
@@ -205,14 +177,14 @@ final class BridgeCommands {
             String mode = args.optString("mode");
             if ("crash".equals(mode)) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                    throw new IllegalStateException("diag: 手动触发的崩溃（验证上报链路，不是 bug）");
+                    throw new IllegalStateException("diag: 手动触发的崩溃（验证本地日志）");
                 });
                 return new JSONObject().put("ok", true).put("note", "主线程即将崩溃");
             }
             // 异步触发才能让页面的全局错误钩子捕获异常。
             if ("js".equals(mode) || "rejection".equals(mode)) {
                 final String script = "js".equals(mode)
-                        ? "setTimeout(function(){throw new Error('diag: 手动触发的 JS 异常（验证上报链路，不是 bug）')},0)"
+                        ? "setTimeout(function(){throw new Error('diag: 手动触发的 JS 异常（验证本地日志）')},0)"
                         : "Promise.reject(new Error('diag: 手动造一个未处理 rejection（不是 bug）'))";
                 if (!activity.postScript(script)) {
                     return new JSONObject().put("ok", false).put("note", "webView 还没起来");
@@ -220,7 +192,7 @@ final class BridgeCommands {
                 return new JSONObject().put("ok", true).put("note",
                         "js".equals(mode) ? "主线程 setTimeout 里抛一个" : "一个没人 catch 的 Promise");
             }
-            return Report.state();
+            throw new IllegalArgumentException("未知诊断模式");
         });
     }
 

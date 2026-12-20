@@ -1,12 +1,12 @@
 package com.huangguo.mobile;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class BridgeCommandsTest {
-    // 兼容指令必须可以在没有内容服务、账号和窗口的情况下独立应答。
-    private final BridgeCommands commands = new BridgeCommands(null, null, null, null, null, null, null);
+    private final BridgeCommands commands = new BridgeCommands(null, null, null, null, null);
 
     @Test public void contentStatusIsPublicWithoutServices() throws Exception {
         JSONObject status = (JSONObject) commands.dispatch("content-status", new JSONObject());
@@ -15,16 +15,20 @@ public class BridgeCommandsTest {
         assertFalse(status.getBoolean("needsAgeConfirmation"));
     }
 
-    @Test public void legacyAndUnknownActionsHaveDistinctResponses() throws Exception {
-        JSONObject args = new JSONObject();
-        assertEquals(true, commands.dispatch("hot-ready", args));
-        assertEquals(true, commands.dispatch("apply-hot-update", args));
-        assertFalse(((JSONObject) commands.dispatch("check-hot-update", args)).getBoolean("enabled"));
-        assertFalse(((JSONObject) commands.dispatch("hot-update-status", args)).getBoolean("enabled"));
-        assertEquals(true, commands.dispatch("open-player", args));
-        assertEquals("hongguo", args.getString("source"));
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> commands.dispatch("unknown", args));
-        assertEquals("未知请求", error.getMessage());
+    @Test public void removedActionsRejectInsteadOfReportingSuccess() {
+        for (String action : new String[]{"hot-ready", "apply-hot-update", "check-hot-update", "hot-update-status",
+                "open-player", "proxy", "speed-test", "login", "logout", "register", "account", "change-password",
+                "choose-avatar", "sync", "unknown"}) {
+            IllegalArgumentException error = assertThrows(action, IllegalArgumentException.class,
+                    () -> commands.dispatch(action, new JSONObject()));
+            assertEquals("未知请求", error.getMessage());
+        }
+    }
+
+    @Test public void callbacksPreserveArrayAndBooleanTypesAndEscapeStrings() {
+        assertEquals("window.NativeCallbacks.resolve(\"a\\\"b\",[\"一\\n二\"])",
+                BridgeCommands.resolveScript("a\"b", new JSONArray().put("一\n二")));
+        assertEquals("window.NativeCallbacks.resolve(\"id\",false)", BridgeCommands.resolveScript("id", false));
+        assertEquals("window.NativeCallbacks.resolve(\"id\",\"false\")", BridgeCommands.resolveScript("id", "false"));
     }
 }

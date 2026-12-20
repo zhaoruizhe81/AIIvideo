@@ -73,12 +73,10 @@ function dropCache(key) { try { localStorage.removeItem(cacheKeyOf(key)); } catc
 // 清空全部前端内容缓存（设置页的「清理内容缓存」要连这边一起清，
 // 否则清完 Java 侧的 cache:*，前端这份还会把旧内容继续画出来）。
 function clearContentCache() {
-  try {
-    const names = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const name = localStorage.key(index);
-      if (name && name.startsWith(CACHE_PREFIX)) names.push(name);
-    }
-    names.forEach(name => localStorage.removeItem(name));
-  } catch (error) {}
+  const names = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const name = localStorage.key(index);
+    if (name && name.startsWith(CACHE_PREFIX)) names.push(name);
+  }
+  names.forEach(name => localStorage.removeItem(name));
 }

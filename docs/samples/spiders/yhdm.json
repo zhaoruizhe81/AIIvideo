@@ -121,11 +121,5 @@
     "allowedHosts": [
       "yhdm.one"
     ]
-  },
-  "net": {
-    "proxy": [
-      "yhdm.one"
-    ],
-    "_why": "只有站点入口走代理。播放 CDN 九成在境内，全走代理反而 403/TLS 被掐（2026-10-18 真机）。"
   }
 }

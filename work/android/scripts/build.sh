@@ -6,7 +6,7 @@
 #   ./scripts/build.sh debug      出 debug APK
 #   ./scripts/build.sh check      只验编译 + 资源 + assets，秒级
 #   ./scripts/build.sh test       跑单元测试 + 前端降级自检 + JS 钩子，秒级
-#   ./scripts/build.sh jscheck    转译后检查错误钩子、收藏和更新状态
+#   ./scripts/build.sh jscheck    转译后检查错误钩子、页面交互和更新状态
 #   ./scripts/build.sh install    构建 → 装真机 → 冷启动 → 截图
 #   ./scripts/build.sh verify     清空后从零构建，并断言 APK 内容
 #
@@ -102,8 +102,17 @@ cmd_jscheck() {
   [ -f "$WEB_DIR/js-errors.js" ] || cmd_webassets
   node scripts/js-errors-check.js --file "$WEB_DIR/js-errors.js" --html "$WEB_DIR/app.html"
   node scripts/bookmark-check.js "$WEB_DIR"
+  node scripts/resume-check.js "$WEB_DIR"
+  node scripts/detail-check.js "$WEB_DIR"
+  node scripts/library-check.js "$WEB_DIR"
+  node scripts/settings-local-check.js "$WEB_DIR"
+  node scripts/setup-check.js "$WEB_DIR"
+  node scripts/source-file-check.js "$WEB_DIR"
+  node scripts/motion-check.js "$WEB_DIR"
+  node scripts/cover-check.js "$WEB_DIR"
+  node scripts/page-cache-check.js "$WEB_DIR"
   node scripts/app-update-check.js "$WEB_DIR/app-update.js"
-  ok "错误钩子、收藏和更新回归通过"
+  ok "错误钩子、页面交互和更新回归通过"
 }
 
 cmd_install() {

@@ -1,0 +1,223 @@
+package com.huangguo.mobile;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 28, manifest = Config.NONE)
+public class AppStoreLibraryTest {
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private Context context;
+    private AppStore store;
+    private SharedPreferences prefs;
+
+    private interface Scenario { void run() throws Exception; }
+
+    private void background(Scenario scenario) throws Exception {
+        worker.submit(() -> {
+            scenario.run();
+            return null;
+        }).get();
+    }
+
+    @Before public void setUp() throws Exception {
+        context = RuntimeEnvironment.getApplication();
+        prefs = context.getSharedPreferences("dual-data-hongguo", 0);
+        prefs.edit().clear().commit();
+        store = new AppStore(context);
+        background(() -> {
+            LibraryDatabase.get(context).clearAllTables();
+            source("a");
+        });
+    }
+
+    @After public void tearDown() { worker.shutdownNow(); }
+
+    private void source(String name) throws Exception {
+        SourceConfig.save(context, new JSONObject().put("web", new JSONObject().put("spider", name)));
+    }
+
+    private static JSONObject item(String id) throws Exception {
+        return new JSONObject().put("id", id).put("title", "标题").put("cover", "封面");
+    }
+
+    private static JSONObject progress(String id, int episode, long position) throws Exception {
+        return item(id).put("episode", episode).put("position", position).put("duration", 20000);
+    }
+
+    @Test public void 缓存独立且主线程禁止访问片单() throws Exception {
+        store.saveCache("home", item("cache"));
+        assertEquals("cache", store.cached("home").getJSONObject("data").getString("id"));
+        assertThrows(IllegalStateException.class, store::library);
+        store.clearCache();
+        assertNull(store.cached("home"));
+    }
+
+    @Test public void 无源浏览不提前迁移旧记录() throws Exception {
+        background(() -> {
+            SourceConfig.clear(context);
+            prefs.edit().putString("bookmarks", new JSONObject().put("old", item("old")).toString()).commit();
+            assertEquals(0, store.library().getJSONArray("bookmarks").length());
+            source("first");
+            assertTrue(store.hasBookmark("old"));
+            source("next");
+            assertFalse(store.hasBookmark("old"));
+        });
+    }
+
+    @Test public void 迁移只合并匿名和当前用户且同刻删除优先() throws Exception {
+        background(() -> {
+            String other = new JSONObject().put("other", item("other")).toString();
+            prefs.edit().putString("activeUserId", "A")
+                    .putString("bookmarks", new JSONObject().put("old", item("old").put("addedAt", 8))
+                            .put("anon", item("anon").put("addedAt", 10)).toString())
+                    .putString("user:A:bookmarkDeleted", "{\"old\":8}")
+                    .putString("user:A:bookmarks", new JSONObject().put("active", item("active").put("addedAt", 9)).toString())
+                    .putString("user:B:bookmarks", other)
+                    .putString("historyDeleted", "{\"s\":12}")
+                    .putString("user:A:progress", new JSONObject().put("s:1", progress("s", 1, 9999).put("updatedAt", 11))
+                            .put("s:2", progress("s", 2, 8000).put("updatedAt", 13))
+                            .put("b:1", progress("b", 1, 6000).put("source", "hgsrc:spider|b").put("updatedAt", 9)).toString())
+                    .commit();
+            assertEquals(2, store.library().getJSONArray("bookmarks").length());
+            assertTrue(store.hasBookmark("anon"));
+            assertTrue(store.hasBookmark("active"));
+            assertFalse(store.hasBookmark("old"));
+            assertFalse(store.hasBookmark("other"));
+            assertEquals(other, prefs.getString("user:B:bookmarks", ""));
+            assertNull(store.getProgress("s", 1));
+            assertEquals(8000, store.getProgress("s", 2).getLong("position"));
+            assertNull(store.latestProgress("b"));
+            store.clearBookmarks();
+            assertFalse(new AppStore(context).hasBookmark("anon"));
+            source("b");
+            assertEquals(6000, store.latestProgress("b").getLong("position"));
+        });
+    }
+
+    @Test public void 换源隔离字符串编号并按集显示有效历史() throws Exception {
+        background(() -> {
+            String id = "00:剧-23";
+            assertTrue(store.toggleBookmark(item(id)));
+            assertTrue(store.toggleLike(item(id)));
+            store.recordProgress(progress(id, 1, 25000));
+            store.recordProgress(progress(id, 2, 5000));
+            assertEquals(20000, store.getProgress(id, 1).getLong("position"));
+            assertEquals(2, store.latestProgress(id).getInt("episode"));
+            assertEquals(1, store.library().getJSONArray("progress").getJSONObject(0).getInt("episode"));
+            source("b");
+            assertFalse(store.hasBookmark(id));
+            assertFalse(store.hasLike(id));
+            assertNull(store.latestProgress(id));
+            store.recordProgress(progress(id, 1, 0).put("completed", true));
+            assertEquals(1, store.library().getJSONArray("progress").length());
+            store.recordProgress(progress(id, 2, 6600).put("source", "hgsrc:spider|a"));
+            store.clearHistory();
+            store.clearLikes();
+            source("a");
+            assertEquals(6600, store.getProgress(id, 2).getLong("position"));
+            assertEquals(id, store.library().getJSONArray("likes").getJSONObject(0).getString("id"));
+            assertFalse(store.toggleLike(item(id)));
+            assertTrue(store.hasBookmark(id));
+            for (int i = 0; i < 50; i++) store.recordProgress(progress("v" + i, 1, 8000));
+            assertEquals(50, store.library().getJSONArray("progress").length());
+            assertNull(store.latestProgress(id));
+        });
+    }
+
+    @Test public void 搜索迁移去重限量且重置不复活() throws Exception {
+        background(() -> {
+            JSONArray old = new JSONArray().put("  abc ").put("ABC").put("剧");
+            assertEquals("[\"abc\",\"剧\"]", store.migrateSearch(old).toString());
+            store.saveSearch("AbC");
+            assertEquals("[\"AbC\",\"剧\"]", store.searchHistory().toString());
+            store.clearSearch();
+            assertEquals(0, store.migrateSearch(old).length());
+            for (int i = 0; i < 22; i++) store.saveSearch("词" + i);
+            assertEquals(20, store.searchHistory().length());
+            assertEquals("词21", store.searchHistory().getString(0));
+            store.toggleLike(item("a"));
+            source("b");
+            assertEquals(0, store.searchHistory().length());
+            store.toggleBookmark(item("b"));
+            prefs.edit().putString("user:B:bookmarks", "{}").commit();
+            AppStore.resetAll(context);
+            assertTrue(prefs.getAll().isEmpty());
+            prefs.edit().putString("bookmarks", new JSONObject().put("ghost", item("ghost")).toString()).commit();
+            AppStore fresh = new AppStore(context);
+            assertEquals(0, fresh.migrateSearch(old).length());
+            assertEquals(0, fresh.exportData().getJSONArray("bookmarks").length());
+            assertEquals(0, fresh.exportData().getJSONArray("likes").length());
+            assertEquals(0, fresh.exportData().getJSONArray("searchHistory").length());
+        });
+    }
+
+    @Test public void 备份跨源逐集合并保留较新值并整批校验() throws Exception {
+        background(() -> {
+            store.toggleBookmark(item("a"));
+            store.recordProgress(progress("x", 1, 100));
+            store.recordProgress(progress("x", 2, 5500));
+            source("b");
+            store.toggleLike(item("a"));
+            store.saveSearch("关键词");
+            JSONObject backup = new JSONObject(store.exportData().toString());
+            AppStore.resetAll(context);
+            JSONObject invalid = new JSONObject(backup.toString());
+            invalid.getJSONArray("searchHistory").getJSONObject(0).put("updatedAt", "1");
+            assertThrows(IllegalArgumentException.class, () -> store.importData(invalid));
+            assertEquals(0, store.exportData().getJSONArray("bookmarks").length());
+            assertThrows(IllegalArgumentException.class, () -> store.importData(new JSONObject(backup.toString()).put("version", 2)));
+            JSONObject result = store.importData(backup);
+            assertEquals(5, result.getInt("imported"));
+            assertEquals(5, result.getInt("added"));
+            assertEquals(0, result.getInt("updated"));
+            assertEquals(0, result.getInt("skipped"));
+            assertTrue(store.hasLike("a"));
+            assertEquals("关键词", store.searchHistory().getString(0));
+            source("a");
+            assertTrue(store.hasBookmark("a"));
+            assertEquals(100, store.getProgress("x", 1).getLong("position"));
+            store.recordProgress(progress("x", 2, 9000));
+            assertEquals(5, store.importData(backup).getInt("skipped"));
+            JSONObject search = backup.getJSONArray("searchHistory").getJSONObject(0);
+            search.put("updatedAt", search.getLong("updatedAt") + 1);
+            JSONObject newer = store.importData(backup);
+            assertEquals(1, newer.getInt("updated"));
+            assertEquals(4, newer.getInt("skipped"));
+            assertEquals(9000, store.getProgress("x", 2).getLong("position"));
+        });
+    }
+
+    @Test public void 事务中途写入失败后整批回滚并可重试() throws Exception {
+        background(() -> {
+            store.toggleBookmark(item("a"));
+            store.saveSearch("最后写入");
+            JSONObject backup = store.exportData();
+            AppStore.resetAll(context);
+            androidx.sqlite.db.SupportSQLiteDatabase db = LibraryDatabase.get(context).getOpenHelper().getWritableDatabase();
+            db.execSQL("CREATE TRIGGER fail_search BEFORE INSERT ON searches BEGIN SELECT RAISE(ABORT, 'fail_search'); END");
+            try {
+                assertThrows(android.database.sqlite.SQLiteException.class, () -> store.importData(backup));
+                assertFalse(store.hasBookmark("a"));
+            } finally {
+                db.execSQL("DROP TRIGGER fail_search");
+            }
+            assertEquals(2, store.importData(backup).getInt("imported"));
+        });
+    }
+}

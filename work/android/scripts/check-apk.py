@@ -30,7 +30,6 @@ REQUIRED = [
     "assets/app-settings.js",
     "assets/app-update.js",
     "assets/source-market.js",
-    "assets/proxy-panel.js",
     # 未捕获异常的钩子。漏了它页面照常跑、一个字都不报错，只是所有 JS 异常
     # 从此静默消失 —— 而「静默消失」正是 2.0.22 花一整版去修的那类故障。
     # app.html 里那条 <script src> 的对账已经能覆盖，这里再显式钉一条。
@@ -110,6 +109,12 @@ def main():
     assets = [n for n in names if n.startswith("assets/")]
 
     problems = []
+    for name in names:
+        if name.endswith('/libgojni.so') or name in {
+            'assets/proxy-panel.js', 'assets/free-nodes.json', 'assets/geoip.dat',
+            'assets/geosite.dat', 'assets/ip-country.bin',
+        }:
+            problems.append(f"退役代理资源仍在包内：{name}")
     if not dex:
         problems.append("没有 dex —— 包是空的？")
     if not so:
@@ -124,11 +129,11 @@ def main():
     #
     # 这是拆 app.js 之后最容易犯的错：新写一个分片、在 app.html 里挂上、忘了
     # 把它加进 REQUIRED —— 或者反过来。两种都会编译通过、启动正常，坏的是某个
-    # 二级页面里的一整块（点进「网络代理」白屏，控制台 ReferenceError）。
+    # 二级页面里的一整块（点进「我的」白屏，控制台 ReferenceError）。
     # 这里直接读包里那份 app.html，把 src 抽出来逐个对账，一次把两种情况都堵住。
     import re
     html = z.read("assets/app.html").decode("utf-8", "replace")
-    for src in re.findall(r'<script[^>]+src="([^"]+)"', html):
+    for src in re.findall(r'<(?:script[^>]+src|link[^>]+rel="stylesheet"[^>]+href)="([^"]+)"', html):
         if not src.startswith(("http:", "https:", "//")):
             if "assets/" + src not in names:
                 problems.append(f"app.html 引用了不存在的 assets/{src}")

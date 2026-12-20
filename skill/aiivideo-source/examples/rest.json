@@ -1,0 +1,26 @@
+{
+  "origin": "https://example.org",
+  "cover": { "mode": "plain", "allowedHosts": ["example.org"] },
+  "web": {
+    "categories": { "nature": 7 },
+    "firstPageSize": 12,
+    "pageSize": 12,
+    "paths": {
+      "home": "/catalog/home",
+      "category": "/catalog?type={cateId}&page={page}&limit={size}",
+      "search": "/search?q={keyword}&page={page}&limit={size}",
+      "detail": "/films/{id}",
+      "episode": "/films/{id}/episodes/{episode}"
+    },
+    "fields": {
+      "id": ["code"], "title": ["name"], "cover": ["poster"],
+      "episodeNumber": ["number"], "source": ["stream"]
+    },
+    "shapes": {
+      "envelope": "",
+      "home": { "featured": "picks", "latest": "recent" },
+      "list": { "items": "rows", "page": "page", "pages": { "div": ["total", "$pageSize"] } },
+      "detail": { "root": "film", "episodes": "parts" }
+    }
+  }
+}

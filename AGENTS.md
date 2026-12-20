@@ -5,13 +5,15 @@
 
 ## Android 构建与验证
 
+制作、修复或打包 AIIvideo 内容源时，先读项目内的 [aiivideo-source](skill/aiivideo-source/SKILL.md)，按其中的验证步骤区分离线断言和实际播放。
+
 在 `work/android/` 运行下列命令。使用 JDK 17、Android SDK 36、Python 3 和 Node.js。`build.sh` 会检查 `local.properties` 是否存在，需在其中写 `sdk.dir=<SDK 绝对路径>`，只设 `ANDROID_HOME` 过不了脚本检查。
 
 ```bash
 ./scripts/build.sh check                           # 编译 Java、处理资源、合并 assets
-./scripts/build.sh jscheck                         # 转译、ES2017 解析、错误钩子、收藏和更新回归
+./scripts/build.sh jscheck                         # 转译、ES2017 解析、错误钩子、页面交互和更新回归
 ./scripts/build.sh test                            # 强制重跑 JVM 单测，再做前端检查
-./gradlew :app:testDebugUnitTest --tests '*NetRouteTest'
+./gradlew :app:testDebugUnitTest --tests '*Library*Test'
 node scripts/spider-all-check.js --only yhdm --verbose  # 去掉 --only yhdm 跑全部源
 ./scripts/build.sh verify                          # 删除 app/build 和 .gradle，重测、打 release 包并检查 APK
 ```
@@ -24,8 +26,8 @@ node scripts/spider-all-check.js --only yhdm --verbose  # 去掉 --only yhdm 跑
 
 - 前端入口在 `work/android/app/src/main/assets/app.html`。`genWebConfig` 从 `site-default.json` 生成同目录的 `site-web.js`，随后 `transpileAssets` 转译到 `app/build/generated/assets/webview/`。APK 只打包后者，别手改产物或把源码目录再加进 `sourceSets`。
 - `MainActivity.java` 内部类 `Bridge` 暴露 `AndroidHost.request(id, action, json)`。新指令加到 `BridgeCommands.registerCommands()`，线程调度归 `BridgeQueue`，保留 `dispatch()` 查表前对 `content-status` 的兼容应答。
-- 后端地址集中在 `Endpoints.java`。接口与封面走 `AiiHttp`，播放中继走 `VlcRelay`，共用 `Outbound` 请求头与 `NetRoute` 路由。源声明的 `net.proxy` 优先，空数组表示全部直连。未声明时才看 `DirectHosts` 和全局开关。详见 `docs/出站请求的两条通道.md`。
-- `server/admin/web` 的 `dev.devapp:app` 只模拟部分账号查询，配置编辑仍会写文件。按 `server/admin/README.md` 给 `CFG_DIR`、`DATA_DIR` 指定本地副本。
+- APK 更新地址集中在 `Endpoints.java`。接口与封面走 `AiiHttp`，播放中继走 `VlcRelay`，共用 `Outbound` 请求头和系统网络。详见 `docs/出站请求的两条通道.md`。
+- 片单、逐集进度和搜索记录经 `AppStore` 存入 Room SQLite，按源身份隔离。保留字符串视频 ID，数据库操作放在后台。备份格式和旧数据迁移见 `LibraryData`。
 
 ## 发版
 

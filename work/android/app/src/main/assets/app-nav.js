@@ -92,21 +92,26 @@ function setCategoryBusy(on) {
   if (bar) bar.classList.remove('visible');
 }
 
-function bindDockPressFeedback() {
-  const dock = document.getElementById('dock');
-  if (!dock) return;
-  dock.addEventListener('pointerdown', event => {
-    const button = event.target.closest('[data-nav]');
-    if (!button) return;
-    dock.querySelectorAll('[data-nav]').forEach(other =>
-      other.classList.toggle('active', other.dataset.nav === button.dataset.nav));
-  }, { passive: true });
-}
-
 async function goHome() {
   const token = ++routeToken;
   stopBannerAuto();
   setRoute('home'); state.tab = 'home'; setNav('home');
+  if (window.HGSetup?.unconfigured) {
+    // 无源时不读旧目录、不发首页请求，也不启动失败重试。
+    if (!content.querySelector('.source-welcome')) content.innerHTML = `<section class="home-page source-welcome" aria-labelledby="welcome-title">
+      <svg viewBox="0 0 96 82" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round">
+        <rect x="13" y="15" width="68" height="49" rx="10" transform="rotate(-10 47 40)" fill="var(--accent)"/>
+        <rect x="17" y="23" width="69" height="50" rx="10" fill="var(--bg)"/><path d="M46 38v20l16-10z" fill="currentColor"/>
+      </svg>
+      <h1 id="welcome-title">添加你的片库</h1>
+      <p>添加可信的内容源后，<br>就能在这里浏览和播放影片。</p>
+      <button type="button" data-source-file="scan">扫码添加（含相册）</button>
+      <button type="button" data-source-file="import">导入 .aiisource 文件</button>
+      <button type="button" data-add-source>填写地址或恢复记录</button>
+      <small>稍后也可在「我的 → 设置 → 内容源」添加</small>
+    </section>`;
+    return;
+  }
   // 三级兜底，顺序不能反：内存 → localStorage → 骨架屏。
   // localStorage 是同步读的，冷启动第一帧就有内容，不用等网络也不用等桥。
   let cachedHome = null;
@@ -255,6 +260,7 @@ async function goTag(slug, label) {
 async function goTagQuery(query) {
   const name = query.replace(/^[#＃]\s*/, '').trim();
   if (!name) { goTags(); return; }
+  recordSearchHistory('#' + name);
   let tags = asArray(state.tags?.items);
   if (!tags.length) {
     const cached = readCache('tags');
@@ -333,8 +339,8 @@ async function loadMoreListing() {
     listing.nextPage = page.items?.length && page.nextPage > pageNumber ? page.nextPage : null;
     const grid = content.querySelector('.listing-grid');
     if (grid && added.length) {
-      grid.insertAdjacentHTML('beforeend', added.map(itemCard).join(''));
-      const images = [...grid.querySelectorAll('img[data-cover]')].slice(-added.length);
+      const images = [];
+      appendFilmCards(grid, added, images);
       cover.hydrateList(images, 8);
     }
     const count = content.querySelector('.listing-page > p');
@@ -443,37 +449,28 @@ async function goLibrary(tab = 'history') {
   if (state.route === 'home') rememberScreen();
   state.libraryTab = tab;
   setRoute('library'); state.tab = 'library'; setNav('library');
-  // 观看记录和收藏都是本地数据，手上已经有的先画出来。
-  // 桥调用统一排在 4 个线程的池子里，而真机上网络请求要 25 秒才超时 ——
-  // 池子被慢请求占满时这里就得排队，干等骨架屏就成了「点我的要加载很久」。
+  // 先标记读取中，旧快照可以浏览，等本机数据确认后再开放删除。
+  const pending = loadLibrary();
   if (state.library) renderLibrary(); else renderSkeleton();
   setNav('library', true);
   try {
-    if (!await loadLibrary() || token !== routeToken || state.route !== 'library') return;
+    if (!await pending || token !== routeToken || state.route !== 'library') return;
     renderLibrary();
   } catch (error) {
-    if (token === routeToken && state.route === 'library' && !state.library) renderError(error, 'library');
+    if (token === routeToken && state.route === 'library') renderLibrary();
+    else if (state.route === 'settings') renderSettingsKeepScroll();
   }
 }
 
 function goSettings() {
+  if (state.route === 'settings') return;
   state.settingsReturn = captureScreen();
+  ++routeToken;
   setRoute('settings'); state.tab = 'library'; setNav('library');
   renderSettings();
-  // 设置页上那几个胶囊（已连接 / 硬解 / 已启用）是**读出来的事实**，不是偏好。
-  // 只靠启动时那一次，用户从代理页连上节点再退回来，胶囊还写着「未启动」。
-  // 这里补一次静默刷新：两个都不联网，几毫秒回来，回来才重画。
-  bootProxyCore(true).catch(() => {});
-  nativePlayerInfo().then(() => { if (state.route === 'settings') renderSettingsKeepScroll(); }).catch(() => {});
-  refreshSources().then(() => { if (state.route === 'settings') renderSettingsKeepScroll(); }).catch(() => {});
-}
-
-function goAccountManagement() {
-  if (state.route === 'account-management') return;
-  if (state.route !== 'settings') goSettings();
-  state.accountReturn = captureScreen();
-  setRoute('account-management');
-  renderAccountManagement();
+  // 本机数据页打开时才读片单。设置首页只依赖播放器和源信息。
+  nativePlayerInfo().then(scheduleSettingsRefresh).catch(() => {});
+  refreshSources().then(scheduleSettingsRefresh).catch(() => {});
 }
 
 async function goSearch(query) {
@@ -486,13 +483,13 @@ async function goSearch(query) {
   recordSearchHistory(state.query);
   state.searchPending = true; state.searchError = '';
   scroll.scrollTop = 0;
-  renderSearchLoading();
   let timeout;
   const refreshing = api('search', { query: state.query });
   refreshing.catch(() => {});
   // 同步读缓存：上一次搜同一个词的记录先顶上，不用等接口。
   const cachedSearch = readCache(`search:${state.query}`);
   if (cachedSearch?.data) { state.search = cachedSearch.data; renderSearch(); }
+  else renderSearchLoading();
   try {
     const fresh = await Promise.race([refreshing, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error('搜索连接超时，请重试')), 25000);
@@ -519,7 +516,7 @@ async function goSearch(query) {
 function sourceItem(id) {
   // 不用 flatMap：那是 Chrome 69。这条链上最低要照顾到 Chrome 58 ——
   // 详情页从列表回推标题就靠它，整句解析失败的话详情页直接白屏。
-  const candidates = [state.listing?.items, state.home?.featured, state.home?.homepageRecommend, state.home?.homepageNewest, state.home?.recommend?.items, state.home?.newest?.items, state.category?.items, state.search?.items, state.library?.bookmarks, state.library?.progress]
+  const candidates = [state.listing?.items, state.home?.featured, state.home?.homepageRecommend, state.home?.homepageNewest, state.home?.recommend?.items, state.home?.newest?.items, state.category?.items, state.search?.items, state.library?.bookmarks, state.library?.likes, state.library?.progress]
     .reduce((all, group) => all.concat(asArray(group)), []);
   // id 一律按字符串比：调用点传进来的是 dataset（恒为字符串），而 REST 适配层
   // 的 item.id 可能还是数值，严格相等会永远 miss，标题退化成「剧集 N」兜底。
@@ -544,12 +541,26 @@ async function goDetail(id, trigger) {
   // 严格相等会让「详情页原位重试」对数值 id 永远不命中。
   if (state.route === 'detail' && String(state.sourceItem?.id ?? '') === String(id)) {
     // 原位重试，保留来源卡片和返回目标。
-    state.bookmarked = bookmarkState(id);
-    readBookmark(id);
-    state.detailLoading = true; renderDetail();
     const token = ++routeToken;
-    try { const fresh = await fetchDetail(id); if (token === routeToken) { state.detail = fresh; state.detailLoading = false; renderDetail(); } }
-    catch (error) { if (token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); } }
+    const source = window.HG_SOURCE_KEY;
+    const usable = detailEpisodes().length > 0;
+    state.detailProgressRequest = null;
+    initDetailMarks(id);
+    readDetailMarks(id);
+    if (!usable) { state.detailLoading = true; renderDetail(); }
+    try {
+      const fresh = await fetchDetail(id);
+      if (!currentDetail(id, token, source)) return;
+      state.detail = fresh;
+      state.detailLoading = false;
+      if (detailEpisodes().length) readDetailProgress(id);
+      renderDetail();
+    } catch (error) {
+      if (!currentDetail(id, token, source)) return;
+      state.detailLoading = false;
+      if (!usable) renderError(error, 'detail');
+      else toast('详情刷新失败，保留上次内容', true);
+    }
     return;
   }
   const token = ++routeToken;
@@ -572,11 +583,11 @@ async function goDetail(id, trigger) {
     while (content.firstChild) content.removeChild(content.firstChild);
     state.route = 'detail';
   }
-  rememberScreen();
+  const savedPage = rememberScreen();
   state.previous = {
     route: state.route, tab: state.tab, sub: subIndex(state.tab), query: state.query,
-    scrollTop: scroll.scrollTop, compactHeld: state.compactHeld,
-    horizontalScroll: [...content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll')].map(row => row.scrollLeft),
+    scrollTop: savedPage?.scrollTop || 0, compactHeld: state.compactHeld,
+    horizontalScroll: savedPage?.horizontalScroll || [],
     pageNode: content.firstElementChild
   };
   if (state.route === 'listing' && state.listing) state.listing.refreshing = false;
@@ -588,7 +599,11 @@ async function goDetail(id, trigger) {
   const candidates = state.route === 'category' ? asArray(state.category?.items) : state.route === 'search' ? asArray(state.search?.items) : state.route === 'listing' ? asArray(state.listing?.items) :
     [...asArray(state.home?.recommend?.items), ...asArray(state.home?.newest?.items)];
   state.sourceQueue = aiGroup ? candidates.filter(item => item.category === state.sourceGroup) : [];
-  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = bookmarkState(id);
+  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; initDetailMarks(id);
+  state.playerDetail = null;
+  state.detailProgressRequest = null;
+  const previousProgress = asArray(state.library?.progress).find(item => String(item.id) === String(id) && sameSource(item));
+  state.detailProgress = new Map(previousProgress ? [[Number(previousProgress.episode), previousProgress]] : []);
   scroll.scrollTop = 0;
   updateCompact();
   renderDetail();
@@ -608,36 +623,49 @@ async function goDetail(id, trigger) {
   // 任何要重建详情 DOM 的渲染都排到 onOpened（动画落定）之后 —— 动画中途的
   // innerHTML 重建 + 封面 hydrate 就是「点一下直接变大」那个掉帧的来源。
   // 没有过渡动画（重试、无卡片入口）时 detailCard 为空，渲染照旧立即执行。
-  const queueDetailRender = render => {
+  const queueDetailRender = draw => {
+    const render = () => { if (token === routeToken && state.route === 'detail') draw(); };
     if (!detailCard || detailCard.phase === 'opened' || detailCard.phase === 'closed') { render(); return; }
     const previous = detailCard.onOpened;
     detailCard.onOpened = () => { if (typeof previous === 'function') previous(); render(); };
   };
-  let hasDetailData = Boolean(cached?.data);
+  const hasDetailData = Boolean(cached?.data);
+  const cachedEpisodes = detailEpisodes(cached?.data || null);
   // 有缓存就先渲染缓存，不等网络 —— 即便这次点击带了过渡动画。
   // 缓存渲染顶掉的只是首屏那一份列表数据，数据回来后「内容没变就不重建」
   // 的判断会挡住第二次白做（见下面 changed）。
-  if (hasDetailData) { state.detail = cached.data; state.detailLoading = false; queueDetailRender(() => renderDetail()); }
-  readBookmark(id, queueDetailRender);
+  if (hasDetailData) {
+    state.detail = cached.data;
+    state.detailLoading = false;
+    if (cachedEpisodes.length) readDetailProgress(id, queueDetailRender);
+    queueDetailRender(() => renderDetail());
+  }
+  readDetailMarks(id, queueDetailRender);
   try {
     const fresh = await refreshing;
-    if (token === routeToken) {
+    if (token === routeToken && state.route === 'detail') {
       // 只有「内容真的变了」才重建整页 DOM。
       //
       // 卡片点进去时先用手上那份（列表里的 title/cover）渲染了一屏，数据回来后
       // 原来无条件 renderDetail() —— 又是几十个节点的 innerHTML 重建 + 封面 hydrate，
       // 正好落在动画结束那几百毫秒里。多数时候标题封面是一样的，这一次重建纯属白做。
-      const changed = !state.detail
+      const episodes = detailEpisodes(fresh);
+      const changed = !hasDetailData
         || state.detail.title !== fresh.title
         || state.detail.cover !== fresh.cover
         || state.detail.description !== fresh.description
-        || asArray(state.detail.episodes).length !== asArray(fresh.episodes).length;
+        || state.detail.score !== fresh.score || state.detail.episodeLabel !== fresh.episodeLabel
+        || cachedEpisodes.join(',') !== episodes.join(',');
       state.detail = fresh;
       state.detailLoading = false;
+      if (!cachedEpisodes.length && episodes.length) readDetailProgress(id, queueDetailRender);
       if (changed) queueDetailRender(() => renderDetail());
     }
   } catch (error) {
-    if (!hasDetailData && token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); }
+    if (!hasDetailData && token === routeToken && state.route === 'detail') {
+      state.detailLoading = false;
+      queueDetailRender(() => renderError(error, 'detail'));
+    }
   }
 }
 
@@ -645,13 +673,11 @@ function returnFromDetail() {
   const previous = state.previous || { route: 'home', tab: 'home' };
   if (!previous.pageNode) { goHome(); return; }
   ++routeToken;
-  setRoute(previous.route);
+  setRoute(previous.route, previous.pageNode);
   state.tab = previous.tab;
   if (previous.route === 'category') state.sub[previous.tab] = previous.sub;
   state.query = previous.query || '';
   state.compactHeld = previous.compactHeld;
-  while (content.firstChild) content.removeChild(content.firstChild);
-  content.appendChild(previous.pageNode);
   if (previous.route === 'library') renderLibrary();
   state.previous = null;
   content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
@@ -662,7 +688,7 @@ function returnFromDetail() {
   scroll.scrollTop = previous.scrollTop || 0;
   if (previous.route === 'category') compact.innerHTML = compactMarkup();
   updateCompact();
-  cover.hydrate();
+  if (previous.route !== 'library') cover.hydrate();
   if (previous.route === 'home') refreshHomeHistory();
   if (previous.route === 'category') observeCategoryEnd();
   if (previous.route === 'listing') observeListingEnd();

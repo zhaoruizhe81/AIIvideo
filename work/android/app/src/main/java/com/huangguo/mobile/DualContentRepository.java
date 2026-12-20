@@ -26,7 +26,7 @@ final class DualContentRepository {
         this.huangguo = new SiteRepository(context, siteProfile);
     }
 
-    /** 控制面（源/播放器/代理/进度/HTTP）要用的 profile。转发给底下的 SiteRepository。 */
+    /** 由 SiteRepository 提供播放器和 HTTP 请求使用的站点配置。 */
     SiteProfile profileForControl() {
         return this.huangguo.profileForControl();
     }

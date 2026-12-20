@@ -9,7 +9,7 @@
  * 于是「点某个按钮」这件事只能退化成「截图 → OCR 找字 → 按像素点」，
  * 缩放、动画中途、字体重排都会让它偏，而且失败了很难看出来。
  *
- * `MainActivity` 里开着 `WebView.setWebContentsDebuggingEnabled(true)`（发布版也生效），
+ * `MainActivity` 仅在调试包里开启 WebView 远程调试，
  * 所以页面本来就是可编排的：`adb forward` 到 `webview_devtools_remote_<pid>`，
  * 发 CDP 的 `Runtime.evaluate`，按选择器点、按选择器断言。
  *

@@ -1,5 +1,6 @@
 package com.huangguo.mobile;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -57,6 +58,7 @@ final class VlcControlsView {
         void onOpenDetail();
         /** 右侧「收藏★」被点（宿主反射调 hgFeedToggleBookmark 并回填状态）。 */
         void onToggleBookmark();
+        void onToggleLike();
     }
 
     private final Activity activity;
@@ -83,10 +85,10 @@ final class VlcControlsView {
     LinearLayout speedPanel;
     ProgressBar spinner;
 
-    // ── 右侧竖排入口（刷视频用）：圆形封面头像进详情 + 收藏★ ──────────
+    // ── 刷视频右侧栏：详情、点赞、收藏 ──────────
     LinearLayout rightRail;
     CoverAvatarView railDetailButton;
-    IconButton railBookmarkButton;
+    RailButton railLikeButton, railBookmarkButton;
 
     private final Runnable hideHint = new Runnable() {
         @Override public void run() { if (hintView != null) hintView.setVisibility(View.GONE); }
@@ -375,8 +377,7 @@ final class VlcControlsView {
 
     // ── 右侧竖排入口（刷视频）────────────────────────────────────────
     //
-    // 两个：头像（进主页/合集=进详情）+ 收藏★。竖排靠右、垂直居中偏上，
-    // 不挡画面中心。默认隐藏，由宿主（FEED_LIST 形态）调 showRightRail(true) 打开。
+    // 仅刷视频时显示，贴边居中，留出上下控制区。
     private void buildRightRail(FrameLayout root) {
         rightRail = new LinearLayout(activity);
         rightRail.setOrientation(LinearLayout.VERTICAL);
@@ -388,20 +389,11 @@ final class VlcControlsView {
         railDetailButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { host.onOpenDetail(); }
         });
-        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(dp(46), dp(46));
-        p1.bottomMargin = dp(20);
-        rightRail.addView(railDetailButton, p1);
+        railDetailButton.setFocusable(true);
+        rightRail.addView(railDetailButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        railLikeButton = addRailButton(IconButton.HEART, "点赞", v -> host.onToggleLike());
+        railBookmarkButton = addRailButton(IconButton.STAR, "收藏", v -> host.onToggleBookmark());
 
-        railBookmarkButton = new IconButton(activity);
-        railBookmarkButton.setIcon(IconButton.STAR);
-        railBookmarkButton.setContentDescription("收藏");
-        railBookmarkButton.setBackground(rounded(0x40000000, 22));
-        railBookmarkButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { host.onToggleBookmark(); }
-        });
-        rightRail.addView(railBookmarkButton, new LinearLayout.LayoutParams(dp(46), dp(46)));
-
-        // 靠右、垂直居中偏上一点（大约屏高 45% 处起排）。
         FrameLayout.LayoutParams railParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.END | Gravity.CENTER_VERTICAL);
@@ -409,8 +401,16 @@ final class VlcControlsView {
         root.addView(rightRail, railParams);
         // 显式提到最前 + 抬 elevation：确保浮在 pager 之上、点击不被下面的 RecyclerView 抢走。
         rightRail.bringToFront();
-        railDetailButton.setClickable(true);
-        railBookmarkButton.setClickable(true);
+    }
+
+    private RailButton addRailButton(int icon, String label, View.OnClickListener click) {
+        RailButton button = new RailButton(activity, icon, label);
+        button.setBackground(rounded(0x40000000, 24));
+        button.setOnClickListener(click);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(48), dp(48));
+        params.topMargin = dp(8);
+        rightRail.addView(button, params);
+        return button;
     }
 
     /** 宿主：刷视频形态下才显右侧竖排；退出刷视频/单集隐藏。 */
@@ -418,9 +418,9 @@ final class VlcControlsView {
         if (rightRail != null) rightRail.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
-    /** 收藏星标亮/灭。 */
-    void setBookmarked(boolean on) {
-        if (railBookmarkButton != null) railBookmarkButton.setFilled(on);
+    void setRailMark(VlcPlayerActivity.RailMark mark, boolean on, boolean animate) {
+        RailButton button = mark == VlcPlayerActivity.RailMark.LIKE ? railLikeButton : railBookmarkButton;
+        if (button != null) button.setMarked(on, animate);
     }
 
     /** 设置圆形封面头像的图；null = 纯色圆兜底（无封面/未就绪/解密失败）。 */
@@ -517,9 +517,10 @@ final class VlcControlsView {
      * @return true = 命中某 overlay 按钮（调用方应 return false 不消费）
      */
     boolean hitOverlayButton(int rawX, int rawY) {
-        // 右侧竖排（刷视频）：进详情 + 收藏，任一可见按钮命中都算。
+        // 右侧竖排任一可见按钮命中都算。
         if (rightRail != null && rightRail.getVisibility() == View.VISIBLE) {
             if (hitView(railDetailButton, rawX, rawY)) return true;
+            if (hitView(railLikeButton, rawX, rawY)) return true;
             if (hitView(railBookmarkButton, rawX, rawY)) return true;
         }
         // 左上锁按钮（未锁时随控制栏显隐；锁定时仅在 flashLockPrompt 浮现期间可见）——
@@ -882,23 +883,78 @@ final class VlcControlsView {
         return String.format(java.util.Locale.US, "%02d:%02d", minute, second);
     }
 
-    /**
-     * 播放控制键：图标用 Canvas 画，不走字符 —— ⏪⏸ 那类字符在小米上是彩色 emoji。
-     */
+    /** 只缩放图形，按钮的触控区域始终为 48dp。 */
+    static final class RailButton extends IconButton {
+        private final String label;
+        private float scale = 1f;
+        private ValueAnimator animator;
+
+        RailButton(Context context, int icon, String label) {
+            super(context);
+            this.label = label;
+            setIcon(icon);
+            setFocusable(true);
+            setContentDescription(label);
+        }
+
+        @Override public CharSequence getAccessibilityClassName() { return android.widget.Button.class.getName(); }
+
+        void setMarked(boolean on, boolean animate) {
+            boolean changed = on != isSelected();
+            if (changed) {
+                setSelected(on);
+                setContentDescription(on ? "取消" + label : label);
+            }
+            if (changed || (!animate && !on)) moveIcon(animate && on, animate);
+        }
+
+        @Override public void setPressed(boolean pressed) {
+            boolean changed = pressed != isPressed();
+            super.setPressed(pressed);
+            if (changed) moveIcon(false, true);
+        }
+
+        private void moveIcon(boolean pulse, boolean animate) {
+            if (animator != null) animator.cancel();
+            if (!animate || !isShown() || !ValueAnimator.areAnimatorsEnabled()) {
+                scale = 1f;
+                invalidate();
+                return;
+            }
+            float target = isPressed() ? 0.9f : 1f;
+            animator = pulse ? ValueAnimator.ofFloat(scale, 1.12f, target) : ValueAnimator.ofFloat(scale, target);
+            animator.setDuration(pulse ? 170 : 90);
+            animator.addUpdateListener(a -> {
+                scale = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            moveIcon(false, false);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.save();
+            canvas.scale(scale, scale, getWidth() / 2f, getHeight() / 2f);
+            super.onDraw(canvas);
+            canvas.restore();
+        }
+    }
+
+    /** 播放控制键用 Canvas 画，避免系统替换为彩色 emoji。 */
     static class IconButton extends View {
         static final int PAUSE = 0, PLAY = 1, REW = 2, FWD = 3, LOCK = 4, UNLOCK = 5, PERSON = 6, STAR = 7;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int icon = PLAY;
-        /** STAR 用：true=已收藏（实心亮），false=未收藏（空心）。 */
-        private boolean filled;
+        static final int HEART = 8;
 
         IconButton(Context context) { super(context); }
         IconButton(Context context, AttributeSet attrs) { super(context, attrs); }
 
         void setIcon(int which) { icon = which; invalidate(); }
-
-        /** 收藏星标：切实心/空心。 */
-        void setFilled(boolean value) { filled = value; invalidate(); }
 
         @Override protected void onDraw(Canvas canvas) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f;
@@ -945,7 +1001,23 @@ final class VlcControlsView {
                 canvas.drawPath(shoulders, paint);
             } else if (icon == STAR) {
                 // 收藏星标：五角星。filled=实心（已收藏），否则描边（未收藏）。
-                drawStar(canvas, cx, cy, u * 2.6f, u * 1.1f, filled);
+                drawStar(canvas, cx, cy, u * 2.6f, u * 1.1f, isSelected());
+            } else if (icon == HEART) {
+                canvas.save();
+                canvas.translate(cx, cy);
+                canvas.scale(u, u);
+                Path heart = new Path();
+                heart.moveTo(0, 2.6f);
+                heart.cubicTo(-1, 1.8f, -3, 0.4f, -3, -1);
+                heart.cubicTo(-3, -2.8f, -1, -3.2f, 0, -1.9f);
+                heart.cubicTo(1, -3.2f, 3, -2.8f, 3, -1);
+                heart.cubicTo(3, 0.4f, 1, 1.8f, 0, 2.6f);
+                heart.close();
+                paint.setStyle(isSelected() ? Paint.Style.FILL : Paint.Style.STROKE);
+                paint.setStrokeWidth(0.45f);
+                if (isSelected()) paint.setColor(0xFFFF4565);
+                canvas.drawPath(heart, paint);
+                canvas.restore();
             } else {
                 boolean fwd = icon == FWD;
                 for (int i = 0; i < 2; i++) {

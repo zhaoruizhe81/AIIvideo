@@ -10,25 +10,40 @@
  */
 'use strict';
 
+// 常驻槽位只留首页、最近一次分类和片单。返回栈与手势预览共用原节点。
+const retainedPages = new Map();
+function retainScreen(route) {
+  const node = content.firstElementChild;
+  if (['home','category','library'].includes(route) && node?.classList?.contains(route + '-page')) {
+    retainedPages.set(route, {node, source:window.HG_SOURCE_KEY});
+  }
+}
+
+function mountScreen(node) {
+  if (node === content.firstElementChild) return;
+  while (content.firstChild) content.removeChild(content.firstChild);
+  content.appendChild(node);
+}
+
 function rememberScreen() {
   if (state.route === 'detail') return;
-  const previewContent = content.cloneNode(true);
-  previewContent.removeAttribute('id');
-  screenSnapshots[state.route] = {
-    content: previewContent, scrollTop: scroll.scrollTop,
-    horizontalScroll: [...content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll')].map(row => row.scrollLeft)
+  const snapshot = {
+    pageNode: content.firstElementChild, source:window.HG_SOURCE_KEY, scrollTop:scroll.scrollTop,
+    horizontalScroll: state.route === 'library' || state.route === 'settings' ? [] :
+      [...content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll')].map(row => row.scrollLeft)
   };
+  screenSnapshots[state.route] = snapshot;
+  return snapshot;
 }
 
 function captureScreen() {
-  rememberScreen();
+  const snapshot = rememberScreen();
   return {
-    route: state.route, tab: state.tab, pageNode: content.firstElementChild,
-    scrollTop: scroll.scrollTop, searchValue: searchInput.value,
+    ...snapshot, route: state.route, tab: state.tab, pageNode: content.firstElementChild,
+    searchValue: searchInput.value, query: state.query,
     listing: state.route === 'listing' ? state.listing : null,
     listingReturn: state.listingReturn, tagsReturn: state.tagsReturn,
-    compactHeld: state.compactHeld,
-    horizontalScroll: [...content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll')].map(row => row.scrollLeft)
+    compactHeld: state.compactHeld
   };
 }
 
@@ -37,25 +52,30 @@ function restoreScreen(snapshot) {
   ++routeToken;
   listingObserver?.disconnect();
   categoryObserver?.disconnect();
-  setRoute(snapshot.route);
+  setRoute(snapshot.route, snapshot.pageNode);
   state.tab = snapshot.tab;
   state.compactHeld = snapshot.compactHeld;
   if (snapshot.listing) state.listing = snapshot.listing;
   state.listingReturn = snapshot.listingReturn;
   state.tagsReturn = snapshot.tagsReturn;
-  // replaceChildren 是 Chrome 86；这里改成「清空 + append」。见 app-nav.js 里的同一处理。
-  while (content.firstChild) content.removeChild(content.firstChild);
-  content.appendChild(snapshot.pageNode);
   if (snapshot.route === 'home') refreshHomeHistory();
+  // 从播放失败页跳到源设置时，旧进度请求会随路由失效。返回后重新读，解除播放按钮的等待态。
+  if (snapshot.route === 'detail' && state.detail) {
+    readDetailProgress(state.detail.id);
+    readDetailMarks(state.detail.id);
+  }
   if (snapshot.route === 'library') renderLibrary();
   if (snapshot.route === 'settings') renderSettings();
-  searchInput.value = snapshot.searchValue || '';
+  if (snapshot.route === 'search' || snapshot.route === 'listing' || snapshot.route === 'library') {
+    searchInput.value = snapshot.searchValue || '';
+    if (snapshot.route === 'search') state.query = snapshot.query || snapshot.searchValue || '';
+  }
   document.querySelectorAll('#dock [data-nav]').forEach(button => button.classList.toggle('active', button.dataset.nav === state.tab));
   scroll.scrollTop = snapshot.scrollTop || 0;
-  content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
+  if (snapshot.horizontalScroll?.length) content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
   });
-  cover.hydrate();
+  if (snapshot.route !== 'library' && snapshot.route !== 'settings') cover.hydrate();
   if (isBannerRoute()) { restoreBannerIndex(); scheduleBannerAuto(); }
   if (snapshot.route === 'category') { compact.innerHTML = compactMarkup(); updateCompact(); observeCategoryEnd(); }
   if (snapshot.route === 'listing') observeListingEnd();
@@ -65,29 +85,38 @@ function updateBackEnabled() {
   // 兜底：不管哪条路径把路由切走了，都不能把全屏播放层留在屏幕上。
   // feedClose() 会先清掉 .feed 再回调这里，所以不会递归。
   if (state.route !== 'feed' && document.querySelector('.feed')) feedClose();
-  // 设置页也算进来。它不是普通弹窗 —— 没配源时它是唯一的一屏，而
-  // setBackEnabled(false) 会让 Java 把返回回调整个注销掉，之后按返回就是
-  // 系统默认行为（退到后台），连 window.hgBack() 都不会被调用。
-  const modalOpen = [unlockOverlay, authOverlay, confirmOverlay, document.getElementById('setup-overlay')]
+  // 在首页打开添加源面板时，也要让系统返回先关闭面板。
+  const modalOpen = [unlockOverlay, confirmOverlay, document.getElementById('setup-overlay'), document.getElementById('search-history')]
     .some(overlay => overlay && !overlay.hidden);
-  window.AndroidHost?.setBackEnabled(modalOpen || !isRootColumn());
+  window.AndroidHost?.setBackEnabled(modalOpen || !!window.libraryManaging?.() || !isRootColumn());
 }
 
-function playViewEnter(route) {
-  const app = document.getElementById('app');
-  if (app.classList.contains('view-enter')) app.classList.remove('view-enter');
-}
-
-function setRoute(route) {
+function setRoute(route, returningNode) {
   stopBannerAuto();
   // 换页就收起历史面板。留着的话从搜索结果退回来它还悬在半空，
   // 而且底下的页面已经换了 —— 一眼看去像是搜索框卡住了。
   hideSearchHistory();
-  const changed = state.route !== route;
+  const from = state.route;
+  const changed = from !== route;
+  if (changed) retainScreen(from);
   if (state.route === 'detail' && route !== 'detail') { detailCard?.dispose(); detailCard = null; }
-  const libraryArea = ['library', 'settings', 'account-management'].includes(route);
-  if (state.route === 'library' && route !== 'library') searchInput.value = '';
+  const libraryArea = LIBRARY_ROUTES.includes(route);
+  // 详情返回复用列表节点，关键词也随原页恢复。普通切栏丢弃草稿及标签前缀。
+  if (changed && route === 'detail' && state.previous?.route === from) {
+    state.previous.searchValue = searchInput.value;
+  }
+  if (changed && from === 'search') state.query = '';
+  if (changed && route !== 'search') searchInput.value = '';
+  if (from === 'detail' && state.previous?.route === route && (route === 'search' || route === 'listing')) {
+    searchInput.value = state.previous.searchValue || state.previous.query || '';
+  }
   state.route = route;
+  // 先切换路由，退出管理时就无需重画即将卸载的片单。
+  if (changed && from === 'library') window.exitLibraryManagement?.();
+  const retained = retainedPages.get(route);
+  if (returningNode) mountScreen(returningNode);
+  else if (changed && retained && retained.source === window.HG_SOURCE_KEY) mountScreen(retained.node);
+  retainedPages.delete(route);
   const app = document.getElementById('app');
   app.dataset.route = route;
   app.classList.toggle('route-detail', route === 'detail');
@@ -97,20 +126,22 @@ function setRoute(route) {
   app.classList.toggle('route-feed', route === 'feed');
   window.AndroidHost?.setDetailMode?.(route === 'detail');
   headerSettings.hidden = route !== 'library';
-  searchInput.placeholder = libraryArea ? '搜索观看历史和收藏' : '搜索剧名或 #标签';
-  searchInput.setAttribute('aria-label', libraryArea ? '搜索观看历史和收藏' : '搜索剧名或标签');
+  searchInput.placeholder = libraryArea ? '搜索历史、喜欢和收藏' : '搜索剧名或 #标签';
+  searchInput.setAttribute('aria-label', libraryArea ? '搜索历史、喜欢和收藏' : '搜索剧名或标签');
   if (route === 'library') searchInput.value = state.libraryQuery;
   updateBackEnabled();
-  if (changed) playViewEnter(route);
+  if (changed) {
+    if (from === 'detail' || route === 'detail' || from === 'feed' || route === 'feed') window.HGMotion?.stop();
+    else window.HGMotion?.enter();
+  }
 }
 
 function backDestination() {
   if (isRootColumn()) return null;
   if (state.route === 'campaign') return state.campaignReturn?.route || 'home';
   if (state.route === 'detail') return state.previous?.route || 'home';
-  if (state.route === 'account-management') return state.accountReturn?.route || 'settings';
-  if (state.route === 'proxy-settings') return state.proxyReturn?.route || 'settings';
   if (state.route === 'source-settings') return state.sourceReturn?.route || 'settings';
+  if (state.route === 'player-settings') return state.playerReturn?.route || 'settings';
   if (state.route === 'market') return state.marketReturn?.route || 'settings';
   if (state.route === 'cover-diagnostics') return state.coverDiagReturn?.route || 'settings';
   if (state.route === 'settings') return state.settingsReturn?.route || 'library';
@@ -166,6 +197,7 @@ function rememberFeedReturnContext(id) {
     const slim = items.map(it => ({ id: String(it.id || ''), cover: String(it.cover || ''), title: String(it.title || ''), source: String(it.source || '') }));
     const saved = {
       at: Date.now(),
+      source: window.HG_SOURCE_KEY || '',
       id: String(id == null ? '' : id),
       listToken: String(ctx.listToken || ''),
       kind: String(ctx.kind || ''),
@@ -183,12 +215,18 @@ function rememberFeedReturnContext(id) {
 // 返回时取回「从竖滑进的详情」那份记录；过期或没有就返回 null（当普通返回处理）。
 function takeFeedReturnContext() {
   let saved = state.feedReturnContext;
+  const inMemory = Boolean(saved);
   if (!saved) {
     try { saved = JSON.parse(localStorage.getItem(FEED_RETURN_KEY) || 'null'); } catch (e) { saved = null; }
   }
   state.feedReturnContext = null;
   try { localStorage.removeItem(FEED_RETURN_KEY); } catch (e) {}
   if (!saved || !Array.isArray(saved.items) || !saved.items.length) return null;
+  // 进程重建后，只有来源和详情都对得上的快照才可以续刷。
+  const source = saved.source || saved.items[0]?.source;
+  if (!inMemory && (!source || !window.HG_SOURCE_KEY)) return null;
+  if (source && window.HG_SOURCE_KEY && source !== window.HG_SOURCE_KEY) return null;
+  if (saved.id !== String(state.detail?.id ?? state.sourceItem?.id)) return null;
   if (Date.now() - Number(saved.at || 0) > FEED_RETURN_TTL) return null;
   return saved;
 }

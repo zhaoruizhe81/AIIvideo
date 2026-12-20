@@ -15,28 +15,14 @@ let requestNumber = 0;
 const contentSource = 'hongguo';
 let contentReady;
 const bridgeInstance = Date.now() + '-' + Math.random().toString(36).slice(2);
-// 「恢复出厂设置」跑到一半留下的标记。它只交代一件事：那一次登出如果没等到网络
-// 回来，下一次启动补一刀（见 finishResetLogout）。住在 localStorage 里，所以
-// **必须最后写** —— 写早了会被重置自己的那次全量 clear() 一起清掉。
-const RESET_FLAG = 'hgpref:factoryReset';
 window.NativeCallbacks = {
   resolve(id, value) { callbacks.get(id)?.resolve(value); callbacks.delete(id); },
   reject(id, message) { callbacks.get(id)?.reject(new Error(message)); callbacks.delete(id); }
 };
 // 普通桥请求默认等待 45 秒，显式传 0 表示不限时。
 const BRIDGE_TIMEOUT_MS = 45000;
-/**
- * 上报一条事件。fire-and-forget —— 任何失败都不往上冒，调用点不用 try/catch。
- *
- * 走桥的 report 指令，Java 侧负责落盘、攒批、发送（见 Report / ReportQueue）。
- * 这里不 await：上报慢一秒不该让用户多等一秒，播放路径上尤其不能。
- *
- * kind 是粗分类（play / app / js），name 是具体事件，props 里放 stage、错误码、耗时。
- */
 function track(kind, name, props) {
-  try {
-    bridgeCall('report', { kind: kind, name: name, props: props || {} }).catch(() => {});
-  } catch (ignored) {}
+  console.warn(`[${kind}] ${name}`, JSON.stringify(props || {}));
 }
 
 // timeoutMs：本次调用的等待上限（毫秒）。传 0 = 不限时（下载更新要跑几分钟）；
@@ -52,7 +38,9 @@ function bridgeCall(action, args = {}, timeoutMs) {
     }, budget) : null;
     const finish = fn => value => { if (timer) clearTimeout(timer); fn(value); };
     callbacks.set(id, { resolve: finish(resolve), reject: finish(reject) });
-    try { AndroidHost.request(id, action, JSON.stringify({ ...args, source: contentSource })); }
+    // 片单删除必须原样传递选择时的源身份，原生事务用它防止跨源误删。
+    const passThrough = action === 'library-delete' || action.startsWith('source-file-');
+    try { AndroidHost.request(id, action, JSON.stringify(passThrough ? args : { ...args, source: contentSource })); }
     catch (error) { if (timer) clearTimeout(timer); callbacks.delete(id); reject(error); }
   });
 }
@@ -64,7 +52,7 @@ window.HG_BRIDGE = bridgeCall;
 // 承载「取详情页」和「六个子系统的控制面」，加一个功能要在本文件包一层、
 // 再去 UserSource 的 startsWith 链上插一段，两个文件都得动。
 //
-// 现在控制面各占一条 action（source / player / proxy / progress / http），
+// 现在控制面各占一条 action（source / player / progress / http），
 // detail 只留详情。Java 那边的 dispatch 是 Map<String, Command>，
 // 加一条动作就是一行 registerCommands，不用碰别的表。
 async function sourceCommand(command) {
@@ -83,6 +71,7 @@ async function sourceCommand(command) {
 // 会在被销毁前挂起，promise 永远不 resolve，界面就卡在「正在切换…」上。所以发出去
 // 就不管了，只留一个兜底 —— 2.5 秒后这个页面还在，说明重建没发生，把状态改成人话。
 function restartAfterSource(onStuck) {
+  clearFeedReturnContext();
   sessionStorage.clear();
   sourceCommand('restart').catch(() => {});
   window.setTimeout(() => { if (typeof onStuck === 'function') onStuck(); }, 2500);
@@ -94,9 +83,6 @@ const cover = window.HGCover.create({ api, content, scroll, track });
 // 站点接口的形状（adapters.js）：动作名 → REST 路径、响应 JSON → 内部结构。
 // 纯逻辑，不碰 DOM 也不发请求，所以只需要一个封面地址归一函数。
 const shape = window.HGShape.create({ resolveCoverUrl: cover.resolveUrl });
-const avatarButton = document.getElementById('account-avatar');
-const avatarImage = document.getElementById('account-avatar-image');
-const authOverlay = document.getElementById('auth-overlay');
 const compact = document.getElementById('compact-category');
 const toastHost = document.getElementById('toast-host');
 const searchInput = document.getElementById('search-input');
@@ -173,12 +159,11 @@ function siteTabs() {
 const dockButton = (key, label, iconName) =>
   `<button type="button" data-nav="${esc(key)}"><span class="nav-icon">${dockIcon(iconName)}</span><span>${esc(label)}</span></button>`;
 
-// 整排重画。必须在 startHome() 之前调 —— 配置是闸门那一步（HGSetup.ensure →
-// applySiteConfig）写进 HG_SITE 的，所以第一帧拿到的就已经是最终的那份。
+// 先读取本机源状态，再显示该源支持的栏目。
 function renderDock() {
   const dock = document.getElementById('dock');
   if (!dock) return;
-  const tabs = siteTabs();
+  const tabs = window.HGSetup?.unconfigured ? [] : siteTabs();
   dock.style.gridTemplateColumns = `repeat(${tabs.length + 2}, 1fr)`;
   dock.innerHTML = dockButton('home', '首页', 'home')
     + tabs.map(tab => dockButton(tab.key, tab.label, tab.icon)).join('')
@@ -216,7 +201,7 @@ const state = {
   category: null, categoryItems: [], detail: null, detailLoading: false, sourceItem: null,
   search: null, searchPending: false, searchError: '', query: '', filter: 'all', banner: 0, categoryBanner: 0,
   listing: null, tags: null, tagsReturn: null, listingReturn: null, settingsReturn: null,
-  libraryTab: 'history', libraryQuery: '', accountReturn: null, account: { loggedIn: false },
+  libraryTab: 'history', libraryQuery: '', library: null, libraryError: '',
   sourceGroup: '', sourceQueue: [], previous: null, compactHeld: false,
   // 正在改备注的那个源的地址（内容源页面用）。空串 = 没有在编辑。
   sourceNote: '',
@@ -224,9 +209,6 @@ const state = {
   market: null, marketReturn: null,
   // 内置播放器能力 {native, abi}；null = 还没问过
   nativeInfo: null,
-  // 内置代理核心的状态 {mode, running, port, host, node, error, effective, ...}；
-  // 由 __proxy:status 合成，前端只读不算 —— 见 renderProxySettings 上面那段。
-  proxyCore: null,
   // ── 刷视频模式（抖音式竖滑）────────────────────────────────────────
   // 当前这次竖滑会话的 feed 上下文（app-feed.js buildFeedContext 的产物：items/
   // listToken/hasMore/nextPage）。续页回调 __hgNativeFeedMore 按 listToken 找它，
@@ -280,7 +262,7 @@ let pendingPredictiveProgress = 0;
 let detailCard;
 let bannerChanging = false;
 let bannerTimer;
-let lastDockTap = { tab: '', at: 0, navigated: false };
+let lastDockTap = { tab: '', at: 0 };
 let appVersion = '';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -290,12 +272,12 @@ const icon = name => {
     play: '<path d="m8 5 11 7-11 7z"/>',
     arrow: '<path d="m9 5 7 7-7 7"/>',
     back: '<path d="m15 5-7 7 7 7"/>',
+    heart: '<path d="M12 21 3.7 12.6C-1.6 6.7 6.5 0 12 6.1 17.5 0 25.6 6.7 20.3 12.6Z"/>',
+    star: '<path d="m12 2 3 6.3 7 .9-5 4.9 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5-4.9 7-.9z"/>',
+    history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     // 设置页每一行左边那个「这是哪一类」的符号。全部 1.9 描边、圆角端点，
     // 和 dock 那排同一种手感 —— 混用粗细会让分组看起来像两个人画的。
-    account: '<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20.4c.6-4 3.2-6 7.2-6s6.6 2 7.2 6"/>',
-    shield: '<path d="M12 3.6 19 6.3v5.3c0 4.2-2.9 7.3-7 8.8-4.1-1.5-7-4.6-7-8.8V6.3z"/>',
     source: '<path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.6-2.6a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.6 2.6a4 4 0 0 0 5.7 5.7l1-1"/>',
-    proxy: '<path d="M12 3.2 5 6v6c0 4.2 2.9 7.4 7 8.8 4.1-1.4 7-4.6 7-8.8V6z"/><path d="m9.2 12 2 2 3.6-3.8"/>',
     player: '<circle cx="12" cy="12" r="8.6"/><path d="m10.2 8.6 5.4 3.4-5.4 3.4z" fill="currentColor" stroke="none"/>',
     theme: '<circle cx="12" cy="12" r="8.4"/><path d="M12 3.6v16.8" /><path d="M12 3.6a8.4 8.4 0 0 1 0 16.8z" fill="currentColor" stroke="none" opacity=".9"/>',
     market: '<path d="M4.4 9.6h15.2l-1 9.2a1.8 1.8 0 0 1-1.8 1.6H7.2a1.8 1.8 0 0 1-1.8-1.6z"/><path d="M8.6 9.6V7.4a3.4 3.4 0 0 1 6.8 0v2.2"/>',
@@ -309,61 +291,29 @@ const icon = name => {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
 };
 
-// ── 按下去要有东西发生 ────────────────────────────────────────────────
-//
-// 三件事必须同时发生，缺一件就会「感觉没点上」：
-//   ① 手指落下的那一帧就震一下（不是等 click、更不是等请求回来）
-//   ② 被按的那个面上漾开一圈涟漪，起点就是手指的位置
-//   ③ 松开时那一下回弹（CSS :active，见 app.css 的 .press）
-//
 // 震动走 AndroidHost.haptic 而不是桥指令：桥是异步回包，等一个来回再震，
 // 手指早抬起来了。原生侧有 24ms 去重，一帧里叠两个事件也只震一次。
 function haptic(kind = 'light') {
   try { window.AndroidHost?.haptic?.(kind); } catch (error) {}
 }
 
-// 涟漪。只在 pointerdown 时插一个 span，animationend 自己删 —— 不挂全局状态，
-// 连续快速点按不会互相干扰。
-const RIPPLE_HOSTS = [
+const HAPTIC_HOSTS = [
   // 设置页 v2
   'button.settings-row', '.settings-mini', '.settings-cta', '.settings-quiet',
   '.settings-danger-button', '.settings-seg-item', '.settings-row button',
-  // 设置页的二级页（内容源 / 代理 / 播放器）
+  // 设置页的二级页（内容源 / 播放器）
   '.player-options button', '.source-pick', '.source-note', '.source-drop',
-  '.speed-item', '.source-refetch', '.settings-account button',
+  '.source-refetch',
   '.settings-storage button', '.listing-back',
   // 全站
   '#dock button', '.segmented button', '.more', '.filter-row button',
   '.theme-choice-item'
 ].join(',');
 
-function spawnRipple(target, event) {
-  if (!target || target.disabled) return;
-  if (reducedMotionQuery && reducedMotionQuery.matches) return;
-  const box = target.getBoundingClientRect();
-  if (!box.width || !box.height) return;
-  // 涟漪半径取到最远的那个角，圆才盖得住整个按钮。
-  const x = (event && event.clientX ? event.clientX : box.left + box.width / 2) - box.left;
-  const y = (event && event.clientY ? event.clientY : box.top + box.height / 2) - box.top;
-  const radius = Math.hypot(Math.max(x, box.width - x), Math.max(y, box.height - y));
-  const ripple = document.createElement('span');
-  ripple.className = 'press-ripple';
-  // 定位写成内联的。这几行原本只在样式表里，而样式表因为一个语法错误把整段
-  // 规则丢掉了 —— 那期间涟漪退化成一个静态 span，尺寸是 (2×半径) 那么大，
-  // 直接参与布局。内联之后不管样式表解析成什么样，它都只是浮在上面的一个圆。
-  ripple.style.cssText = `position:absolute;pointer-events:none;left:${x}px;top:${y}px;width:${radius * 2}px;height:${radius * 2}px`;
-  target.classList.add('press-host');
-  target.appendChild(ripple);
-  ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
-  // 兜底：动画被系统跳过（省电模式 / 后台标签）时也要清掉，别越堆越多。
-  window.setTimeout(() => ripple.remove(), 700);
-}
-
 document.addEventListener('pointerdown', event => {
-  const target = event.target.closest?.(RIPPLE_HOSTS);
+  const target = event.target.closest?.(HAPTIC_HOSTS);
   if (!target || target.disabled) return;
   haptic(target.closest('#dock') ? 'medium' : 'light');
-  spawnRipple(target, event);
 }, { capture: true, passive: true });
 
 function toast(message, info = false) {
@@ -379,18 +329,29 @@ function toast(message, info = false) {
 }
 
 let finishConfirmation;
+let confirmationOrigin;
 function closeConfirmation(accepted) {
   if (confirmOverlay.hidden) return;
   confirmOverlay.hidden = true;
-  updateBackEnabled();
-  finishConfirmation?.(accepted);
+  confirmOverlay.classList.remove('source-preview');
+  const resolve = finishConfirmation;
   finishConfirmation = null;
+  const origin = confirmationOrigin;
+  confirmationOrigin = null;
+  updateBackEnabled();
+  if (origin?.isConnected) origin.focus({ preventScroll: true });
+  resolve?.(accepted);
 }
-function askConfirmation(title, message, action = '清空') {
+function askConfirmation(title, message, action = '清空', destructive = action === '清空', sourcePreview = false) {
+  if (!confirmOverlay.hidden) return Promise.resolve(false);
+  confirmationOrigin = document.activeElement;
+  confirmOverlay.classList.toggle('destructive', destructive);
+  confirmOverlay.classList.toggle('source-preview', sourcePreview);
   document.getElementById('confirm-title').textContent = title;
   document.getElementById('confirm-message').textContent = message;
   document.getElementById('confirm-accept').textContent = action;
   confirmOverlay.hidden = false;
+  document.getElementById('confirm-message').scrollTop = 0;
   updateBackEnabled();
   document.getElementById('confirm-cancel').focus();
   return new Promise(resolve => { finishConfirmation = resolve; });
@@ -398,32 +359,26 @@ function askConfirmation(title, message, action = '清空') {
 document.getElementById('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 document.getElementById('confirm-accept').addEventListener('click', () => closeConfirmation(true));
 confirmOverlay.addEventListener('click', event => { if (event.target === confirmOverlay) closeConfirmation(false); });
+document.addEventListener('keydown', event => {
+  if (confirmOverlay.hidden && unlockOverlay.hidden) return;
+  if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
+  const dialog = confirmOverlay.hidden ? unlockOverlay : confirmOverlay;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    if (dialog === confirmOverlay) closeConfirmation(false); else closeUnlock();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+  const controls = Array.from(dialog.querySelectorAll('button:enabled,input:enabled')).filter(el => el.getClientRects().length);
+  const index = controls.indexOf(document.activeElement);
+  event.preventDefault();
+  const next = index < 0 ? 0 : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
+  controls[next]?.focus();
+}, true);
+document.addEventListener('focusin', event => {
+  if (!confirmOverlay.hidden && !confirmOverlay.contains(event.target)) document.getElementById('confirm-cancel').focus();
+}, true);
 
-function setAccount(profile) {
-  const next = profile || { loggedIn: false };
-  if (JSON.stringify(state.account) === JSON.stringify(next)) return;
-  const savedScroll = scroll.scrollTop;
-  const userChanged = state.account.userId !== next.userId || Boolean(state.account.loggedIn) !== Boolean(next.loggedIn);
-  state.account = next;
-  if (userChanged) changeLibraryAccount();
-  avatarImage.hidden = !profile?.avatar;
-  avatarButton.querySelector('.account-avatar-default').hidden = Boolean(profile?.avatar);
-  if (profile?.avatar) avatarImage.src = profile.avatar;
-  else avatarImage.removeAttribute('src');
-  avatarButton.classList.toggle('is-signed-in', Boolean(profile?.loggedIn));
-  avatarButton.setAttribute('aria-label', profile?.loggedIn ? `打开${profile.username}的账号管理` : '登录账号');
-  if (state.route === 'library') renderLibrary();
-  if (state.route === 'settings') renderSettingsKeepScroll();
-  if (state.route === 'account-management' && !content.querySelector('#password-form')?.contains(document.activeElement)) renderAccountManagement();
-  if (state.route === 'proxy-settings' && !content.querySelector('#proxy-form')?.contains(document.activeElement)) renderProxySettings();
-  if (state.route === 'player-settings') renderPlayerSettings();
-  if (state.route === 'source-settings' && !content.querySelector('#source-form')?.contains(document.activeElement)) renderSourceSettings();
-  scroll.scrollTop = savedScroll;
-}
-const startupAccount = accountGeneration;
-api('account').then(profile => { if (startupAccount === accountGeneration) setAccount(profile); }).catch(() => {});
-// 上一次恢复出厂设置如果有件没干完的事（登出没等到网络），在这儿把它做完。
-finishResetLogout();
 window.hgWindowInsets = height => {
   document.getElementById('app').style.setProperty('--status-bar-height', `${Math.max(0, Number(height) || 0)}px`);
 };
@@ -436,68 +391,7 @@ api('screen-corners').then(corners => {
   }
 }).catch(() => {});
 
-let authMode = 'login';
-let authPending = false;
-function setAuthPending(pending, mode = authMode) {
-  const submit = document.getElementById('auth-submit');
-  submit.disabled = pending;
-  submit.classList.toggle('is-loading', pending);
-  submit.setAttribute('aria-busy', String(pending));
-  submit.textContent = pending ? (mode === 'login' ? '正在登录…' : '正在注册…') : (mode === 'login' ? '登录' : '注册并登录');
-  document.querySelectorAll('[data-auth-mode]').forEach(button => { button.disabled = pending; });
-}
-function showAuth(mode = 'login') {
-  if (authPending) mode = authMode;
-  authMode = mode;
-  authOverlay.hidden = false;
-  updateBackEnabled();
-  document.getElementById('auth-title').textContent = mode === 'login' ? '登录应用账号' : '注册应用账号';
-  setAuthPending(authPending, mode);
-  document.getElementById('auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
-  document.querySelectorAll('[data-auth-mode]').forEach(button => button.classList.toggle('selected', button.dataset.authMode === mode));
-  document.getElementById('auth-error').hidden = true;
-}
-function hideAuth() {
-  authOverlay.hidden = true;
-  updateBackEnabled();
-  document.getElementById('auth-form').reset();
-}
-avatarButton.addEventListener('click', () => {
-  if (state.account.loggedIn) goAccountManagement();
-  else showAuth();
-});
 headerSettings.addEventListener('click', goSettings);
-document.getElementById('auth-close').addEventListener('click', hideAuth);
-document.querySelectorAll('[data-auth-mode]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.authMode)));
-document.getElementById('auth-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  if (authPending) return;
-  const mode = authMode;
-  const username = document.getElementById('auth-username').value.trim();
-  const password = document.getElementById('auth-password').value;
-  const error = document.getElementById('auth-error');
-  authPending = true;
-  setAuthPending(true, mode);
-  error.hidden = true;
-  try {
-    const profile = await api(mode, { username, password });
-    hideAuth();
-    setAccount(profile);
-    toast(mode === 'login' ? '登录成功，片单正在同步' : '注册成功，片单正在同步');
-  } catch (failure) {
-    if (authOverlay.hidden) toast(failure.message || '请稍后重试', true);
-    else { error.textContent = failure.message || '请稍后重试'; error.hidden = false; }
-  } finally { authPending = false; setAuthPending(false, mode); }
-});
-window.hgAccountRefreshed = profile => {
-  if (profile?.userId && state.account.userId === profile.userId) setAccount(profile);
-};
-window.hgAvatarUpdated = profile => {
-  if (profile?.userId && profile.userId === state.account.userId) { setAccount(profile); toast('头像已更新'); }
-};
-window.hgAvatarError = message => toast(message || '头像保存失败', true);
-window.hgCloudSynced = () => refreshLibrary().catch(() => {});
-
 // ── 主题 ──────────────────────────────────────────────────────────────
 // 偏好存 localStorage，三档：system / light / dark。app.html 的头部脚本在
 // CSS 之前已经按同一份偏好定过一次 data-theme（防冷启动闪白），这里负责
@@ -565,55 +459,13 @@ scroll.addEventListener('scroll', updateCompact, { passive: true });
 // 和 UserSource.identity() 的前缀对齐。改了那边这里也要改。
 const IDENTITY_PREFIX = 'hgsrc:';
 
-function renderLibrary() {
-  const data = state.library || { progress: [], bookmarks: [] };
-  const query = state.libraryQuery.trim().toLocaleLowerCase();
-  const matches = item => String(item.title || '').toLocaleLowerCase().includes(query);
-  // 不是当前内容源的记录直接不显示 —— 它们的 id 在这个源里没有意义，露出来
-  // 只会让人点进去撞错。记录本身没删，切回那个源还在。
-  const progress = asArray(data.progress).filter(sameSource).filter(matches);
-  const bookmarks = asArray(data.bookmarks).filter(matches);
-  const historyActive = state.libraryTab === 'history';
-  const historyCards = progress.map(item => {
-    const completed = Boolean(item.completed);
-    const episode = Number(item.episode) || 1;
-    const percentage = completed ? 100 : Math.max(0, Math.min(100, item.duration ? item.position / item.duration * 100 : 0));
-    return `<button type="button" class="history-card" data-history-id="${esc(item.id)}" data-history-episode="${episode}" data-history-completed="${completed}" aria-label="${esc(item.title)}，第 ${episode} 集，${completed ? '已看完，打开详情' : '继续观看'}">
-      <span class="history-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span><span class="history-copy"><span class="history-status">${completed ? '已看完' : '继续观看'} · 第 ${episode} 集</span>
-      <strong>${esc(item.title || '影片')}</strong><span class="progress"><i style="width:${percentage}%"></i></span><span class="history-hint">${completed ? '打开详情选择剧集' : `已看 ${Math.floor(item.position / 60000)} 分钟`}</span></span></button>`;
-  }).join('');
-  content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>我的</h1></div>
-    ${state.account.loggedIn ? '' : `<button type="button" class="my-account" data-account-action="1">点击头像登录，同步收藏和观看历史 ${icon('arrow')}</button>`}
-    ${query ? `<div class="library-results"><p class="library-count">在观看历史中找到 ${progress.length} 部，在我的收藏中找到 ${bookmarks.length} 部</p>
-      <h2>观看历史</h2>${progress.length ? `<div class="history-list">${historyCards}</div>` : '<p class="library-no-match">没有匹配的观看记录</p>'}
-      <h2>我的收藏</h2>${bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(itemCard).join('')}</div>` : '<p class="library-no-match">没有匹配的收藏</p>'}</div>` : `
-    <div class="segmented library-tabs" role="tablist" aria-label="我的片单分类"><button type="button" role="tab" data-library-tab="history" aria-selected="${historyActive}" class="${historyActive ? 'selected' : ''}">观看历史</button>
-    <button type="button" role="tab" data-library-tab="bookmarks" aria-selected="${!historyActive}" class="${!historyActive ? 'selected' : ''}">我的收藏</button></div>
-    <p class="library-count">${historyActive ? `最近观看的 ${progress.length} 部作品` : `已收藏 ${bookmarks.length} 部作品`}</p>
-    ${historyActive ? (progress.length ? `<div class="history-list">${historyCards}</div>` : '<div class="empty-state">还没有观看记录，播放作品后会出现在这里</div>') :
-      (bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(itemCard).join('')}</div>` : '<div class="empty-state">还没有收藏作品</div>')}`}</div>`;
-  cover.hydrate();
-}
-
-// ---- 搜索历史 -------------------------------------------------------------
-//
-// 关键词住在 localStorage 的 hgpref: 命名空间，跟主题、播放偏好同一层：
-//
-//   · 不用 hgcache:。那一层是「某个源的内容缓存」，换源（cacheScope 变）和
-//     DATA_SOURCE_VERSION 升级都会成片清掉；而「我之前搜过什么词」跟源没关系，
-//     换个源接着搜同一个词是常态。
-//   · 「恢复出厂设置」会 localStorage.clear()，这里跟着一起清 —— 那正是想要的。
-//
-// 上限 20 条，最近搜过的排最前；去重按不分大小写比，但显示保留用户最后一次
-// 输入的原样（搜 abc 之后搜 ABC，显示的应是 ABC）。
 const SEARCH_HISTORY_KEY = 'hgpref:search-history';
-const SEARCH_HISTORY_LIMIT = 20;
 const searchForm = document.getElementById('search-form');
 const searchHistoryPanel = document.getElementById('search-history');
 const searchHistoryTags = document.getElementById('search-history-tags');
 const searchHistoryClear = document.getElementById('search-history-clear');
 // 「我的」那一栏的搜索框搜的是本机片单，不该往搜索历史里塞。
-const LIBRARY_ROUTES = ['library', 'settings', 'account-management'];
+const LIBRARY_ROUTES = ['library', 'settings'];
 
 // 网络类错误的判定和展示是两件事，分开。
 const NETWORK_ERROR_RE = /站点连接失败|站点请求失败|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeoutexception|timed? out|network is unreachable|connection reset|connection refused|网络|连接失败|无法连接/i;
@@ -633,14 +485,17 @@ function isRootColumn() { return ['home', 'category', 'library'].includes(state.
 
 window.hgPredictiveBackStart = fromRight => {
   clearPredictivePreview();
-  if (state.route === 'detail' && detailCard && authOverlay.hidden && confirmOverlay.hidden && unlockOverlay.hidden) {
+  window.HGMotion?.stop();
+  if (reducedMotionQuery?.matches || !document.getElementById('setup-overlay').hidden || !confirmOverlay.hidden || !unlockOverlay.hidden ||
+      window.localDataPageOpen?.() || window.libraryManaging?.() || !searchHistoryPanel.hidden) return false;
+  if (state.route === 'detail' && detailCard && confirmOverlay.hidden && unlockOverlay.hidden) {
     detailCard.fromRight = fromRight;
     return detailCard.begin();
   }
   const destination = backDestination();
   const fromDetail = state.route === 'detail' && state.previous?.route === destination && state.previous.pageNode;
   const snapshot = fromDetail ? state.previous : screenSnapshots[destination];
-  if (!snapshot) return false;
+  if (!snapshot?.pageNode || snapshot.pageNode.isConnected || (!fromDetail && snapshot.source !== window.HG_SOURCE_KEY)) return false;
   const preview = document.createElement('div');
   preview.className = 'back-preview';
   preview.setAttribute('aria-hidden', 'true');
@@ -650,23 +505,17 @@ window.hgPredictiveBackStart = fromRight => {
     settings.hidden = destination !== 'library';
     if (destination === 'library') {
       const input = header.querySelector('.search-input');
-      input.placeholder = '搜索观看历史和收藏';
+      input.placeholder = '搜索历史、喜欢和收藏';
       input.value = state.libraryQuery;
     }
     header.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
     preview.appendChild(header);
   }
-  if (fromDetail) {
-    const holder = document.createElement('div');
-    holder.style.transform = `translateY(${-snapshot.scrollTop}px)`;
-    predictiveSourceNode = snapshot.pageNode;
-    holder.appendChild(predictiveSourceNode);
-    preview.appendChild(holder);
-  } else {
-    predictiveSourceNode = snapshot.content;
-    predictiveSourceNode.style.transform = `translateY(${-snapshot.scrollTop}px)`;
-    preview.appendChild(predictiveSourceNode);
-  }
+  const holder = document.createElement('div');
+  holder.style.transform = `translateY(${-snapshot.scrollTop}px)`;
+  predictiveSourceNode = snapshot.pageNode;
+  holder.appendChild(predictiveSourceNode);
+  preview.appendChild(holder);
   document.getElementById('app').appendChild(preview);
   preview.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
@@ -705,7 +554,7 @@ window.hgPredictiveBackCancel = () => {
 };
 
 window.hgPredictiveBackCommit = () => {
-  if (state.route === 'detail' && detailCard && authOverlay.hidden && confirmOverlay.hidden && unlockOverlay.hidden) {
+  if (state.route === 'detail' && detailCard?.phase === 'dragging' && confirmOverlay.hidden && unlockOverlay.hidden) {
     detailCard.close(); return true;
   }
   if (!predictivePreview) return window.hgBack();
@@ -745,7 +594,7 @@ window.hgPredictiveBackCommit = () => {
  * 这种情况下每次切页都要重新撞一次墙：一个请求 1.8 秒，还带 2s/5s/12s 的退避重试。
  *
  * <p>用户看不到「连不上」，只看到「点了半天没反应」。所以失败之后闭嘴一分钟：
- * 直接用缓存渲染，不再发请求，也不再重试。用户这时换源或开代理，下一次正常。
+ * 直接用缓存渲染，不再发请求，也不再重试。用户这时换源，下一次正常。
  */
 const NET_COOLDOWN_MS = 60000;
 
@@ -776,25 +625,19 @@ let warming = false;
 const detailInflight = new Map();
 
 window.hgBack = () => {
-  // 源设置页挡在最前面。这里必须 return true（告诉 Java「我处理了」）而不是
-  // 什么都不做就往下走 —— 往下走会落到最后那句 return false，Java 就退出应用了。
-  // 用户按返回多半是想收键盘或误触，不该被踢回桌面；而且再进来还是同一屏，
-  // 看着像应用坏了。所以这里吞掉返回，不做任何可见动作。
-  const setupOverlayForBack = document.getElementById('setup-overlay');
-  if (setupOverlayForBack && !setupOverlayForBack.hidden) return true;
-  if (!unlockOverlay.hidden) { closeUnlock(); return true; }
-  if (!authOverlay.hidden) { hideAuth(); return true; }
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
+  const setupOverlayForBack = document.getElementById('setup-overlay');
+  if (setupOverlayForBack && !setupOverlayForBack.hidden) { window.HGSetup.close(); return true; }
+  if (!unlockOverlay.hidden) { closeUnlock(); return true; }
+  if (!searchHistoryPanel.hidden) { hideSearchHistory(); searchInput.blur(); return true; }
+  if (state.route === 'settings' && window.closeLocalDataPage?.()) return true;
+  if (state.route === 'library' && window.exitLibraryManagement?.()) return true;
   // 播放层是独立的全屏图层，盖在 #content 之上，必须在这里显式收掉，
   // 否则路由已经切走了、播放器还在上面盖着，看着像"返回没反应"。
   if (state.route === 'feed' || document.querySelector('.feed')) return feedClose();
   if (isRootColumn()) return false;
   if (state.route === 'campaign') { restoreScreen(state.campaignReturn); return true; }
-  if (state.route === 'account-management') { restoreScreen(state.accountReturn); return true; }
-  // 设置的四个子页（源/代理/播放器/市场）各有自己的返回快照，之前漏接，
-  // 全掉进最后的 goHome() 兜底，「返回设置」就变成「返回首页」了。
   if (state.route === 'source-settings') { restoreScreen(state.sourceReturn); return true; }
-  if (state.route === 'proxy-settings') { restoreScreen(state.proxyReturn); return true; }
   if (state.route === 'player-settings') { restoreScreen(state.playerReturn); return true; }
   if (state.route === 'cover-diagnostics') { restoreScreen(state.coverDiagReturn); return true; }
   if (state.route === 'market') { restoreScreen(state.marketReturn); return true; }
@@ -826,22 +669,24 @@ window.hgResume = () => {
   // document.hidden 经常一直是 false，那条事件根本不发。
   // 这里抛出去会让整个 hgResume 中断，route 就永久停在 'feed' ——
   // 之后每次按返回都只会被 feedClose 拨回详情页，用户看到的就是「返回没反应」。
-  try { feedPlayer.resume?.(); } catch (error) { console.log('[resume] 收进度失败：' + (error.message || error)); }
+  let pending;
+  try { pending = feedPlayer.resume?.(); } catch (error) { console.log('[resume] 收进度失败：' + (error.message || error)); }
   // 播放全程在原生里，页面这边没有 feed 页可回 —— 退出播放器后落回详情页。
   // 先把 route 归位、清掉「正在打开播放器…」boot 残页，再进 goDetail：
   // goDetail 会把当前屏幕抓成 state.previous，若不先归位，残页会顶掉真正的
   // 返回目标，返回时还原出一屏 boot 残页，和选集来回死循环。
   if (state.route === 'feed' && !document.querySelector('.feed')) {
     feedPlayer.cleanup();
-    state.route = 'detail';
     const back = state.feedReturnId || state.detail?.id;
+    if (back && restorePlayerDetail(back, pending)) return;
+    state.route = 'detail';
     if (back) goDetail(back); else goHome();
     return;
   }
-  if (state.route === 'library') goLibrary(state.libraryTab);
+  if (state.route === 'library' && !window.libraryManaging?.()) goLibrary(state.libraryTab);
   if (state.route === 'home') refreshHomeHistory();
   if (state.route === 'detail' && state.detail) {
-    readBookmark(state.detail.id);
+    readDetailMarks(state.detail.id);
   }
 };
 
@@ -849,20 +694,18 @@ window.hgResume = () => {
 // 播放器逻辑已拆到 feed-player.js；app.js 只保留路由入口，避免主文件继续膨胀。
 const feedPlayer = window.HGFeedPlayer.create({
   state, content, api, asArray, esc, icon, toast, readCache,
-  // bridgeCall 是给播放进度上报用的（feed-player 里的 report()）。
-  // 它走的是 detail 那条桥上的 __progress: 指令，不是新动作。
   bridgeCall,
   // 亮度走原生（CSS 蒙黑只能变暗），清晰度要取 m3u8 文本（页面 fetch 不了）——
   // 两件都要过桥，包一层在这里给播放器用。
   playerCommand,
-  renderDetail, goHome, updateBackEnabled
+  renderDetail, goHome, goSourceSettings: () => goSourceSettings(), updateBackEnabled
 });
 
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
   const query = searchInput.value.trim();
   searchInput.blur();
-  if (['library', 'settings', 'account-management'].includes(state.route)) {
+  if (LIBRARY_ROUTES.includes(state.route)) {
     state.libraryQuery = query;
     if (state.route === 'library') renderLibrary();
     else goLibrary(state.libraryTab);
@@ -888,10 +731,10 @@ window.addEventListener('resize', () => { if (!searchHistoryPanel.hidden) alignS
 // 认「手指按在哪儿」，不认 blur —— 照 blur 收的话，按下那一刻面板就没了，
 // 手指抬起来落在空处，点了没反应。
 document.addEventListener('pointerdown', event => {
-  if (searchHistoryPanel.hidden) return;
   if (searchHistoryPanel.contains(event.target) || searchForm.contains(event.target)) return;
   hideSearchHistory();
 }, true);
+searchHistoryClear.addEventListener('click', () => clearLocalData('search'));
 searchHistoryTags.addEventListener('click', event => {
   const button = event.target.closest('button[data-history-word]');
   if (!button) return;
@@ -903,36 +746,8 @@ searchHistoryTags.addEventListener('click', event => {
   if (/^[#＃]/.test(word)) goTagQuery(word);
   else goSearch(word);
 });
-searchHistoryClear.addEventListener('click', async () => {
-  const accepted = await askConfirmation('清空搜索历史', '清空之后，这些关键词不会再出现在搜索框下面。', '清空');
-  if (!accepted) return;
-  try { localStorage.removeItem(SEARCH_HISTORY_KEY); } catch (error) {}
-  hideSearchHistory();
-  toast('搜索历史已清空');
-});
 
 document.addEventListener('submit', async event => {
-  if (event.target.id === 'proxy-form') {
-    event.preventDefault();
-    const input = document.getElementById('proxy-value');
-    const error = document.getElementById('proxy-error');
-    const button = event.target.querySelector('button[type="submit"]');
-    if (!input || !button) return;
-    button.disabled = true;
-    button.textContent = '正在保存…';
-    if (error) error.hidden = true;
-    try {
-      const saved = await sourceCommand('proxy:set?value=' + encodeURIComponent(input.value.trim()));
-      state.proxy = String(saved.proxy ?? '');
-      setRoute('settings'); renderSettings();
-      toast(state.proxy ? '已走代理 ' + state.proxy : '已改回直连');
-    } catch (problem) {
-      if (error) { error.textContent = problem.message; error.hidden = false; }
-    } finally {
-      if (button.isConnected) { button.disabled = false; button.textContent = '保存'; }
-    }
-    return;
-  }
   if (event.target.id === 'source-form') {
     event.preventDefault();
     const input = document.getElementById('source-value');
@@ -1020,106 +835,6 @@ document.addEventListener('submit', async event => {
     await saveSourceNote(noteForm.dataset.sourceNoteForm, noteForm.querySelector('#source-note')?.value);
     return;
   }
-  // 内置核心的节点配置。和上面 proxy-form 的区别：这条不仅要存，还要**启动**，
-  // 而且失败时不改路由 —— Java 那边起不来就原样回来一句错，页面只显示不动别的。
-  if (event.target.id === 'proxy-core-form') {
-    event.preventDefault();
-    const input = document.getElementById('proxy-link');
-    const error = document.getElementById('proxy-core-form-error');
-    const button = event.target.querySelector('button[type="submit"]');
-    if (!input || !button) return;
-    button.disabled = true;
-    button.textContent = '正在启动…';
-    if (error) error.hidden = true;
-    try {
-      const status = await proxyCoreCommand('start?link=' + encodeURIComponent(input.value.trim()));
-      applyProxyCore(status);
-      if (status.ok === false) throw new Error(status.error || '核心没能启动');
-      toast(status.running ? '已连接 ' + (status.host || '') : '已保存，但核心没起来');
-    } catch (problem) {
-      if (error) { error.textContent = problem.message; error.hidden = false; }
-    } finally {
-      if (button.isConnected) { button.disabled = false; button.textContent = '保存并启动'; }
-    }
-    return;
-  }
-  // 订阅导入。拉取和测速分成两步：拉取几秒就回来，测速有大半分钟的可能，
-  // 合起来会让用户点一次等到底还不知道卡在哪一步。
-  if (event.target.id === 'proxy-sub-form') {
-    event.preventDefault();
-    const input = document.getElementById('proxy-sub-url');
-    const statusLine = document.getElementById('proxy-sub-status');
-    const button = event.target.querySelector('button[type="submit"]');
-    if (!input || !button) return;
-    const url = input.value.trim();
-    if (!url) { toast('先填一个订阅地址', true); return; }
-    // http 也要放行：2.0.4 起明文策略已经放开，自建服务和一部分机场只给
-    // http://IP:port/p/xxxx。以前这里只认 https://，等于底层允许、表单拦着。
-    if (!/^https?:\/\//i.test(url)) { toast('地址要以 http:// 或 https:// 开头', true); return; }
-    button.disabled = true;
-    button.textContent = '正在拉取…';
-    const sub = subState();
-    const routeAtSubmit = state.route;
-    if (statusLine) { statusLine.hidden = false; statusLine.classList.remove('is-bad'); statusLine.textContent = '正在拉取订阅…'; }
-    try {
-      const result = await proxyCoreCommand('sub?url=' + encodeURIComponent(url));
-      if (result.ok === false) throw new Error(result.error || '订阅没拉到');
-      // 换了订阅，上一次的测速结果整套作废 —— 下标对不上了。
-      // 注意 busy 必须是 false：那一格现在只管「节点库正在更新」，
-      // 测速的进行状态在 subTesting / freeTesting 里，两份状态各管各的。
-      // 只换订阅这一半，免费节点那份（nodes / nodesNote / freeSpeed）原样留着。
-      // 以前这里整块重建 state，把节点库状态一起清成 null，于是「免费节点」那行
-      // 从「维护于 2026-10-18 · 7 条」退化成「节点库：读取中…」，而没人再去读。
-      const prev = subState();
-      state.proxySub = Object.assign({}, prev, {
-        url: result.url || url, count: result.count || 0,
-        summary: result.summary || '', busy: false,
-        // 拉到了就已经有节点数了，这句比「正在测速，最多 20 秒」有信息量：
-        // 慢的是下载那一步（机场 TTFB 能到 10 秒），测本身一两秒。
-        subSpeed: [], subNote: '订阅已拉到 ' + (result.count || 0) + ' 个节点，正在测速…',
-        // **不能**在这里预置 subTesting: true。
-        //
-        // 下面紧接着就是 runSpeedTest('subscription')，而它的第一句是
-        // 「已经在测就直接 return」。于是它一次都不会跑：finally 不执行、
-        // subTesting 永远停在 true、按钮永久「测速中…」且 disabled，只有刷新
-        // 页面才解得开。用户实测这一屏挂了快一小时，还以为是测速慢。
-        // 2.0.24 及以前这条「拉完顺手测一次」一直是坏的 —— 拉取本身是好的，
-        // 坏的是那句「正在测速」的承诺从来没兑现过。
-        // 让 runSpeedTest 自己管这个开关：它会立刻置 true 并重画。
-        subTesting: false, subBad: false,
-        freeTesting: false,
-      });
-      // await 期间用户可能已经离开代理设置页，别把旧页面盖到新路由上。
-      if (state.route === routeAtSubmit) renderProxySettingsKeepScroll();
-      // 拉完直接测这份订阅，用户不用再点一次 —— 「拉取」这个动作的意图就是要连上。
-      runSpeedTest('subscription');
-    } catch (problem) {
-      if (statusLine) { statusLine.hidden = false; statusLine.classList.add('is-bad'); statusLine.textContent = problem.message; }
-      button.disabled = false;
-      button.textContent = '拉取节点';
-    }
-    return;
-  }
-  if (event.target.id !== 'password-form') return;
-  event.preventDefault();
-  const form = event.target;
-  const oldPassword = form.querySelector('#old-password').value;
-  const newPassword = form.querySelector('#new-password').value;
-  const repeated = form.querySelector('#confirm-password').value;
-  const error = form.querySelector('#password-error');
-  const button = form.querySelector('[type="submit"]');
-  error.hidden = true;
-  if (newPassword !== repeated) { error.textContent = '两次输入的新密码不一致'; error.hidden = false; return; }
-  if (newPassword === oldPassword) { error.textContent = '新密码不能与旧密码相同'; error.hidden = false; return; }
-  button.disabled = true;
-  const generation = accountGeneration;
-  try {
-    const profile = await api('change-password', { oldPassword, newPassword });
-    if (generation !== accountGeneration) return;
-    setAccount(profile);
-    toast('密码已修改');
-  }
-  catch (failure) { error.textContent = failure.message || '修改失败，请稍后重试'; error.hidden = false; button.disabled = false; }
 });
 
 document.addEventListener('click', async event => {
@@ -1143,8 +858,6 @@ document.addEventListener('click', async event => {
     checkAppUpdate();
     return;
   }
-  if (event.target.closest('[data-account-management]')) { goAccountManagement(); return; }
-  if (event.target.closest('[data-proxy-settings]')) { goProxySettings(); return; }
   if (event.target.closest('[data-player-settings]')) { goPlayerSettings(); return; }
   if (event.target.closest('[data-cover-diagnostics]')) { goCoverDiagnostics(); return; }
   const playerSet = event.target.closest('[data-player-set]');
@@ -1158,97 +871,16 @@ document.addEventListener('click', async event => {
     renderPlayerSettings();
     return;
   }
-  const proxyModeButton = event.target.closest('[data-proxy-mode]');
-  if (proxyModeButton) {
-    const value = proxyModeButton.dataset.proxyMode;
-    // 已经是这个模式就别再走一趟：切到 builtin 会真的去启核心，
-    // 而用户点一下已选中的按钮只是想「确认」，不该触发一次启停。
-    if (value === (proxyState().mode || 'direct')) return;
-    proxyModeButton.disabled = true;
-    proxyCoreCommand('mode?value=' + encodeURIComponent(value))
-      .then(applyProxyCore)
-      .catch(problem => toast(problem.message, true))
-      .then(() => { if (state.route === 'proxy-settings') renderProxySettings(); });
-    return;
-  }
-  const coreAction = event.target.closest('[data-proxy-core]');
-  if (coreAction) {
-    const action = coreAction.dataset.proxyCore;
-    coreAction.disabled = true;
-    if (action === 'stop') {
-      proxyCoreCommand('stop')
-        .then(applyProxyCore)
-        .catch(problem => toast(problem.message, true));
-      return;
-    }
-    // 测试连通性单独一条：它不重画整页（那样会把刚写进 status 的毫秒数擦掉），
-    // 只把结果写到下面那行提示里。
-    const label = document.getElementById('proxy-core-test');
-    if (label) { label.hidden = false; label.classList.remove('is-bad'); label.textContent = '正在测…'; }
-    proxyCoreCommand('test').then(result => {
-      if (!label) return;
-      label.hidden = false;
-      if (result.ok && Number(result.ms) > 0) {
-        label.classList.remove('is-bad');
-        label.textContent = `通了 · ${result.ms}ms`;
-      } else {
-        label.classList.add('is-bad');
-        label.textContent = result.error || '测不通';
-      }
-    }).catch(problem => {
-      if (label) { label.hidden = false; label.classList.add('is-bad'); label.textContent = problem.message; }
-    }).then(() => { coreAction.disabled = !proxyState().running; });
-    return;
-  }
-  // ── 订阅 / 测速 / 选节点 ──────────────────────────────────────────
-  // 这三个必须挂在 click 上。上一版误放在 submit 监听里，而它们是
-  // <button type="button">，根本不触发 submit —— 表现是「点了没反应」。
-  const subAction = event.target.closest('[data-proxy-sub]');
-  if (subAction) {
-    const action = subAction.dataset.proxySub;
-    if (action === 'clear') {
-      // 这一步会把订阅地址和它的测速结果一起清掉，只留一个「改回免费」的小胶囊
-      // 杵在那儿，误触一次就没了。先问一句。
-      if (!await askConfirmation('改回用免费节点', '会清空已导入的订阅地址和它测出来的节点，之后可以重新粘贴。', '清空订阅')) return;
-      subAction.disabled = true;
-      proxyCoreCommand('subclear').then(() => {
-        state.proxySub = {
-          url: '', count: 0, summary: '', busy: false,
-          nodes: null, nodesBusy: false, nodesNote: '',
-          subSpeed: [], subNote: '', subTesting: false,
-          freeSpeed: [], freeNote: '', freeTesting: false,
-        };
-        renderProxySettingsKeepScroll();
-        loadNodesStatus();
-        toast('已改回用内置的免费节点');
-      }).catch(problem => { toast(problem.message, true); subAction.disabled = false; });
-      return;
-    }
-    if (action === 'nodes-refresh') {
-      refreshNodesFeed();
-      return;
-    }
-    if (action === 'speed-sub') { runSpeedTest('subscription'); return; }
-    runSpeedTest('builtin');
-    return;
-  }
-  const useNode = event.target.closest('[data-proxy-use]');
-  if (useNode) {
-    const index = useNode.dataset.proxyUse;
-    useNode.disabled = true;
-    try {
-      const status = await proxyCoreCommand('use?index=' + encodeURIComponent(index));
-      if (status.ok === false) throw new Error(status.error || '这个节点没连上');
-      applyProxyCore(status);
-      toast(status.running ? '已连接 ' + (status.host || '') : '已切换');
-    } catch (problem) {
-      toast(problem.message, true);
-      useNode.disabled = false;
-    }
-    return;
-  }
-
+  if (event.target.closest('[data-add-source]')) { window.HGSetup.open(); return; }
   if (event.target.closest('[data-source-settings]')) { goSourceSettings(); return; }
+  const fileButton = event.target.closest('[data-source-file]');
+  if (fileButton) {
+    try {
+      const result = await transferSourceFile(fileButton.dataset.sourceFile);
+      if (typeof result === 'string') await window.HGSetup.submitScanned(result);
+    } catch (error) { toast(error.message || String(error), true); }
+    return;
+  }
   if (event.target.closest('[data-market]')) { goMarket(); return; }
   if (event.target.closest('[data-market-reload]')) { goMarket(); return; }
   if (event.target.closest('[data-market-change]')) { setMarketSource(''); state.market = null; renderMarket(); return; }
@@ -1277,7 +909,7 @@ document.addEventListener('click', async event => {
   if (event.target.closest('[data-source-refetch]')) {
     const refetchButton = event.target.closest('[data-source-refetch]');
     const refetchUrl = refetchButton.dataset.sourceRefetch;
-    if (!refetchUrl || refetchButton.disabled) return;
+    if (!refetchUrl || isFileSource(refetchUrl) || refetchButton.disabled) return;
     refetchButton.disabled = true;
     const status = document.getElementById('source-error');
     if (status) { status.hidden = false; status.textContent = '正在重新拉取…'; }
@@ -1354,7 +986,7 @@ document.addEventListener('click', async event => {
       //
       // set 和 use 在 Java 侧走的是同一条 applySource（SourceConfig:957），
       // 所以换走这条路不会丢切换语义。
-      if (window.HGSetup && typeof window.HGSetup.addOneSource === 'function') {
+      if (!isFileSource(pickUrl) && window.HGSetup && typeof window.HGSetup.addOneSource === 'function') {
         const one = await window.HGSetup.addOneSource(pickUrl);
         if (!one || one.ok === false) throw new Error((one && one.error) || '切换失败');
       } else {
@@ -1371,45 +1003,6 @@ document.addEventListener('click', async event => {
     }
     return;
   }
-  if (event.target.closest('[data-choose-avatar]')) { api('choose-avatar').catch(error => toast(error.message, true)); return; }
-  if (event.target.closest('[data-account-action]')) {
-    if (state.account.loggedIn) goAccountManagement();
-    else showAuth();
-    return;
-  }
-  if (event.target.closest('[data-sync-now]')) {
-    const generation = accountGeneration;
-    try { await api('sync'); if (generation === accountGeneration && await refreshLibrary()) toast('片单已同步'); }
-    catch (error) { toast(`同步失败：${error.message}`, true); }
-    return;
-  }
-  if (event.target.closest('[data-logout]')) {
-    const button = event.target.closest('[data-logout]');
-    if (button.disabled) return;
-    button.disabled = true;
-    button.classList.add('is-loading');
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = '正在退出…';
-    try {
-      const generation = accountGeneration, token = routeToken, route = state.route;
-      const profile = await api('logout');
-      if (generation !== accountGeneration) return;
-      setAccount(profile);
-      if (token !== routeToken || route !== state.route) return;
-      setRoute('settings'); renderSettings();
-      toast('已退出登录');
-    }
-    catch (error) { toast(error.message, true); }
-    finally {
-      if (button.isConnected) {
-        button.disabled = false;
-        button.classList.remove('is-loading');
-        button.removeAttribute('aria-busy');
-        button.textContent = '退出登录';
-      }
-    }
-    return;
-  }
   const nav = event.target.closest('[data-nav]');
   if (nav) { tapDock(nav); return; }
   const libraryTab = event.target.closest('[data-library-tab]');
@@ -1421,23 +1014,8 @@ document.addEventListener('click', async event => {
   if (historyCard) {
     const id = historyCard.dataset.historyId;
     const episode = Math.max(1, Number(historyCard.dataset.historyEpisode) || 1);
-    const wantsPlay = historyCard.dataset.historyCompleted !== 'true';
-    const source = contentSource;
-    const token = routeToken + 1;
-    // 和 resumeFromHome 走同一条路：**先确认详情真的加载出来了**再决定要不要进
-    // 播放器。goDetail 内部把错误 catch 掉了、照样 resolve，所以原来那句
-    // `goDetail(id).then(() => feedFrom(...))` 在详情失败时也会进播放器 ——
-    // 播放器拿不到地址，又盖在错误页上，两个错误叠一起还退不出来。
-    Promise.resolve(wantsPlay ? goDetail(id) : goDetail(id, historyCard)).then(() => {
-      if (!wantsPlay) return;
-      if (routeToken !== token || contentSource !== source || state.route !== 'detail'
-          || state.detailLoading || String(state.detail?.id) !== id) return;
-      if (episode > asArray(state.detail.episodes).length) {
-        toast('这一集在当前内容源里没有，可能在别的源里', true);
-        return;
-      }
-      feedFrom(id, episode);
-    }).catch(error => toast(error.message || '打开失败，请重试', true));
+    Promise.resolve(resumeEpisode(id, episode, historyCard.dataset.historyCompleted === 'true'))
+      .catch(error => toast(error.message || '打开失败，请重试', true));
     return;
   }
   if (event.target.closest('[data-all-tags]')) { goTags(); return; }
@@ -1466,10 +1044,11 @@ document.addEventListener('click', async event => {
   if (event.target.closest('[data-back]')) { window.hgBack(); return; }
   const episode = event.target.closest('[data-episode]');
   if (episode) { feedFrom(state.detail?.id ?? state.sourceItem?.id, Number(episode.dataset.episode)); return; }
-  if (event.target.closest('[data-play]')) { feedFrom(state.detail?.id ?? state.sourceItem?.id, 1); return; }
-  if (event.target.closest('[data-bookmark]')) {
+  if (event.target.closest('[data-play]')) { playDetailDefault(); return; }
+  const mark = event.target.closest('[data-like]') ? like : event.target.closest('[data-bookmark]') ? bookmark : null;
+  if (mark) {
     if (!state.detail) return;
-    return toggleBookmark(state.detail.id, state.detail, true).done;
+    return toggleMark(mark, state.detail.id, state.detail, true).done;
   }
   if (event.target.closest('[data-retry-category]')) { state.category.error = false; loadMoreCategory(); return; }
   const more = event.target.closest('[data-more]');
@@ -1479,33 +1058,14 @@ document.addEventListener('click', async event => {
   if (retry) { clearTimeout(errorAutoRetry.timer); performRetry(retry.dataset.retry); return; }
   if (event.target.closest('[data-check-update]')) { checkAppUpdate(); return; }
   if (event.target.closest('[data-download-update]')) { downloadAppUpdate(); return; }
+  const backup = event.target.closest('[data-backup]');
+  if (backup) return transferLocalData(backup.dataset.backup);
+  const clear = event.target.closest('[data-clear]');
+  if (clear) return clearLocalData(clear.dataset.clear);
   const reset = event.target.closest('[data-factory-reset]');
   if (reset) {
     if (!reset.disabled) runFactoryReset(reset);
     return;
-  }
-  const clear = event.target.closest('[data-clear]');
-  if (clear) {
-    if (clear.dataset.clear === 'cache') {
-      if (!await askConfirmation('清理内容缓存', '将删除已缓存的目录和封面。收藏与观看进度会保留。', '清理')) return;
-      clearContentCache();
-      await api('clear-content-cache').catch(() => {});
-      toast('内容缓存已清空');
-    } else if (clear.dataset.clear === 'history' || clear.dataset.clear === 'bookmarks') {
-      const history = clear.dataset.clear === 'history';
-      const generation = accountGeneration;
-      if (!await askConfirmation(history ? '清空观看历史' : '清空我的收藏', history ? '所有观看记录会被删除，我的收藏会保留。' : '所有收藏作品会被移除，观看历史会保留。')) return;
-      if (generation !== accountGeneration) return;
-      try { await api(history ? 'clear-history' : 'clear-bookmarks'); }
-      catch (error) { if (generation === accountGeneration) toast(error.message, true); return; }
-      if (generation !== accountGeneration) return;
-      if (!history) invalidateBookmarks();
-      if (state.library) state.library[history ? 'progress' : 'bookmarks'] = [];
-      if (!history && state.route === 'detail') renderDetail();
-      repaintLibrary();
-      toast(history ? '观看历史已清空' : '收藏已清空');
-      await refreshLibrary().catch(() => {});
-    }
   }
 });
 
@@ -1562,27 +1122,13 @@ api('app-version').then(info => {
   // debug 构建补渲染设置页：首画时 app-version 多半还没回来，诊断行会缺席。
   if (window.__hgDebugBuild && state.route === 'settings') renderSettingsKeepScroll();
 }).catch(() => {});
-// 启动链：contentReady → 源配置闸门 → startHome。
-//
-// 顺序不能颠倒。contentReady 负责把 contentSource 钉成当前内容态（现在恒为
-// 'hongguo'），而 bridgeCall 会把它带进每个请求；闸门放在它之后，才能在拉接口
-// 之前把没配源的用户拦下。
-// 闸门放在它之后：既不影响 contentReady，又能在拉接口之前把没配源的用户拦下。
-//
-// 代理核心**不能挂在闸门后面**：HGSetup.ensure() 在没配源的机器上永远不 resolve
-// （它故意吊着等用户在设置页填源），于是「内置核心」模式下的用户在填源之前，
-// 重新打开 App 会发现昨晚开的代理没了 —— 而代理跟内容源毫无关系。
-// 所以按盘上模式恢复核心这一步单独挂在 contentReady 上，和闸门并行。
-contentReady.then(() => bootProxyCore());
+// 只等本机状态读取，不等待用户操作。
 contentReady
   .then(() => (window.HGSetup ? window.HGSetup.ensure() : undefined))
   .then(() => {
-      // 闸门过了 = HG_SITE 已经是这个源的配置，这时候画底部导航才画得对。
-      // app.html 里那两格是内置默认，配置不一样就在这一步被换掉。
+      document.getElementById('app').classList.toggle('no-source', !!window.HGSetup?.unconfigured);
       renderDock();
-      bindDockPressFeedback();
-      // 代理设置只为设置页那一行文案服务，不阻塞启动 —— 拿不到就当中直连。
-      sourceCommand('proxy:get').then(result => { state.proxy = String(result.proxy || ''); }).catch(() => {});
+      migrateSearchHistory().catch(error => toast('旧搜索历史导入失败：' + error.message, true));
       refreshSources().catch(() => {});
     })
     .then(() => startHome())
@@ -1595,9 +1141,10 @@ contentReady
 let filmFitTimer = 0;
 if (content) {
   // 只监听子节点增删，不监听属性，否则自身加的 class 会把回调再触发一遍
-  new MutationObserver(scheduleFilmFit).observe(content, { childList: true, subtree: true });
-  window.addEventListener('resize', scheduleFilmFit);
-  scheduleFilmFit();
+  const fitHome = () => { if (state.route === 'home') scheduleFilmFit(); };
+  new MutationObserver(fitHome).observe(content, { childList: true, subtree: true });
+  window.addEventListener('resize', fitHome);
+  fitHome();
 }
 
 // 首页接口失败后的自动退避重试。

@@ -1,0 +1,25 @@
+// 使用项目实际的 REST 转换层回放虚构响应，不发起网络请求。
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const web = require('./rest.json').web;
+const file = require.resolve('../../../work/android/app/src/main/assets/adapters.js');
+const window = { HG_SITE: web };
+vm.runInNewContext(fs.readFileSync(file, 'utf8'), { window }, { filename: file });
+const shape = window.HGShape.create({});
+const film = { code: '007-A', name: '潮间带', poster: 'https://example.org/tide.jpg' };
+assert.equal(shape.envelopeKey(), '');
+assert.equal(shape.apiPathFor('category', { id: 'nature' }), '/catalog?type=7&page=1&limit=12');
+assert.equal(shape.apiPathFor('category', { id: 'unknown' }), null);
+assert.equal(shape.apiPathFor('search', { query: '潮' }), '/search?q=%E6%BD%AE&page=1&limit=12');
+const card = shape.adaptHome({ picks: [film] }).featured[0];
+assert.equal(card.id, film.code);
+assert.equal(card.title, film.name);
+assert.equal(shape.adaptSearch({ rows: [film], total: 13, page: 1 }).nextPage, 2);
+assert.equal(shape.adaptSearch({ rows: [film], total: 13, page: 2 }).nextPage, null);
+const detail = shape.adaptDetail({ film: { ...film, parts: [{ number: 1 }, { number: 3 }] } });
+const episode = detail.episodes[1].number;
+assert.equal(shape.apiPathFor('episode', { id: detail.id, episode }), '/films/007-A/episodes/3');
+const stream = 'https://example.org/3.mp4';
+assert.equal(shape.adaptEpisode({ code: card.id, number: episode, stream }).source, stream);
+console.log('REST 离线通过：首页、分类、中文搜索、分页、跳号详情、播放地址映射。');

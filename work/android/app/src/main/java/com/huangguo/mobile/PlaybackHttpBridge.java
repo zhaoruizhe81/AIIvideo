@@ -50,9 +50,7 @@ final class PlaybackHttpBridge {
     private static volatile Set<String> allowed = Collections.emptySet();
 
     /**
-     * 装载一个源的播放层出口声明。{@link SiteProfile} 构造时调，和
-     * {@link NetRoute#configure} 同一个位置 —— 那也是全 App 唯一一处
-     * 「当前源长什么样」的组装点。
+     * 由 {@link SiteProfile} 在组装当前源时装载播放层出口声明。
      *
      * @param http 源配置里的 {@code http} 块，可以为 null（null = 不声明 = 全拒）
      */

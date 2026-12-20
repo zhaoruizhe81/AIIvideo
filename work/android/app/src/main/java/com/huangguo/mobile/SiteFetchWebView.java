@@ -294,16 +294,6 @@ final class SiteFetchWebView {
     private static volatile android.content.Context appContext;
 
     /**
-     * 代理提示：{@code socks5://127.0.0.1:PORT} 或空串。
-     *
-     * <p>内置代理核心跑在<b>主进程</b>，而 spider 宿主在 {@code :spider} 进程 ——
-     * 那边 {@code ProxyCore.get()} 是一个没启动过的空实例，{@code httpPort()} 恒 0。
-     * 所以子进程必须由主进程把端口告诉它（SpiderClient 本来就把 effectiveProxy
-     * 随每次调用带过来了，这里只是接住）。
-     */
-    private static volatile String proxyHint = "";
-
-    /**
      * 主进程过盾后拿到的 cookie 快照，用来喂给 :spider 进程那个 WebView。
      *
      * <p>为什么必须这么做（2026-10-19 真机，根因）：两个进程的 WebView
@@ -324,10 +314,6 @@ final class SiteFetchWebView {
 
     /** 已经往 CookieManager 写过就不要再写第二遍（会互相覆盖）。 */
     private static volatile boolean cookieApplied;
-
-    static void setProxyHint(String effectiveProxy) {
-        proxyHint = effectiveProxy == null ? "" : effectiveProxy.trim();
-    }
 
     /** 由 :spider 进程的 Service 在 onCreate 里调一次。主进程不需要（有 Activity）。 */
     static void init(android.content.Context context) {
@@ -847,7 +833,7 @@ final class SiteFetchWebView {
         });
 
         // 分片要等整块落地，给的时间比普通 fetch 宽一倍：236KB 实测 810ms，
-        // 但代理抖动时会更久，而这里是播放链路上唯一一帧，卡住就是黑屏。
+        // 但网络抖动时会更久，而这里是播放链路上唯一一帧，卡住就是黑屏。
         long budget = FETCH_TIMEOUT_MS * 2;
         boolean settled = pending.latch.await(budget, TimeUnit.MILLISECONDS);
         waiting.remove(id);
@@ -1019,10 +1005,7 @@ final class SiteFetchWebView {
      * 不需要我们再动作一次）。
      */
     void ensureWarm() throws Exception {
-        if (passed && webView != null) {
-            reapplyProxyIfChanged();
-            return;
-        }
+        if (passed && webView != null) return;
         acquire(passLock, TIMEOUT_MS, "过盾排队超时。");
         try {
             // 双重检查：等锁期间可能已经有人过好了。
@@ -1031,7 +1014,6 @@ final class SiteFetchWebView {
                 long began = System.currentTimeMillis();
                 try {
                     ensureWebView();
-                    reapplyProxyIfChanged();
                     boolean ok = loadAndAwait();
                     passed = ok;
                     log("过盾第 " + attempt + " 次" + (ok ? "成功" : "超时")
@@ -1044,7 +1026,7 @@ final class SiteFetchWebView {
             }
             throw new IOException("没通过站点的访问验证（Cloudflare）。"
                     + "那道门要真浏览器内核跑一段 JS 才开得了 —— 网络不通、或者出口 IP "
-                    + "被标记过，都过不去。换个网络或者开启代理再试一次。");
+                    + "被标记过，都过不去。换个网络再试一次。");
         } finally {
             passLock.release();
         }
@@ -1168,7 +1150,7 @@ final class SiteFetchWebView {
                     //
                     // 系统 WebView 默认 UA 里有 "; wv)"，Cloudflare 看到它就直接把
                     // 挑战判成「不支持的环境」，挑战页转圈永远不放行 —— 网络通、
-                    // 代理挂上了、JS 也在跑，就是过不去。表现是 awaitPass 20 秒超时
+                    // JS在跑，就是过不去。表现是 awaitPass 20 秒超时
                     // 连 html[lang] 都等不到（挑战页根本没渲染）。
                     //
                     // 换成不带 wv 的 Chrome 移动版 UA，挑战把它当普通 Chrome 处理，
@@ -1232,7 +1214,6 @@ final class SiteFetchWebView {
                     wv.addJavascriptInterface(new SiteBridge(), "__hgSiteRecv");
                     applyCookieHint();
                     installStealthEarly(wv);
-                    applyProxy(wv);
 
                     // 1×1 + GONE：attach 到 window 之后页面才「有窗口」，这是主进程那条路。
                     //
@@ -1263,22 +1244,6 @@ final class SiteFetchWebView {
         if (failed[0] != null) throw failed[0];
     }
 
-    /**
-     * 把当前生效的代理挂到这个 WebView 上。
-     *
-     * <p><b>这一步不能省</b>（2026-10-18 真机踩到）：隐藏 WebView 是**另一个网络栈**，
-     * {@code AiiHttp} 挂在 OkHttp 上的 {@code proxy()} 对它毫无作用。而需要过 Cloudflare
-     * 的站点恰恰全都是「国内直连不通、必须走代理」的那种 —— 不挂代理的表现是
-     * 「过盾 20 秒超时」，日志只说超时、看不出是网络根本不通，白查半天。
-     *
-     * <p>用的是 {@link androidx.webkit.ProxyController}（AndroidX WebKit）而不是
-     * {@code android.webkit.ProxyController}：后者 API 21+ 就有，但要求 WebView
-     * 跑在独立进程里才生效（{@code setProcessData} 那套），同进程里调它会抛。
-     * AndroidX 这份是对同进程场景的兼容封装，正是我们要的。
-     *
-     * <p>抛异常一律吞掉并退回直连 —— 代理配错不该让整个加源流程崩掉，
-     * 表现退回成「过不去」而不是「崩」。
-     */
     /**
      * 无窗口模式的可见性伪装。
      *
@@ -1338,109 +1303,6 @@ final class SiteFetchWebView {
             log("文档前置注入失败，退回 onPageStarted：" + e);
         }
     }
-
-
-    private void applyProxy(final WebView wv) {
-        try {
-            final java.net.Proxy proxy = AiiHttp.effectiveJavaProxy();
-            androidx.webkit.ProxyController controller = androidx.webkit.ProxyController.getInstance();
-
-            if (proxy == null || proxy == java.net.Proxy.NO_PROXY) {
-                // 直连不是「不设置」，是显式清掉 —— 否则上一次设的代理会留在
-                // WebView 的全局状态里，用户切回直连后请求还照样走代理。
-                controller.clearProxyOverride(MAIN, RUNNER);
-                log("直连（当前没有生效的代理）");
-                return;
-            }
-            java.net.SocketAddress address = proxy.address();
-            if (!(address instanceof java.net.InetSocketAddress)) {
-                log("代理地址不是 IP:PORT 形态，跳过：" + address);
-                return;
-            }
-            java.net.InetSocketAddress isa = (java.net.InetSocketAddress) address;
-            String url;
-            // 内置核心现在同时开 socks 和 http 两个入站（XrayConfig.httpInbound），
-            // WebView 优先走 http 那条 —— 它比 socks5 稳，也比自写桥稳。
-            int localHttp = 0;
-            try {
-                localHttp = ProxyCore.get(wv.getContext()).httpPort();
-            } catch (Throwable ignored) {
-            }
-            if (localHttp == 0) {
-                // 子进程：核心在主进程，只能靠主进程传来的端口。
-                // effectiveProxy 是 socks5://127.0.0.1:PORT，HTTP 入站在 PORT+1。
-                java.util.regex.Matcher m = java.util.regex.Pattern
-                        .compile("127\\.0\\.0\\.1:(\\d+)").matcher(proxyHint);
-                if (m.find()) {
-                    try {
-                        localHttp = Integer.parseInt(m.group(1)) + 1;
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-            if (localHttp > 0) {
-                url = "http://127.0.0.1:" + localHttp;
-                controller.setProxyOverride(configFor(url), MAIN, new Runnable() {
-                    @Override
-                    public void run() {
-                        log("WebView 代理已挂上（HTTP 入站）");
-                    }
-                });
-                log("WebView 走代理：HTTP 127.0.0.1:" + localHttp);
-                return;
-            }
-            if (proxy.type() == java.net.Proxy.Type.SOCKS) {
-                // ★ WebView 的 ProxyController 对 socks5 支持不稳（2026-10-19 实测）：
-                // 设置回调说「已挂上」，但页面根本不加载（onPageFinished 一次都不触发），
-                // 而同一个 socks 用 OkHttp 走是通的（能拿到 103）。
-                // 设备是 WebView 143，不是版本老的问题，是这条路本身不可靠。
-                //
-                // 所以在本进程起一个只认 CONNECT 的 HTTP→SOCKS 桥，WebView 走 http://。
-                // 桥只绑 127.0.0.1、只转发、不缓存，用完即弃。
-                url = "http://127.0.0.1:" + SocksBridge.ensure(isa.getHostString(), isa.getPort());
-            } else {
-                url = "http://" + isa.getHostString() + ":" + isa.getPort();
-            }
-
-            androidx.webkit.ProxyConfig config = configFor(url);
-
-            controller.setProxyOverride(config, MAIN, new Runnable() {
-                @Override
-                public void run() {
-                    log("WebView 代理已挂上");
-                }
-            });
-            log("WebView 走代理：" + proxy.type() + " " + url);
-        } catch (Throwable e) {
-            // 挂不上就退回直连 —— 代理配错不该让整个加源流程崩掉，
-            // 表现退回成「过不去盾」，而不是崩在设置代理这一步。
-            log("挂代理失败，退回直连：" + e.getClass().getSimpleName() + " " + e.getMessage());
-        }
-    }
-
-    private static androidx.webkit.ProxyConfig configFor(String url) {
-        java.util.List<androidx.webkit.ProxyConfig.ProxyRule> rules =
-                java.util.Collections.singletonList(
-                        new androidx.webkit.ProxyConfig.ProxyRule(
-                                androidx.webkit.ProxyConfig.MATCH_ALL_SCHEMES, url));
-        return new androidx.webkit.ProxyConfig(
-                rules, java.util.Collections.<String>emptyList(), false);
-    }
-
-    /** {@code setProxyOverride} 要求一个 Executor 和一个完成回调，两边都在主线程。 */
-    private static final java.util.concurrent.Executor MAIN =
-            new java.util.concurrent.Executor() {
-                @Override
-                public void execute(Runnable command) {
-                    command.run();
-                }
-            };
-
-    private static final Runnable RUNNER = new Runnable() {
-        @Override
-        public void run() {
-        }
-    };
 
     // ── 图片通道：导航过去再读像素 ────────────────────────────────────
 
@@ -1565,7 +1427,6 @@ final class SiteFetchWebView {
                         wv.setVisibility(View.GONE);
                         decor.addView(wv, new FrameLayout.LayoutParams(1, 1));
                     }
-                    applyProxy(wv);
                     imageView = wv;
                     // 图片通道的 WebView 也是「实例活着」的证据。alive 原来只有站点页
                     // 那条路（ensureWebView）会置位，纯封面场景（主进程常常只用到
@@ -1589,41 +1450,6 @@ final class SiteFetchWebView {
         if (failed[0] != null) throw new IOException("图片通道起不来：" + failed[0]);
         if (imageView == null) throw new IOException("图片通道起不来（没建出 WebView）");
     }
-
-    /**
-     * 代理从「没有」变成「有」之后，把 ProxyController 重挂一次。
-     *
-     * <p>2026-10-19 真机：冷启动时代理核心还没就绪（{@code [core] 核心就绪} 比
-     * WebView 第一次加载晚 300ms），那次 {@code applyProxy} 判定成「直连」，
-     * 而它只在建 WebView 的时候跑一次 —— 于是整个进程生命周期里这个 WebView
-     * 都在直连，missav 直连是 {@code ERR_CONNECTION_TIMED_OUT}，过盾永远超时。
-     */
-    private void reapplyProxyIfChanged() {
-        // 比的是「当前实际生效的代理」，不是 proxyHint —— 后者只有 :spider 进程会设，
-        // 主进程拿不到。2026-10-19 真机：主进程的 WebView 在代理核心起来之前就建好了，
-        // applyProxy 判定成直连，之后再也不重挂，missav 直连 ERR_CONNECTION_TIMED_OUT。
-        String want;
-        try {
-            java.net.Proxy proxy = AiiHttp.effectiveJavaProxy();
-            want = (proxy == null || proxy == java.net.Proxy.NO_PROXY)
-                    ? "direct" : String.valueOf(proxy.address());
-        } catch (Throwable e) {
-            return;
-        }
-        if (want.equals(appliedProxyHint)) return;
-        final WebView wv = webView;
-        if (wv == null) return;
-        appliedProxyHint = want;
-        onMain(new Runnable() {
-            @Override
-            public void run() {
-                applyProxy(wv);
-            }
-        });
-    }
-
-    /** 已经挂到 ProxyController 上的那份 hint。空串 = 没挂过（或挂的是直连）。 */
-    private volatile String appliedProxyHint = "";
 
     /** 把主进程递过来的 cookie 写进本进程的 CookieManager（每个进程只写一次）。 */
     private static void applyCookieHint() {

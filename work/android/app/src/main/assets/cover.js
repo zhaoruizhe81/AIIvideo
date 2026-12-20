@@ -82,15 +82,17 @@
     // 同一张封面可能同时出现在 hero、卡片、榜单里，用路径当 key 去重，
     // 避免同一张图并发拉好几次。上限 80，超了丢最早的。
     const coverRequests = new Map();
-    let observer = null;
+    // 原生有两个封面线程，额外两席允许取图与解码重叠。轮播预取也占用同一预算。
+    const limit = 4;
+    let active = 0;
+    const pending = new Map();
+    const preloads = new Map();
+    let preloadTimer = null;
+    const jobs = new Map();
+    const failures = new Set();
     let coverScrollTimer;
 
-    // ── 灰块上报（封面信任模型方案 §4.5，2026-10-31）──────────────────
-    //
-    // 按「页面灰块数」计数，不按「请求失败数」：Java 侧的负缓存会把失败合并、
-    // Report.Once 会把上报挡掉 —— 那批根本没发请求的封面在前端这里全看得见
-    // （占位字就是它们）。攒 15 秒合并成一条，防刷口径照 js-errors 的 MARKS：
-    // 首批必报，之后每满 10 个灰块再报一条。
+    // 在本机记录实际显示的占位图数量。首批之后每满 10 个再写一条日志。
     const trackFn = typeof deps.track === 'function' ? deps.track : null;
     let placeholderBuf = {};
     let placeholderTimer = null;
@@ -132,13 +134,63 @@
       catch { return String(url).split('?')[0]; }
     }
 
-    function get(url) {
+    function requestCover(url) {
       const key = coverKey(url);
       if (coverRequests.has(key)) return coverRequests.get(key);
-      const request = api('cover', { url }).catch(error => { coverRequests.delete(key); throw error; });
+      const request = api('cover', { url }).catch(error => {
+        if (coverRequests.get(key) === request) coverRequests.delete(key);
+        throw error;
+      });
+      // 可见图片抢先命中尚在排队的轮播预取时，直接交付同一份结果。
+      const waiting = preloads.get(key);
+      if (waiting) {
+        preloads.delete(key);
+        request.then(waiting.resolve, waiting.reject);
+      }
       coverRequests.set(key, request);
       if (coverRequests.size > 80) coverRequests.delete(coverRequests.keys().next().value);
       return request;
+    }
+
+    function get(url) {
+      const key = coverKey(url);
+      if (coverRequests.has(key)) return coverRequests.get(key);
+      if (preloads.has(key)) return preloads.get(key).promise;
+      const task = { url };
+      task.promise = new Promise((resolve, reject) => { task.resolve = resolve; task.reject = reject; });
+      preloads.set(key, task);
+      // 轮播会在 hydrate 之前提交整批 URL。等观察器优先派发首屏，独立调用也有时限。
+      if (preloadTimer === null) preloadTimer = setTimeout(flushPreloads, 64);
+      return task.promise;
+    }
+
+    function flushPreloads() {
+      if (preloadTimer === null) return;
+      clearTimeout(preloadTimer);
+      preloadTimer = null;
+      pump();
+    }
+
+    function release() {
+      active--;
+      pump();
+    }
+
+    function pump() {
+      while (active < limit && (pending.size || (preloadTimer === null && preloads.size))) {
+        if (pending.size) {
+          const job = pending.values().next().value;
+          pending.delete(job.image);
+          if (!current(job)) { cancel(job.image); continue; }
+          active++;
+          render(job).then(release, error => { console.warn('封面渲染异常', error); release(); });
+        } else {
+          const [key, task] = preloads.entries().next().value;
+          preloads.delete(key);
+          active++;
+          requestCover(task.url).then(task.resolve, task.reject).then(release);
+        }
+      }
     }
 
     function applyPalette(image) {
@@ -156,24 +208,85 @@
       slide.style.setProperty('--hero-tint-dark', colors.dark);
     }
 
-    async function loadInto(image) {
+    function current(job) {
+      const { image, url } = job;
+      return jobs.get(image) === job && image.isConnected && image.dataset.cover === url;
+    }
+
+    function cancel(image) {
+      failures.delete(image);
+      const job = jobs.get(image);
+      if (!job) return;
+      jobs.delete(image);
+      pending.delete(image);
+      delete image.dataset.loading;
+      if (job.stop) job.stop();
+      job.finish();
+    }
+
+    function loadInto(image) {
       const url = image.dataset.cover;
-      if (image.dataset.loading === '1') return;
+      const previous = jobs.get(image);
+      if (previous && current(previous)) return previous.done;
+      if (previous) cancel(image);
+      if (!image.isConnected || image.naturalWidth > 0) return Promise.resolve();
       if (!url) {
         image.closest('.poster')?.classList.remove('loading');
         image.closest('.poster')?.classList.add('fallback');
-        return;
+        observer.unobserve(image);
+        return Promise.resolve();
       }
+      failures.delete(image);
+      observer.observe(image);
       image.dataset.loading = '1';
+      const job = { image, url };
+      job.done = new Promise(resolve => { job.finish = resolve; });
+      jobs.set(image, job);
+      pending.set(image, job);
+      pump();
+      return job.done;
+    }
+
+    function decode(job, data) {
+      const image = job.image;
+      image.decoding = 'async';
+      return new Promise((resolve, reject) => {
+        let decodeTimer;
+        function finish(ok) {
+          if (!job.stop) return;
+          clearTimeout(decodeTimer);
+          job.stop = image.onload = image.onerror = null;
+          if (ok) resolve();
+          else reject(new Error('图片无法解码'));
+        }
+        job.stop = () => { finish(false); image.removeAttribute('src'); };
+        image.onerror = () => finish(false);
+        image.onload = () => {
+          image.onload = null;
+          if (!image.decode) return finish(true);
+          // 已触发 load 的图片可以直接显示。解码挂起时限时释放，取消则由 stop 立即释放。
+          const fallback = () => finish(image.naturalWidth > 0);
+          decodeTimer = setTimeout(fallback, 2000);
+          try { image.decode().then(() => finish(true), fallback); }
+          catch { fallback(); }
+        };
+        image.src = data;
+        if (image.complete && image.naturalWidth > 0 && image.onload) image.onload();
+      });
+    }
+
+    async function render(job) {
+      const { image, url } = job;
       const poster = image.closest('.poster');
-      // 字节是 Java 解密返回的，还是兜底直连的原址。失败分档（见下面 catch）靠它区分。
-      let fromJava = false;
+      let badBytes = false;
       try {
         let data = '';
-        try { data = await get(url); fromJava = true; }
+        try { data = await requestCover(url); }
         catch {
+          if (!current(job)) return;
           await new Promise(resolve => setTimeout(resolve, 450));
-          try { data = await get(url); fromJava = true; }
+          if (!current(job)) return;
+          try { data = await requestCover(url); }
           catch { data = ''; }
         }
         // 取字节失败时，最后一条路是把原址直接交给 <img>。
@@ -187,103 +300,114 @@
           if (!/^https?:\/\//i.test(url)) throw new Error('封面解密失败');
           data = url;
         }
-        if (!image.isConnected || image.dataset.cover !== url) return;
-        await new Promise((resolve, reject) => {
-          image.onload = () => { image.onload = image.onerror = null; resolve(); };
-          image.onerror = () => { image.onload = image.onerror = null; reject(new Error('图片无法解码')); };
-          image.src = data;
-          if (image.complete && image.naturalWidth > 0) { image.onload = image.onerror = null; resolve(); }
-        });
-        if (!image.isConnected || image.dataset.cover !== url) return;
+        if (!current(job)) return;
+        badBytes = /^data:/i.test(data);
+        await decode(job, data);
+        // 页面缓存保留原节点。解码刚完成时即使已摘下，也要同步海报状态。
+        if (jobs.get(image) !== job || image.dataset.cover !== url) return;
+        observer.unobserve(image);
         poster?.classList.remove('loading', 'fallback');
         poster?.classList.add('has-image');
         delete image.dataset.retryAfter;
         if (image.classList.contains('hero-image')) applyPalette(image);
       } catch (error) {
+        if (jobs.get(image) !== job || image.dataset.cover !== url) return;
         coverRequests.delete(coverKey(url));
-        if (image.isConnected) {
-          image.removeAttribute('src');
-          poster?.classList.remove('loading');
-          poster?.classList.add('fallback');
-          // 冻结分两档：Java 明确判定字节坏（解密/验图失败，或给了字节但浏览器解得开
-          // 才叫异常）才值得冻 5 分钟；兜底直连炸掉的（fromJava=false）根因是网络 /
-          // Java 层那次失败 —— 对密文图床直连本来就必炸，按 5 分钟冻就成了「一次抖
-          // 动整页灰五分钟」，只能短冻 30s 等它自己好。
-          //
-          // 判据不能再靠 error.message==='图片无法解码'：那条消息来自浏览器 onerror，
-          // 而 Java 解密失败/图床回错误页时是 get(url) 直接 reject、fromJava 连 true
-          // 都没置上，于是真正该冻 300s 的坏字节反而全落到 30s，300s 档几乎打不到。
-          // 现在分两种情况：
-          //   · fromJava=true   —— Java 给了 data: 字节（它已验过图）。走到 catch 只可能
-          //     是浏览器解码这一步炸了，等价于「字节坏」，冻 300s。
-          //   · fromJava=false  —— get(url) 没拿到字节，降级成原址直连（密文图床必炸）。
-          //     根因是网络/Java 那次失败，短冻 30s。
-          const badBytes = fromJava;
-          image.dataset.retryAfter = String(Date.now() + (badBytes ? 300000 : 30000));
-          // 灰块落地了，记一笔（合并上报，见 notePlaceholder）。
-          notePlaceholder(error.message);
-        }
+        image.removeAttribute('src');
+        if (!image.isConnected) return;
+        failures.add(image);
+        poster?.classList.remove('loading');
+        poster?.classList.add('fallback');
+        // 仅 data: 字节解码失败才长冻，直连失败短冻。
+        image.dataset.retryAfter = String(Date.now() + (badBytes ? 300000 : 30000));
+        notePlaceholder(error.message);
         const id = image.closest('[data-open-id]')?.dataset.openId || image.closest('.hero-slide,.category-spotlight')?.querySelector('[data-open-id]')?.dataset.openId || 'unknown';
         console.warn('封面加载失败', id, (() => { try { return new URL(url).host; } catch { return 'invalid'; } })(), error.message);
-      } finally { delete image.dataset.loading; }
+      } finally {
+        if (jobs.get(image) === job) {
+          jobs.delete(image);
+          delete image.dataset.loading;
+          job.finish();
+        }
+      }
+    }
+
+    function start(image, force = false) {
+      if (!image.isConnected || jobs.has(image) || image.naturalWidth > 0) return;
+      if (image.dataset.retryAfter) {
+        if (!force && Date.now() < Number(image.dataset.retryAfter)) {
+          failures.add(image);
+          return;
+        }
+        const card = image.closest('.poster');
+        card?.classList.remove('fallback');
+        card?.classList.add('loading');
+      }
+      loadInto(image);
     }
 
     function retry(force = false) {
-      const viewport = scroll.getBoundingClientRect();
-      content.querySelectorAll('img[data-cover]').forEach(image => {
-        if (image.naturalWidth > 0 || image.dataset.loading === '1') return;
-        if (!force && Date.now() < Number(image.dataset.retryAfter || 0)) return;
-        const card = image.closest('.poster');
-        if (card && !card.classList.contains('fallback')) return;
-        const box = image.getBoundingClientRect();
-        if (box.bottom < viewport.top - 320 || box.top > viewport.bottom + 320) return;
-        const row = image.closest('.film-row');
-        if (row) {
-          const visible = row.getBoundingClientRect();
-          if (box.right < visible.left - 250 || box.left > visible.right + 250) return;
-        }
-        card?.classList.remove('fallback');
-        card?.classList.add('loading');
-        loadInto(image);
+      failures.forEach(image => {
+        if (!image.isConnected) failures.delete(image);
+        else start(image, force);
       });
     }
 
-    // 视口外 320px 以内才建观察，避免把整页几十张图一次性拉起来。
+    const marginY = 480, marginX = 240;
+    const eagerImages = new WeakSet();
+    // rootBounds 已包括预取边距。只用观察器快照，挂接和续页时都不触发布局。
+    const observer = new IntersectionObserver(entries => {
+      const visible = new Set(), nearby = new Set();
+      entries.forEach(entry => {
+        const image = entry.target;
+        if (!image.isConnected || !entry.isIntersecting) {
+          // 一批快照中可能先进入再离开，避免批尾重新启动已取消的任务。
+          visible.delete(image);
+          nearby.delete(image);
+          cancel(image);
+          if (!image.isConnected) observer.unobserve(image);
+          return;
+        }
+        const { rootBounds: root, boundingClientRect: box } = entry;
+        if (root && box && (box.bottom <= root.top + marginY || box.top >= root.bottom - marginY ||
+            box.right <= root.left + marginX || box.left >= root.right - marginX)) nearby.add(image);
+        else if (eagerImages.has(image) || image.classList.contains('hero-image')) start(image);
+        else visible.add(image);
+      });
+      visible.forEach(image => start(image));
+      nearby.forEach(image => start(image));
+      flushPreloads();
+    }, { root: scroll, rootMargin: `${marginY}px ${marginX}px` });
+
     function observe(image) {
-      if (!observer) return;
+      if (image.naturalWidth > 0 || image.hasAttribute('src')) return;
       observer.observe(image);
     }
 
     function hydrate(root = content) {
-      if (observer) observer.disconnect();
-      observer = new IntersectionObserver(entries => {
-        entries.forEach(entry => {
-          if (!entry.isIntersecting) return;
-          const image = entry.target;
-          observer.unobserve(image);
-          loadInto(image);
+      if (root === content) {
+        observer.disconnect();
+        failures.clear();
+        jobs.forEach((job, image) => {
+          if (!current(job)) cancel(image);
+          else observer.observe(image);
         });
-      }, { root: scroll, rootMargin: '320px' });
-      // 首屏只立刻拉 6 张。
-      //
-      // 原来是 14 张。一屏 24 张卡、连续切几次分类，就是几十个 cover 请求同时在飞，
-      // 每个回来都要 JSON.parse 一段几十 KB 的 base64 再塞进 img.src —— 那是主线程上
-      // 一段一段的占用。单次点击看不出来（janky 1%），连点时累积成「卡」。
-      // 剩下的交给观察器，滚到哪儿拉哪儿。
-      root.querySelectorAll('img[data-cover]').forEach((image, index) => {
-        if (image.naturalWidth > 0) return;
-        if (index < 6 || image.classList.contains('hero-image')) loadInto(image);
-        else observer.observe(image);
+      }
+      hydrateList(root.querySelectorAll('img[data-cover]:not([src])'), 4);
+    }
+
+    // eager 只为可见项排序，续页追加在数屏外时无需提前拉取。
+    function hydrateList(images, eager = 8) {
+      images.forEach((image, index) => {
+        if (jobs.has(image) || image.naturalWidth > 0 || image.hasAttribute('src')) return;
+        if (index < eager) eagerImages.add(image);
+        else eagerImages.delete(image);
+        observer.observe(image);
       });
     }
 
-    // 列表场景：前 eager 张立刻加载，其余交给观察器。
-    // （app.js 里原来直接摸 observer 变量，那是模块内部状态，不该外露。）
-    function hydrateList(images, eager = 8) {
-      images.forEach((image, index) => index < eager ? loadInto(image) : observe(image));
-    }
-
     scroll.addEventListener('scroll', () => {
+      if (!failures.size) return;
       clearTimeout(coverScrollTimer);
       coverScrollTimer = setTimeout(() => retry(), 160);
     }, { passive: true });

@@ -1,45 +1,11 @@
-/*
- * AIIvideo —— 未捕获异常与未处理 rejection 的唯一出口。
- *
- * 这是埋点链上最后一块缺的（TODO 里 C 批那条「WebView 侧 window.onerror /
- * unhandledrejection 经桥转成 js_error」）：report 桥、服务端 events 表、
- * ReportQueue 全都现成，只差把浏览器异常送进去的这一个钩子。
- *
- * ── 四条硬约束，动之前先读完 ───────────────────────────────────────────
- *
- * ① **必须排在 app.html 的第一个**。放后面就漏掉前面所有脚本的解析错误，而
- *    「某个分片没打进包 / 语法坏了导致页面白屏」正是它最该抓到的那类故障。
- *
- * ② **不走 bridgeCall('report')，走 AndroidHost.reportJs**。桥那套回包会灌一句
- *    window.NativeCallbacks.resolve(id, …)，而 NativeCallbacks 定义在 app.js ——
- *    app.js 整份没执行时这一句自己就是个 TypeError，被钩子接住再报就是死循环。
- *    偏偏「app.js 没跑起来」就是最该抓的那个场景，所以这条路不能有回程。
- *
- * ③ **堆栈的键叫 trace，不叫 stack**。Java 侧 Report.fit() 只收缩 trace 和 msg
- *    两个键，其余它看都不看。用 stack 当键名就是整条顶穿 EVENT_BUDGET(3800)，
- *    服务端 4096 一拦进 dead/，日志里只剩一行 Log.w —— 2.0.22 刚修掉的那种
- *    「数据在看不见的地方消失」会原样复现。
- *
- * ④ **不传 source**。不传，Java 侧就回落到 SiteProfile 装配时挂上的真实源标签
- *    （51cg / mrds66）；传了等于拿这里的值覆盖它。而 app.js 里那个同名变量
- *    contentSource 恒为 'hongguo'，播出去的「源」那一列就全是假的。
- *
- * ── 为什么要有防刷 ─────────────────────────────────────────────────────
- * 封面那 1340 条「解密结果无效」就是「同一个坏东西被重试 16 次」刷出来的。
- * 一个坏掉的渲染循环比那猛两个数量级：每帧一条，几秒钟就能把队列撑满。
- * 所以同一类错误只在第 1 / 10 / 100 / 1000 次上报，每个会话另有 50 条硬顶。
- * 抓到的是「有没有这回事」，不是「刷了多少次」—— 后者由服务端按事件数看。
- */
 (() => {
   'use strict';
 
-  /** 每个页面会话最多发这么多条。远低于 ReportQueue 的 MAX_BACKLOG(600)，撑不爆队列。 */
   const SESSION_CAP = 50;
 
-  /** 堆栈字节上限。和 Report.fit() 的收缩档位（1200/600/200）同一个量级，自己先收住。 */
   const MAX_TRACE = 2000;
 
-  /** 同一 key 只在这几个出现次数上上报。1 是首犯，10/100/1000 是「还在犯」。 */
+  // 同一错误只在这些次数写本地日志。
   const MARKS = [1, 10, 100, 1000];
 
   /** 堆栈只留前这么多帧 —— 12 帧足够看出是哪个模块，40 帧只是把预算吃光。 */
@@ -79,14 +45,13 @@
     let used = 0;
     for (const ch of source) {
       const size = utf8Length(ch);
-      if (used + size > max - 1) break;          // 留 1 个字节给省略号
+      if (used + size > max - 3) break;
       out += ch;
       used += size;
     }
     return out + '…';
   }
 
-  /** 错误消息截到 200 字，和 Java 侧 Report.text(msg, 200) 一致。 */
   function clipMessage(text) {
     const source = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
     return source.length <= 200 ? source : source.slice(0, 199) + '…';
@@ -144,40 +109,20 @@
     if (typeof reason === 'object') {
       let text;
       try { text = JSON.stringify(reason); } catch (cyclic) { text = Object.prototype.toString.call(reason); }
-      return { code: (reason.constructor && reason.constructor.name) || 'Object', message: clipMessage(text), stack: '' };
+      return { code: reason.constructor?.name || 'Object', message: clipMessage(text), stack: '' };
     }
     return { code: typeof reason, message: clipMessage(String(reason)), stack: '' };
   }
 
-  /** 真要发出去的那一下。所有失败都吞掉，调用点不用 try/catch。 */
-  function post(payload) {
-    try {
-      if (window.AndroidHost && typeof window.AndroidHost.reportJs === 'function') {
-        window.AndroidHost.reportJs(JSON.stringify(payload));
-      }
-      // 没有 AndroidHost（在普通浏览器里打开这个页面）就什么都不做。这是正常场景，
-      // 不是错误 —— 前端调试时经常直接在 Chrome 里开 app.html。
-    } catch (ignored) {
-    }
-  }
-
   function send(stage, code, message, stack, where) {
-    if (busy) return;
+    if (busy || sent >= SESSION_CAP) return;
     busy = true;
     try {
       const key = [stage, code, message, where].join('|');
       const count = (seen[key] || 0) + 1;
       seen[key] = count;
 
-      if (count > SESSION_CAP) {
-        suppressed += 1;
-        return;
-      }
       if (MARKS.indexOf(count) < 0) {
-        suppressed += 1;
-        return;
-      }
-      if (sent >= SESSION_CAP) {
         suppressed += 1;
         return;
       }
@@ -194,15 +139,8 @@
       if (route) props.route = route;
       // seen > 1 才有意义：等于 1 是首犯，写进去只是噪音。
       if (count > 1) props.seen = count;
-      // 有被压掉的才带上，让服务端知道「这一条代表的不止一次」。
       if (suppressed > 0) props.suppressed = suppressed;
-
-      post({
-        kind: 'js',
-        name: 'js_error',
-        // 故意不带 source：让 Java 侧回落到 SiteProfile 挂上的真实源标签。
-        props: props
-      });
+      console.error('[AIIvideo]', JSON.stringify({ kind: 'js', name: 'js_error', props }));
     } catch (ignored) {
     } finally {
       busy = false;
@@ -236,7 +174,7 @@
 
   /*
    * 不调 event.preventDefault()：默认行为（console 里打一行）保持原样。
-   * 这个改动只增加一条上报，不改变任何既有的调试体验。
+   * 另记一条带路由和行号的本地日志。
    */
   window.addEventListener('unhandledrejection', function (event) {
     try {

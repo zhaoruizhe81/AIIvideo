@@ -107,11 +107,11 @@ function renderMarket() {
     content.innerHTML = `<div class="listing-page"><button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
       <h1>源市场</h1>
       <p>粘一个源清单地址。清单由提供者维护，App 不内置任何地址。</p>
-      <form id="market-form" class="password-form">
+      <form id="market-form" class="source-entry-form">
         <label for="market-value">源市场地址</label>
         <input id="market-value" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/market.json">
         <p class="field-hint">地址必须以 https:// 开头，返回 JSON：{"sources":[{"name":"…","desc":"…","url":"…"}]}</p>
-        <p id="market-error" class="auth-error" role="alert" hidden></p>
+        <p id="market-error" class="form-error" role="alert" hidden></p>
         <button type="submit">使用这个市场</button>
       </form>
       <p class="market-footnote">没有清单地址？可以在「内容源」里手动添加单个源。</p>
@@ -163,8 +163,6 @@ function goMarket() {
 //               json 配置（那份配置里写着 web.spider: 'x'）才真的用上。
 //   …/x.json  → 源配置。走 sourceCommand('use')，切换并重启。
 //   没有后缀  → 按配置处理。老用户粘的本来就是这种地址，那条路一直是配置。
-//
-// 为什么不让用户自己选入口：这是加源唯一的门，多一个下拉框就多一次「我该点哪个」。
 function sourceKindOf(url) {
   const clean = String(url || '').trim().replace(/[?#].*$/, '').toLowerCase();
   return /\.js$/.test(clean) ? 'spider' : 'config';
@@ -173,6 +171,76 @@ function sourceKindOf(url) {
 /** 装 spider 源码，返回 {id,name,version}；失败把原因抛给调用方。 */
 async function installSpiderSource(url) {
   return (await bridgeCall('spider', { op: 'install', url })) || {};
+}
+
+let sourceFileBusy = false;
+
+function sourceFilePreview(file) {
+  // 确认框用 textContent 渲染，字段内换行和双向控制字符不能伪造下一行标签。
+  const field = value => String(value || '未注明').replace(/[\r\n\u2028-\u202e\u2066-\u2069]/g, ' ');
+  return [
+    file.spiderId ? '此文件包含会运行的脚本代码。请仅安装你信任的来源。' : '请核对来源和访问域名，仅安装你信任的配置。',
+    file.installed ? '已安装此源。继续将覆盖原配置，切换到该源并重启。' : '安装后会切换到该源并重启。',
+    '', `名称　${field(file.name)}`, `版本　${field(file.version)}`, `作者　${field(file.author)}`,
+    `来源　${field(file.origin)}`, `脚本　${file.spiderId ? field(file.spiderId) : '无'}`,
+    '', '访问域名（静态识别）',
+    '仅列出从源文件声明中识别的域名，列表可能不完整。脚本动态生成的地址或配置中的绝对路径可能指向其他域名。',
+    ...(file.hosts.length ? file.hosts.map(field) : ['未识别到域名声明']),
+  ].join('\n');
+}
+
+function isHttpsSource(url) {
+  return typeof url === 'string' && /^https:\/\/[^/?#\s]+/i.test(url) && !/[\s\u202a-\u202e\u2066-\u2069]/.test(url);
+}
+
+// 仅安装源包并重启时返回 true。已确认的地址交给添加源面板处理，其余返回 false。
+async function transferSourceFile(mode) {
+  if (sourceFileBusy) return false;
+  sourceFileBusy = true;
+  const startRoute = routeToken, page = state.route, session = window.HGSetup.session;
+  const current = () => routeToken === startRoute && state.route === page && window.HGSetup.session === session;
+  try {
+    if (mode === 'share' || mode === 'share-url') {
+      const active = () => asArray(state.sources).find(item => item.active);
+      const source = active();
+      const address = mode === 'share-url';
+      if (!source || (address && !isHttpsSource(source.url))) return false;
+      const message = address ? `地址可能含有访问令牌等敏感信息。仅向信任的人展示。\n\n${source.url}`
+        : '动态二维码包含当前源配置和随附脚本，可能含有访问令牌等敏感信息。仅向信任的人展示。';
+      if (!await askConfirmation(address ? '分享源地址？' : '分享当前源？', message, '显示二维码', false, true)
+          || !current() || active()?.url !== source.url) return false;
+      await api('source-file-show', address ? {url: source.url} : {}, 0);
+      return false;
+    }
+    if (mode === 'export') {
+      if (!await askConfirmation('导出当前源？', '导出的 .aiisource 文件包含源配置，可能含有访问令牌等敏感信息。请妥善保管，分享前检查文件内容。', '选择保存位置') || !current()) return false;
+      if (await api('source-file-export', {}, 0)) toast('已导出当前源');
+      return false;
+    }
+    if (mode !== 'scan' && mode !== 'import') return false;
+    const file = await api(mode === 'scan' ? 'source-file-scan' : 'source-file-open', {}, 0);
+    if (!file) return false;
+    if (mode === 'scan' && !file.token) {
+      if (!current()) return false;
+      if (!isHttpsSource(file.url)) throw new Error('请扫描 HTTPS 源或清单地址');
+      if (!await askConfirmation('使用这个地址？', `请确认来源可信。添加单个源会重启应用，清单可多选。\n\n${file.url}`,
+        '确认添加', false, true) || !current()) return false;
+      return file.url;
+    }
+    const token = file.token;
+    if (!current() || !await askConfirmation('导入内容源', sourceFilePreview(file),
+      file.installed ? '覆盖并使用' : '安装并使用', false, true) || !current()) {
+      await api('source-file-cancel', {token}, 0);
+      return false;
+    }
+    const result = await api('source-file-install', {token}, 0);
+    if (!result || !result.name) throw new Error('未能安装内容源');
+    toast('已安装，正在重启…');
+    restartAfterSource(() => location.reload());
+    return true;
+  } finally {
+    sourceFileBusy = false;
+  }
 }
 
 function renderSourceSettings() {
@@ -197,7 +265,7 @@ function renderSourceSettings() {
     }
     return `<li class="source-row${item.active ? ' is-active' : ''}">
       <button type="button" class="source-pick" data-source-use="${esc(url)}" ${item.active ? 'disabled' : ''}>
-        <span><strong>${esc(label)}</strong><small>${esc(url)}</small></span>
+        <span><strong>${esc(label)}</strong><small>${isFileSource(url) ? '本地源文件' : esc(url)}</small></span>
         ${item.active ? '<em>当前</em>' : icon('arrow')}
       </button>
       <button type="button" class="source-note" data-source-note="${esc(url)}" aria-label="改 ${esc(label)} 的备注">备注</button>
@@ -216,8 +284,15 @@ function renderSourceSettings() {
         <span class="settings-tail"><button type="button" class="settings-mini" data-market="1">源市场</button></span>
       </div>
       ${items.length ? `<ul class="source-list">${rows}</ul>` : ''}
-      <p class="settings-form-hint">切换源会重启应用。第二次之后走本地缓存，不用再等网络。</p>
-      ${active ? `<div class="settings-row is-action"><button type="button" class="settings-quiet" data-source-refetch="${esc(String(active.url || ''))}">重新拉取这个源的配置</button></div>` : ''}
+      <p class="settings-form-hint">切换源会重启应用。${active && isFileSource(active.url) ? '如需更新，请重新导入源文件。' : ''}</p>
+      ${active && !isFileSource(active.url) ? `<div class="settings-row is-action"><button type="button" class="settings-quiet" data-source-refetch="${esc(String(active.url || ''))}">重新拉取这个源的配置</button></div>` : ''}
+      <div class="settings-row is-action source-files">
+        <button type="button" data-source-file="scan">扫码（含相册）</button>
+        <button type="button" data-source-file="import">导入源文件</button>
+        ${active ? '<button type="button" data-source-file="export">导出当前源</button>' : ''}
+        ${active ? '<button type="button" data-source-file="share">分享源（动态码）</button>' : ''}
+        ${active && isHttpsSource(active.url) ? '<button type="button" data-source-file="share-url">分享地址（静态码）</button>' : ''}
+      </div>
     </section>
 
     <section class="settings-card" aria-label="添加源">
@@ -225,10 +300,10 @@ function renderSourceSettings() {
         <span class="settings-icon">${icon('market')}</span>
         <span class="settings-body"><strong>添加一个源</strong><small>贴 .json 配置或 .js 源码，按后缀自动分流</small></span>
       </div>
-      <form id="source-form" class="password-form settings-form">
+      <form id="source-form" class="source-entry-form settings-form">
         <input id="source-value" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/source.json 或 …/source.js" aria-label="源地址">
         <input id="source-alias" type="text" maxlength="40" autocomplete="off" placeholder="备注（可留空），比如「量子」" aria-label="备注">
-        <p id="source-error" class="auth-error" role="alert" hidden></p>
+        <p id="source-error" class="form-error" role="alert" hidden></p>
         <button type="submit">添加并切换</button>
       </form>
       <p class="settings-form-hint">.json 是源配置（切换并重启）；.js 是 spider 源码（装进运行时，不切换源）。</p>
@@ -263,7 +338,7 @@ async function refreshSources() {
   // 规则：这套配置把 /api/videos/{id} 翻成哪个地址，把 {id} 挖掉剩下的那串。
   // 名字会被人改、同一个站还能挂两个名字，靠名字的话改一次名历史就全断；
   // 而 id 只在源内部唯一，只有「翻到哪儿」才决定了历史能不能互通。
-  window.HG_SOURCE_KEY = listing.identity || '';
+  window.HG_SOURCE_KEY = listing.identity || window.HG_SOURCE_KEY || 'hongguo';
 }
 
 // 这条历史记录属不属于当前内容源。
