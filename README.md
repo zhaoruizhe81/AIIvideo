@@ -1,71 +1,97 @@
-<p align="center"><img src="docs/screenshots/icon.svg" alt="AIIvideo" width="88"></p>
-
-<h1 align="center">AIIvideo</h1>
+<h1 align="center">
+  <img src="docs/screenshots/banner.jpg" width="100%" alt="AIIvideo · 片源自己选，进度留在本机。Android ARM64 播放器首页与剧集详情">
+</h1>
 
 <p align="center">
-<a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest"><img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-D69C04?style=flat-square&logo=android&logoColor=white"></a>
-<a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/zhaoruizhe81/AIIvideo?style=flat-square&color=D69C04&label=Release&logo=github&logoColor=white"></a>
-<a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-D69C04?style=flat-square&logo=gnu&logoColor=white"></a>
+  <strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
 </p>
 
-<p align="center"><b>一个安卓播放器壳。内容源由你决定。</b></p>
+<p align="center">
+  <a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest"><img alt="最新发布版" src="https://img.shields.io/github/v/release/zhaoruizhe81/AIIvideo?style=flat-square&amp;color=ffca45&amp;label=Release&amp;logo=github"></a>
+  <img alt="Android 8.0 及以上，arm64-v8a" src="https://img.shields.io/badge/Android_8.0%2B-arm64--v8a-303239?style=flat-square&amp;logo=android&amp;logoColor=white">
+  <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-303239?style=flat-square"></a>
+</p>
 
-<p align="center">装完是空的 —— 不自带任何内容，第一次打开停在「设置源」。</p>
+**AIIvideo 是一款可自选内容源的 Android 开源播放器。** 从首页接着看上次那一集，或上下滑动切集。喜欢、收藏和逐集进度按源分开保存在手机上，无需注册账号。
 
-## 首页
-
-轮播、分类胶囊、精选推荐，形状全部由源配置决定。换一个源就换一套界面，没有哪个入口是被硬留下来的。
-
-<p align="center"><img src="docs/screenshots/home.jpg" alt="首页：轮播、分类胶囊、精选推荐"></p>
+> 应用不内置片库。首次打开可以先浏览「我的」、调整外观或恢复备份。下图和使用说明对应当前仓库源码，已发布 APK 的功能以 [Release 说明](https://github.com/zhaoruizhe81/AIIvideo/releases) 为准。
 
 ## 添加内容源
 
-首次打开直接进入首页。可以先浏览「我的」、调整设置或恢复备份。准备好后，在首页或「我的 → 设置 → 内容源」导入 `.aiisource` 文件，核对名称、作者、域名和脚本后确认安装。也可以填写在线配置地址。
+在 Android 8.0 及以上的 `arm64-v8a` 设备上安装 APK。打开首页，或进入 **我的 → 设置 → 内容源**，按手头的材料选择入口。
 
-也可以扫码或从相册选择二维码图片、GIF。静态码指向 HTTPS 源配置或清单，动态码通过 BC-UR 喷泉码传输完整单站源文件，漏帧时可继续扫描恢复。进入「内容源」可导出当前源或向另一部手机展示二维码。配置可能含访问令牌，分享前请检查。制作方法见[源文件与二维码](docs/源文件格式.md)。
+| 你拿到的是 | 在手机上怎么做 |
+| --- | --- |
+| **`.aiisource` 文件** | 选「导入源文件」，核对源名称、作者、访问域名和脚本，确认后切换到新源。 |
+| **二维码图片或 GIF** | 选「扫码（含相册）」。可以对准另一块屏幕，也可以从相册选择原图，无需授予相机权限。 |
+| **HTTPS 链接** | 单站 `.json` 配置粘贴到「通过地址添加」。如果拿到的是多站清单，进入「源市场」挑选要用的源。 |
 
-接口、封面和视频都使用设备的系统网络。旧配置中的 `net.proxy` 不再生效。
+<details>
+<summary><strong>动态二维码要扫多久？能离线导入吗？</strong></summary>
 
-## 竖屏播放流
+静态码保存的是配置或清单地址，确认后需要联网获取。动态码通过 BC-UR 喷泉码传输完整源文件，可以从中途开始扫。漏掉几帧时继续对准屏幕，等分片恢复完成后核对预览。
 
-上下滑切集，左右划拖进度（一屏宽约 120 秒，拖动中中央显示目标位置），两条轴不抢。横屏只旋转播放区，滚动容器不动；倍速、画面翻转、断点续播都在。
+从相册导入请保留原始 GIF，单帧截图通常只含一部分数据。动态码最多传输 **128 KiB**，更大的包请直接传文件。文件和动态码均可离线导入，浏览和播放仍可能需要联网。
 
+详见[源文件格式与二维码分享](docs/源文件格式.md)。
 
-## 详情与选集
+</details>
 
-单集、多集、多线路都能画出来。点进详情直接起播，不用来回跳。
+## 从首页到下一集
 
+<p align="center">
+  <a href="docs/screenshots/home.jpg"><img width="31%" src="docs/screenshots/home.jpg" alt="浅色首页，海报下方可横滑继续观看"></a>&nbsp;
+  <a href="docs/screenshots/detail.jpg"><img width="31%" src="docs/screenshots/detail.jpg" alt="深色详情，续播第 3 集并显示观看进度"></a>&nbsp;
+  <a href="docs/screenshots/library.jpg"><img width="31%" src="docs/screenshots/library.jpg" alt="媒体库，分别查看观看历史、喜欢与收藏"></a>
+</p>
 
-## 点赞、收藏与观看历史
+<p align="center"><sub>点击图片查看大图。首页和详情使用缓存海报与演示进度，实际片目和分类由内容源提供。</sub></p>
 
-点赞和收藏互相独立。片单、每集播放进度和搜索记录都保存在本机 SQLite，按内容源分开。切回原来的源就能继续看。应用没有账号系统和云同步。
+- **接着看**　首页「继续观看」可横滑选择最近的影片。详情页标出上次看到的集数和进度，也可以直接选集。
+- **竖屏播放**　追剧时上下滑动切集，刷视频模式下则切换影片。左右拖动可预览目标时间。播放器还支持倍速、横屏和画面翻转。
+- **整理片单**　「喜欢」和「收藏」互相独立。在「我的」里搜索片名、批量整理记录，切回原来的源还能找到之前的进度。
 
-从旧版升级时，应用会一次性合并本机匿名记录和当前账号的本机记录。其他账号的旧记录保留在原位置，不会自动导入。没有来源标记的记录归入首次迁移时使用的源。
+## 备份与换机
 
-换机前在「我的 → 设置 → 本机数据」导出 JSON 备份，在新设备添加相同的源并恢复。备份包含所有源的片单、进度和搜索记录，不含源配置、视频或播放偏好。恢复时按时间合并。文件为明文，最大 16 MiB，请妥善保管。
+**换机前请分别保存内容源和观看记录。** AIIvideo 不做云同步，数据备份也不包含源配置、视频或播放偏好。
 
-## 搜索历史
+| 需要保留 | 旧手机 | 新手机 |
+| --- | --- | --- |
+| 内容源 | 「设置 → 内容源 → 导出当前源」，多个源分别导出 | 导入对应的 `.aiisource` 文件 |
+| 所有源的片单、逐集进度和搜索记录 | 「设置 → 本机数据管理 → 导出备份」 | 在「本机数据管理」中选「从文件恢复」，相同记录保留较新版本 |
 
-点击搜索框、还没输入的时候浮出一块「搜索历史」：胶囊点一下拿那个词重搜，右上角
-「清空」要确认。上限 20 条、最近在前、去重不分大小写；面板宽度跟搜索框现量对齐。
-清除内容缓存会保留搜索记录。
+源文件可能含访问令牌或私有地址。源文件和 JSON 备份均为明文，备份上限为 **16 MiB**。请妥善保管，恢复出厂设置前先确认两类文件都已保存。
 
-## 安装
+<details>
+<summary>查看内容源与设置界面</summary>
 
-在运行 Android 8.0 及以上的 arm64 设备上，从 [Releases](https://github.com/zhaoruizhe81/AIIvideo/releases/latest) 下载并安装 APK。
+<p align="center">
+  <a href="docs/screenshots/sources.jpg"><img width="40%" src="docs/screenshots/sources.jpg" alt="内容源管理，扫码、导入文件或粘贴配置地址"></a>&nbsp;
+  <a href="docs/screenshots/settings.jpg"><img width="40%" src="docs/screenshots/settings.jpg" alt="设置中的本机数据管理、播放器和外观选项"></a>
+</p>
 
-配置从哪来：自己写一份，或者用别人分享的。格式看 [站点配置参考](docs/站点配置参考.md) —— 完整字段表、响应形状、三道校验的报错对照，以及一份能直接抄的最小配置。
+</details>
 
-要自己写一个内容源（爬虫）见 [Spider 接入规范](docs/spider-接入规范.md) —— 配置字段、JS 侧的 `net`/`netAll` 契约、七个能力的返回形状、盾后站点怎么声明、90 秒预算和 4MB 上限这些硬约束，以及一份能跑的最小源和常见故障对照表。
+<details>
+<summary>旧版升级、记录上限与清理范围</summary>
 
-**恢复出厂设置会清除所有来源的本地记录、缓存和内容源。** 需要保留片单时请先导出备份。
+- 升级时会一次性合并本机匿名记录和当前账号的本机记录。其他账号的旧记录保留在原位置。没有来源标记的记录归入首次迁移时使用的源。
+- 每个源保留最近观看的 50 部影片和 20 条搜索词。搜索历史按时间倒序排列，忽略大小写去重。
+- 清除内容缓存会保留搜索记录。**恢复出厂设置会删除全部内容源、片单、搜索历史、偏好和缓存，且不可撤销。**
+
+</details>
+
+## 制作内容源与参与开发
+
+| 想做什么 | 参考资料 |
+| --- | --- |
+| 编写第一个源 | [站点配置参考](docs/站点配置参考.md) · [Spider 接入规范](docs/spider-接入规范.md) · [示例配置](docs/samples/spiders/) |
+| 打包、分享或维护多个源 | [源文件与二维码](docs/源文件格式.md) · [源市场清单](docs/源市场清单.md) · [项目内制源 Skill](skill/aiivideo-source/SKILL.md) |
+| 本地构建与调试 | [Android 工程](work/android/README.md) · [模块划分](docs/模块划分.md) · [真机 WebView 调试](docs/真机WebView调试.md) |
+| 排查网络或发布新版 | [出站请求](docs/出站请求的两条通道.md) · [维护与发版](docs/开发说明.md) · [文档索引](docs/README.md) |
+
+接口、封面和视频都走设备的系统网络。旧源中的 `net.proxy` 配置已停用。
 
 ## 许可与致谢
 
-- 源码以 [GPL-3.0](LICENSE) 许可证开源。
-- 应用外壳基于一个已有的安卓应用改造。早期以补丁集形式维护，2026-10-17 起是独立的 Gradle 源码工程。
-- 「壳 + 自带源」这个交互范式来自 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC) 一系。
-
-## 开发
-
-[Android 构建与测试](work/android/README.md) · [维护与发版](docs/开发说明.md) · [全部文档](docs/README.md)
+源码以 [GPL-3.0](LICENSE) 许可发布。项目由已有 Android 应用改造而来，早期以补丁集维护，自 2026 年 10 月 17 日起使用独立的 Gradle 工程。由用户自行添加内容源的设计借鉴了 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC)。
