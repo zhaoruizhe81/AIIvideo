@@ -9,8 +9,9 @@ final class Endpoints {
 
     private static final String AKAMS_A = "https://gh.dpik.top";
     private static final String AKAMS_B = "https://gh-proxy.com";
+    // 2.x 与 3.x 的发布证书不同，旧版继续读取原清单，避免提示无法覆盖的更新。
     private static final String RAW_UPDATE =
-            "https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/android-update.json";
+            "https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/android-update-v3.json";
     static final String UPDATE_MANIFEST = "[\""
             + AKAMS_A + "/" + RAW_UPDATE + "\",\""
             + AKAMS_B + "/" + RAW_UPDATE + "\",\""

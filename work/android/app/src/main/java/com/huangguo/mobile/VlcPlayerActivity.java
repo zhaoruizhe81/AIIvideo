@@ -77,6 +77,7 @@ public class VlcPlayerActivity extends Activity {
     private static final String KEY_LAST = "last";
 
     private static final long HIDE_CONTROLS_MS = 3200;
+    private static final long SINGLE_START_TIMEOUT_MS = 15_000L;
     private static final long SEEK_SPAN_MS = 180000;   // 横划满屏 = 3 分钟
     private static final float TOUCH_SLOP_DP = 14f;
 
@@ -103,6 +104,10 @@ public class VlcPlayerActivity extends Activity {
     private boolean ended = false;
     private String errorText = "";
     private long savedPosition = 0;
+    private Runnable singleTimeout;
+    private boolean resumed;
+    private boolean singlePaused;
+    private boolean singleErrorPending;
 
     private long playStartedAt;
     private boolean playErrorReported;
@@ -437,12 +442,18 @@ public class VlcPlayerActivity extends Activity {
             eps = new int[epsRaw.length()];
             for (int i = 0; i < epsRaw.length(); i++) eps[i] = epsRaw.optInt(i, i + 1);
             curPos = clampIndex(payload.optInt("index", 0), eps.length);
-            String seed = payload.optString("url", "");
-            if (isHttpUrl(seed)) session.accept(curPos, seed, payloadAlts(),
-                    payload.optLong("at", System.currentTimeMillis()));
         } else {
-            feedMode = false;
+            eps = new int[0];
+            curPos = 0;
         }
+        seedEpisode(session, curPos, payload);
+    }
+
+    /** 单集和多集起播共用一次线路装载。换线时只推进游标，避免再次读入坏地址。 */
+    static void seedEpisode(VlcSession session, int pos, JSONObject payload) {
+        String seed = payload.optString("url", "");
+        if (isHttpUrl(seed)) session.accept(pos, seed, payloadAlts(payload),
+                payload.optLong("at", System.currentTimeMillis()));
     }
 
     // ── 形态判定与页访问器（纯函数，供单测钉住）──────────────────────
@@ -565,7 +576,9 @@ public class VlcPlayerActivity extends Activity {
                         + AiiHttp.describe(e));
                 return;
             }
-            activate(curPos);
+            // 首次布局尚未创建 TextureView，由目标页的 surface 回调发起播放。
+            PageView initial = feedAdapter.pageAt(curPos);
+            if (initial != null && initial.texture.isAvailable()) activate(curPos);
             return;
         }
         final String url = payload.optString("url", "");
@@ -620,6 +633,10 @@ public class VlcPlayerActivity extends Activity {
         // （比如 320×192）铺在左下角 —— 表现是「有声音、画面缩在角落一小块」。
         applyWindowSize();
 
+        playSingleLine(url, (float) payload.optDouble("rate", 1.0));
+    }
+
+    private void playSingleLine(String url, float rate) {
         Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
         // 有些站的 CDN 会校验 Referer/UA，缺了就只回一小段或直接 403。页面那边
         // 拿不到这两个头（同样是 WebView 的限制），在这里补上。
@@ -628,22 +645,78 @@ public class VlcPlayerActivity extends Activity {
         if (referer.length() > 0) media.addOption(":http-referrer=" + referer);
         if (agent.length() > 0) media.addOption(":http-user-agent=" + agent);
         media.setHWDecoderEnabled(hwDecode, false);
-        setMedia(player, media, curPos);
+        VlcEventGate.Binding binding = setMedia(player, media, curPos);
 
-        float rate = (float) payload.optDouble("rate", 1.0);
         if (rate > 0.1f && Math.abs(rate - 1.0f) > 0.01f) player.setRate(rate);
 
         tPlay = System.currentTimeMillis();
         player.play();
         android.util.Log.i("HG.Vlc", "play() 提交：libVLC " + (tVlcReady - tCreate)
                 + "ms，建播放器到提交 " + (tPlay - tVlcReady) + "ms");
-        if (startedAt > 2000) {
-            // play() 之后立刻 setTime 会被丢掉（还没有 demuxer），所以等长度的
-            // 第一个事件再来落位置 —— 见 handleEvent 里的 LengthChanged。
-        }
-
+        singleTimeout = () -> {
+            if (!resumed || singlePaused || destroyed || isFinishing() || feedMode || ended
+                    || !events.matches(binding, player, curPos, session.generation())) return;
+            android.util.Log.w("HG.Vlc", "单集起播超时，等待视频输出 " + SINGLE_START_TIMEOUT_MS + "ms");
+            failSingleLine(true);
+        };
+        resumeSingleChecks();
+        controls.setSpinnerVisible(true);
         controls.setMeta((hwDecode ? "硬解优先" : "软解") + " · " + abi());
+        ui.removeCallbacks(hideControls);
         ui.postDelayed(hideControls, HIDE_CONTROLS_MS);
+    }
+
+    private void cancelSingleTimeout() {
+        if (singleTimeout != null) ui.removeCallbacks(singleTimeout);
+        singleTimeout = null;
+    }
+
+    private void resumeSingleChecks() {
+        if (!resumed || singlePaused || feedMode || destroyed || isFinishing() || player == null) return;
+        if (singleErrorPending) {
+            failSingleLine(false);
+        } else if (singleTimeout != null) {
+            ui.removeCallbacks(singleTimeout);
+            ui.postDelayed(singleTimeout, SINGLE_START_TIMEOUT_MS);
+        }
+    }
+
+    /** 新流的早期时钟可能从零开始，LengthChanged 补回续播点之前保留原位置。 */
+    static long singlePosition(long pending, long saved, long live) {
+        if (pending > 2000) return pending;
+        return live > 0 ? live : saved;
+    }
+
+    private void failSingleLine(boolean timeout) {
+        if (destroyed || isFinishing() || ended || player == null) return;
+        cancelSingleTimeout();
+        events.forget(player);
+        // 后台或手动暂停时只记下失败，恢复前不消耗备选、不启动新的取流。
+        singleErrorPending = !resumed || singlePaused;
+        if (singleErrorPending) return;
+        savedPosition = singlePosition(startedAt, savedPosition, player.getTime());
+        if (durationMs <= 0) durationMs = player.getLength();
+        String next = session.failOver(curPos);
+        if (next == null) {
+            closePlayer();
+            if (timeout) showError("vlc-error", "StartTimeout", "等待播放超时，请检查网络或更换来源。");
+            else showError("vlc-error", "EncounteredError", playbackFailureText());
+            return;
+        }
+        try {
+            float rate = player.getRate();
+            player.stop();
+            startedAt = savedPosition;
+            tLogged = false;
+            lastMeta = "";
+            android.util.Log.i("HG.Vlc", "换线：单集 → 备选 " + session.altCursor(curPos) + "，续播 " + startedAt + "ms");
+            showHint(timeout ? "起播超时，正在换线" : "正在切换备用线路");
+            hideHintSoon();
+            playSingleLine(next, rate);
+        } catch (Throwable e) {
+            closePlayer();
+            showError("init-throw", e.getClass().getSimpleName(), "切换线路失败：" + AiiHttp.describe(e));
+        }
     }
 
     /**
@@ -684,6 +757,18 @@ public class VlcPlayerActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        resumeSingleChecks();
+    }
+
+    private void pauseSingle() {
+        singlePaused = true;
+        if (singleTimeout != null) ui.removeCallbacks(singleTimeout);
+        player.pause();
+    }
+
     /**
      * 退到后台就闭嘴。
      *
@@ -692,19 +777,21 @@ public class VlcPlayerActivity extends Activity {
      * 因为有些 ROM 的 onPause 与 onStop 中间隔了几百毫秒，够放好几秒声音。
      */
     @Override protected void onPause() {
+        resumed = false;
         if (feedMode) {
             pauseFeedForBackground();
             persistFeedProgress();
         } else {
+            if (singleTimeout != null) ui.removeCallbacks(singleTimeout);
             persist(false);
-            if (player != null && player.isPlaying()) player.pause();
+            if (player != null && player.isPlaying()) pauseSingle();
         }
         super.onPause();
     }
 
     @Override protected void onStop() {
         if (feedMode) pauseFeedForBackground();
-        else if (player != null && player.isPlaying()) player.pause();
+        else if (player != null && player.isPlaying()) pauseSingle();
         super.onStop();
     }
 
@@ -774,9 +861,7 @@ public class VlcPlayerActivity extends Activity {
             persist(ended);
         }
         ui.removeCallbacksAndMessages(null);
-        releaseOne(player);
-        player = null;
-        try { if (libVLC != null) { libVLC.release(); libVLC = null; } } catch (Throwable ignored) {}
+        closePlayer();
         super.onDestroy();
     }
 
@@ -829,6 +914,7 @@ public class VlcPlayerActivity extends Activity {
         android.util.Log.i("HG.Vlc", "换集：重开 media");
         startedAt = payload.optLong("start", 0L);
         savedPosition = startedAt;
+        lastPersistAt = 0;
         durationMs = 0;
         errorText = "";
         lastMeta = "";
@@ -861,6 +947,9 @@ public class VlcPlayerActivity extends Activity {
     }
 
     private void closePlayer() {
+        cancelSingleTimeout();
+        singleErrorPending = false;
+        singlePaused = false;
         releaseOne(player);
         player = null;
         try { if (libVLC != null) { libVLC.release(); libVLC = null; } } catch (Throwable ignored) {}
@@ -892,15 +981,12 @@ public class VlcPlayerActivity extends Activity {
         if (!finished && now - lastPersistAt < 1500) return;
         lastPersistAt = now;
         try {
-            long position = savedPosition;
-            if (player != null) {
-                long live = player.getTime();
-                if (live > 0) position = live;
-            }
+            long position = singlePosition(startedAt, savedPosition, player == null ? 0 : player.getTime());
             if (durationMs <= 0 && player != null) durationMs = player.getLength();
 
             JSONObject record = new JSONObject();
-            record.put("url", payload.optString("url", ""));
+            String cached = session.urlOf(curPos);
+            record.put("url", cached != null ? cached : payload.optString("url", ""));
             record.put("id", payload.optString("id", ""));
             record.put("episode", payload.optInt("episode", 1));
             record.put("title", payload.optString("title", ""));
@@ -981,7 +1067,12 @@ public class VlcPlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         if (feedMode) {
-            pagerLayout = new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false);
+            pagerLayout = new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false) {
+                @Override protected void calculateExtraLayoutSpace(RecyclerView.State state, int[] extra) {
+                    // 各保留一页，避免刚滑走的解码器失去输出面，回滑时只剩声音。
+                    extra[0] = extra[1] = getHeight();
+                }
+            };
             pager = new RecyclerView(this);
             pager.setLayoutManager(pagerLayout);
             pager.setLayoutParams(new FrameLayout.LayoutParams(
@@ -989,13 +1080,7 @@ public class VlcPlayerActivity extends Activity {
             new PagerSnapHelper().attachToRecyclerView(pager);
             feedAdapter = new FeedAdapter();
             pager.setAdapter(feedAdapter);
-            // 从第 N 集点进来时 curPos=N-1，但 RecyclerView 初始布局永远落在第 0
-            // 页 —— 不滚过去，pageAt(curPos) 是 null，attachVout 在 pv==null 处
-            // 静默 return，音频照播、vout 永远没挂（表现：有声无画，日志
-            // Opaque Vout request failed）。滚动必须在布局完成后，所以 post 一拍。
-            if (curPos > 0) pager.post(new Runnable() {
-                @Override public void run() { pager.scrollToPosition(curPos); }
-            });
+            if (curPos > 0) pagerLayout.scrollToPositionWithOffset(curPos, 0);
             pager.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override public void onScrolled(RecyclerView rv, int dx, int dy) {
                     // dy>0 = 手指往上推 = 看下一集；dy<0 = 回上一集。
@@ -1262,10 +1347,17 @@ public class VlcPlayerActivity extends Activity {
         if (player == null) return;
         boolean wasPlaying = player.isPlaying();
         if (wasPlaying) {
-            player.pause();
+            if (feedMode) player.pause();
+            else pauseSingle();
             controls.setPlayIcon(VlcControlsView.IconButton.PLAY);
         } else {
-            player.play();
+            if (feedMode || !singlePaused) {
+                player.play();
+            } else {
+                singlePaused = false;
+                if (!singleErrorPending) player.play();
+                resumeSingleChecks();
+            }
             controls.setPlayIcon(VlcControlsView.IconButton.PAUSE);
         }
         setControlsVisible(true);
@@ -1358,7 +1450,7 @@ public class VlcPlayerActivity extends Activity {
         mp.setEventListener(event -> {
             if (destroyed) return;
             if (!feedMode) {
-                if (mp == player && events.matches(binding, mp, curPos, session.generation())) {
+                if (!isFinishing() && mp == player && events.matches(binding, mp, curPos, session.generation())) {
                     handleEvent(event);
                 }
                 return;
@@ -1369,7 +1461,7 @@ public class VlcPlayerActivity extends Activity {
                 handleFeedEvent(mp, event);
             } else if (route == VlcEventGate.Route.WARM) {
                 // Playing 还没有画面。只认 Vout，预热失败也不消耗当前页的换线游标。
-                if (event.type == MediaPlayer.Event.Vout) onWarmReady(binding.pos);
+                if (event.type == MediaPlayer.Event.Vout && event.getVoutCount() > 0) onWarmReady(binding.pos);
                 else if (event.type == MediaPlayer.Event.EncounteredError) onWarmError(mp);
             }
         });
@@ -1380,23 +1472,31 @@ public class VlcPlayerActivity extends Activity {
         final int type = event.type;
         if (player == null) return;
         if (type == MediaPlayer.Event.LengthChanged) {
-            durationMs = player.getLength();
-            if (startedAt > 2000 && durationMs > startedAt + 3000) {
-                player.setTime(startedAt);
+            long length = player.getLength();
+            if (length <= 0) return;
+            durationMs = length;
+            if (startedAt > 0) {
+                if (startedAt > 2000 && durationMs > startedAt + 3000) player.setTime(startedAt);
                 startedAt = 0;
             }
         } else if (type == MediaPlayer.Event.TimeChanged) {
             long time = player.getTime();
-            if (time > 0) savedPosition = time;
+            savedPosition = singlePosition(startedAt, savedPosition, time);
+            // 纯音频没有 Vout，时钟实际前进后也应解除起播超时。
+            if (singleTimeout != null && time > 0 && player.getVideoTracksCount() == 0) cancelSingleTimeout();
             if (time % 1000 < 400) {
                 updateClock(time);
                 describeTrack();
             }
         } else if (type == MediaPlayer.Event.Playing) {
+            if (!resumed || singlePaused) {
+                pauseSingle();
+                return;
+            }
             if (!tLogged) {
                 tLogged = true;
                 long now = System.currentTimeMillis();
-                android.util.Log.i("HG.Vlc", "首帧：onCreate→播放 " + (now - tCreate)
+                android.util.Log.i("HG.Vlc", "起播：onCreate→播放 " + (now - tCreate)
                         + "ms（其中 play() 之后 " + (now - tPlay) + "ms）");
             }
             controls.setSpinnerVisible(false);
@@ -1409,15 +1509,18 @@ public class VlcPlayerActivity extends Activity {
             controls.setPlayIcon(VlcControlsView.IconButton.PLAY);
             setControlsVisible(true);
         } else if (type == MediaPlayer.Event.EndReached) {
+            cancelSingleTimeout();
             ended = true;
             controls.setPlayIcon(VlcControlsView.IconButton.PLAY);
             setControlsVisible(true);
             persist(true);
         } else if (type == MediaPlayer.Event.Vout) {
-            // 视频输出就绪：这才是「画面能出来了」的时刻，把声音放开。
-            unmute();
+            if (singleTimeout != null && event.getVoutCount() > 0) {
+                cancelSingleTimeout();
+                android.util.Log.i("HG.Vlc", "视频输出就绪：play() 之后 " + (System.currentTimeMillis() - tPlay) + "ms");
+            }
         } else if (type == MediaPlayer.Event.EncounteredError) {
-            showError("vlc-error", "EncounteredError", playbackFailureText());
+            failSingleLine(false);
         }
     }
 
@@ -1541,7 +1644,8 @@ public class VlcPlayerActivity extends Activity {
         // 这条必须排在幂等分支前面 —— 幂等分支是「暂停过的地方接着放」，
         // 预热是「从一开始放」，位置和音量都不一样。
         PageView warmPage = feedAdapter == null ? null : feedAdapter.pageAt(pos);
-        boolean warmSurfaceOk = warmPage != null && warmPage.surfaceReady;
+        boolean warmSurfaceOk = warmPage != null && warmPage.texture.isAvailable()
+                && attachedTo.get(mp) == warmPage.texture && mp.getVLCVout().areViewsAttached();
         if (pos == warmPos && pageOf(mp) == pos && url.equals(warmUrl) && warmSurfaceOk) {
             try {
                 long resume = resumeOf(pos);
@@ -1571,7 +1675,7 @@ public class VlcPlayerActivity extends Activity {
             session.clearPlayingUrl(mp);
         }
         // 幂等：这一页就挂在这个 player 上、地址也没变。滑走又滑回来走这条。
-        if (pos == claimed && url.equals(session.playingUrlOf(mp))) {
+        if (pos == claimed && warmSurfaceOk && url.equals(session.playingUrlOf(mp))) {
             try {
                 if (!mp.isPlaying()) mp.play();
                 mp.setVolume(100);
@@ -2631,7 +2735,7 @@ public class VlcPlayerActivity extends Activity {
                 controls.setPlayIcon(VlcControlsView.IconButton.PLAY);
                 setControlsVisible(true);
             }
-        } else if (type == MediaPlayer.Event.Vout) {
+        } else if (type == MediaPlayer.Event.Vout && event.getVoutCount() > 0) {
             // 视频输出就绪：这才是「画面能出来了」的时刻，把声音放开。
             unmute();
         } else if (type == MediaPlayer.Event.EncounteredError) {
@@ -2641,7 +2745,7 @@ public class VlcPlayerActivity extends Activity {
     }
 
     /** 只在接收新 payload 时读取一次，过期后不可再次使用。 */
-    private String[] payloadAlts() {
+    private static String[] payloadAlts(JSONObject payload) {
         org.json.JSONArray raw = payload.optJSONArray("alts");
         if (raw == null || raw.length() == 0) return NO_ALTS;
         ArrayList<String> out = new ArrayList<String>();
@@ -2761,7 +2865,9 @@ public class VlcPlayerActivity extends Activity {
 
         @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
             surfaceReady = true;
-            if (pos == curPos) attachVout(pos, true);
+            if (destroyed || pos != curPos || feedAdapter == null || feedAdapter.pageAt(pos) != this) return;
+            if (activeFeedPlayer == null && playerA != null) activate(pos);
+            else attachVout(pos, true);
         }
 
         @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {

@@ -61,4 +61,19 @@ public class VlcEventGateTest {
         assertFalse(gate.matches(fresh, a, 0, 2));
         assertTrue(gate.matches(fresh, b, 0, 2));
     }
+
+    @Test public void 单集超时和报错竞争同一条线路时旧回调不能跳过备选() {
+        VlcSession session = new VlcSession();
+        session.accept(0, "main", new String[]{"a", "b"}, System.currentTimeMillis());
+        VlcEventGate.Binding first = gate.bind(a, 0, session.generation());
+        assertTrue(gate.matches(first, a, 0, session.generation()));
+        gate.forget(a);
+        assertFalse(gate.matches(first, a, 0, session.generation()));
+        assertEquals("a", session.failOver(0));
+        VlcEventGate.Binding retry = gate.bind(a, 0, session.generation());
+        assertFalse(gate.matches(first, a, 0, session.generation()));
+        assertTrue(gate.matches(retry, a, 0, session.generation()));
+        session.reset();
+        assertFalse(gate.matches(retry, a, 0, session.generation()));
+    }
 }

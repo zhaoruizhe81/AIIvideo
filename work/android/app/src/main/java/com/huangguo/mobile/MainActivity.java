@@ -81,6 +81,14 @@ public final class MainActivity extends Activity {
         recreate();
     }
 
+    @Override public Object getSystemService(String name) {
+        // 部分 Android 14 的 UiModeManager 回调永久持有创建者，切源重建时会留住整个旧页面。
+        if (Build.VERSION.SDK_INT == 34 && UI_MODE_SERVICE.equals(name) && getApplication() != null) {
+            return getApplication().getSystemService(name);
+        }
+        return super.getSystemService(name);
+    }
+
     public AppStore store() {
         return this.store;
     }
@@ -525,6 +533,7 @@ public final class MainActivity extends Activity {
         SpiderClient.shutdown();
         WebView webView = this.webView;
         if (webView != null) {
+            root.removeView(webView);
             webView.removeJavascriptInterface("AndroidHost");
             webView.destroy();
             this.webView = null;

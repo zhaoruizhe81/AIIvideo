@@ -100,6 +100,14 @@
   }
   window.__hgForgetEpisode = urlForget;
 
+  // 重装同 ID 的源也可能改变播放线路。只清短期地址，保留观看进度和偏好。
+  function resetEpisodeUrls() {
+    for (const table of [busy, memory, failed]) {
+      for (const key of Object.keys(table)) delete table[key];
+    }
+    try { localStorage.removeItem(URL_KEY); } catch (error) {}
+  }
+
   async function fetchEpisode(api, id, ep, step) {
     const info = await api('episode', { id, episode: ep });
     const lines = Array.isArray(info.lines) ? info.lines : [];
@@ -1032,6 +1040,9 @@
       // episode 是单集 payload 自己的，绝不能用它去定位 feed 页、挪播放头、自动滑
       // 下一集（那会把用户正在看的 feed 页带跑）。单集只回收进度、不碰 feed 页。
       const isSingle = session.mode === 'single';
+      if (isSingle && session.error && (!session.source || session.source === window.HG_SOURCE_KEY)) {
+        urlForget(id, ep);
+      }
       const page = (!isSingle && feed)
         ? Array.from(feed.querySelectorAll('.feed-page')).find(p => p.dataset.videoId === id && Number(p.dataset.ep) === ep)
         : null;
@@ -1649,5 +1660,5 @@
     return { open, openFeedList, close, cleanup, resume: () => checkNativeReturn() };
   }
 
-  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeAlternates, episodeNumbers, episodeTarget, recallEpisode, resolveEpisode };
+  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeAlternates, episodeNumbers, episodeTarget, recallEpisode, resolveEpisode, resetEpisodeUrls };
 })();

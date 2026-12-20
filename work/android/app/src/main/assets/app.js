@@ -72,6 +72,7 @@ async function sourceCommand(command) {
 // 就不管了，只留一个兜底 —— 2.5 秒后这个页面还在，说明重建没发生，把状态改成人话。
 function restartAfterSource(onStuck) {
   clearFeedReturnContext();
+  window.HGFeedPlayer.resetEpisodeUrls();
   sessionStorage.clear();
   sourceCommand('restart').catch(() => {});
   window.setTimeout(() => { if (typeof onStuck === 'function') onStuck(); }, 2500);

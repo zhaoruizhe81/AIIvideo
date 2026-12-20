@@ -4,7 +4,7 @@ plugins {
     id("com.android.application")
 }
 
-// 签名：从 keystore.properties 读（不进 git）。没有这个文件时只出 debug 包。
+// 发布签名从本地 keystore.properties 读取。缺少配置时 release 产物未签名。
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
@@ -31,8 +31,8 @@ android {
         applicationId = "com.huangguo.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20100
-        versionName = "2.1.0"
+        versionCode = 30000
+        versionName = "3.0.0"
         vectorDrawables { useSupportLibrary = true }
     }
 

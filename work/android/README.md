@@ -55,6 +55,6 @@ node scripts/android-motion.js /tmp/aii-before.json > /tmp/aii-after.json
 SERIAL=设备号 ./scripts/build.sh install
 ```
 
-缺少 `keystore.properties` 时 release APK **未签名**。`verify` 检查包内容，发布前仍需确认签名。覆盖安装须沿用原签名和包名 `com.huangguo.mobile`。
+缺少 `keystore.properties` 时 release APK **未签名**。`verify` 检查包内容，发布前仍需核对 [3.x 证书指纹](../../docs/开发说明.md#发版清单)。3.x 与 2.x 使用不同签名、相同包名 `com.huangguo.mobile`，无法跨这两代正式版覆盖安装。
 
 `install` 会重新构建 release、覆盖安装、强停应用、清空 logcat，再冷启动检查进程和崩溃记录，截图存到 `.build/`。需要保留旧日志时先导出。多设备时显式指定 `SERIAL`，默认取第一台在线设备。

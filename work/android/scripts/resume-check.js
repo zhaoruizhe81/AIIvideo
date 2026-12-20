@@ -26,7 +26,8 @@ async function checkNativeEpisodeLines() {
   function load() {
     const window = { HG_SOURCE_KEY: 'test-source' };
     const context = vm.createContext({ window, api, URL, document:{querySelector:() => null}, Date:{now:() => now}, localStorage: {
-      getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)
+      getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key)
     }});
     for (const name of [file, path.join(path.dirname(file), 'app-playback.js')]) {
       vm.runInContext(fs.readFileSync(name, 'utf8'), context, { filename: name });
@@ -116,6 +117,10 @@ async function checkNativeEpisodeLines() {
   window.__hgNativeEpisode(id, 2); await tick();
   assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 2)),
     JSON.stringify({url:main('resolved'), alts:[main(2), backup(2)], at:now}));
+  assert.ok(storage.has('hgpref:epurl'));
+  window.HGFeedPlayer.resetEpisodeUrls();
+  assert.equal(storage.has('hgpref:epurl'), false);
+  assert.equal(load().HGFeedPlayer.recallEpisode(key), null);
 }
 
 async function checkPlaybackFailure(window, opened) {
@@ -220,6 +225,17 @@ async function run() {
   const saved = JSON.parse(decodeURIComponent(calls[3][1].id.split('payload=')[1]));
   assert.equal(saved.id, id);
   assert.equal(saved.position, 8300);
+  const epKey = window.HGFeedPlayer.episodeKey(id, 2);
+  session = {id, episode:2, mode:'single', error:'已断流', source:'hgsrc:elsewhere'};
+  await player.resume();
+  assert.ok(window.HGFeedPlayer.recallEpisode(epKey));
+  session.source = window.HG_SOURCE_KEY;
+  await player.resume();
+  assert.equal(window.HGFeedPlayer.recallEpisode(epKey), null);
+  const otherKey = window.HGFeedPlayer.episodeKey(id, 1);
+  assert.ok(window.HGFeedPlayer.recallEpisode(otherKey));
+  window.HGFeedPlayer.resetEpisodeUrls();
+  assert.equal(window.HGFeedPlayer.recallEpisode(otherKey), null);
   await checkPlaybackFailure(window, opened);
   await checkNativeEpisodeLines();
   console.log('本地续播、播放失败重试、返回取消、刷视频、字符串 ID、逐集备用线路、缓存过期和异步失效检查通过');

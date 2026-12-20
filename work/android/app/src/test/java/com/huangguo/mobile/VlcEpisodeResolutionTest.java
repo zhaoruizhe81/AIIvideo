@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 /**
@@ -20,6 +21,44 @@ import org.junit.Test;
  * 「解析回来的备选优先于初始 payload 备选」的选择规则。
  */
 public class VlcEpisodeResolutionTest {
+
+    @Test public void 单集主线失败后按序换线且全部失败不回绕() throws Exception {
+        JSONObject payload = new JSONObject("{\"eps\":[7],\"url\":\"https://cdn/main\",\"alts\":["
+                + "\"https://cdn/main\",null,\"ftp://bad\",\"http:///bad\",\"https://cdn/a\","
+                + "\"https://cdn/a\",\"https://cdn/b\",\"https://cdn/c\",\"https://cdn/d\",\"https://cdn/e\"]}");
+        assertEquals(VlcPlayerActivity.SHAPE_SINGLE, VlcPlayerActivity.classifyShape(payload));
+        VlcSession session = new VlcSession();
+        VlcPlayerActivity.seedEpisode(session, 0, payload);
+        assertEquals("https://cdn/main", session.urlOf(0));
+        for (String line : new String[]{"a", "b", "c", "d"}) {
+            assertEquals("https://cdn/" + line, session.failOver(0));
+        }
+        assertNull(session.failOver(0));
+        assertNull(session.failOver(0));
+    }
+
+    @Test public void 单集替换多集不沿用旧备选也不启用过期表() throws Exception {
+        VlcSession session = new VlcSession();
+        JSONObject payload = new JSONObject("{\"url\":\"https://cdn/old\",\"alts\":[\"https://cdn/alt\"]}");
+        VlcPlayerActivity.seedEpisode(session, 3, payload);
+        assertEquals("https://cdn/old", session.urlOf(3));
+        session.reset();
+        payload.put("at", System.currentTimeMillis() - VlcSession.URL_TTL_MS);
+        VlcPlayerActivity.seedEpisode(session, 0, payload);
+        assertNull(session.failOver(0));
+        assertNull(session.failOver(3));
+    }
+
+    @Test public void 单集换线早期时钟不覆盖续播点且允许用户回退() {
+        long start = 63_000;
+        long saved = VlcPlayerActivity.singlePosition(start, start, 220);
+        assertEquals(start, saved);
+        assertEquals(start, VlcPlayerActivity.singlePosition(start, saved, -1));
+        saved = VlcPlayerActivity.singlePosition(0, saved, 81_200);
+        assertEquals(81_200, VlcPlayerActivity.singlePosition(0, saved, 0));
+        assertEquals(81_200, VlcPlayerActivity.singlePosition(saved, saved, 100));
+        assertEquals(12_000, VlcPlayerActivity.singlePosition(0, saved, 12_000));
+    }
 
     /** 新契约：对象解析出主地址与备选列表（非字符串/非 http(s)/主地址自身都被剔除）。 */
     @Test public void 解析对象结果并剔除主地址与无效备选() {

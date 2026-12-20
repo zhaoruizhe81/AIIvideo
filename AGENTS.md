@@ -35,6 +35,6 @@ node scripts/spider-all-check.js --only yhdm --verbose  # 去掉 --only yhdm 跑
 
 ## 发版
 
-- `.github/workflows/android.yml` 做编译、JVM 单测和 APK 检查，发布仍需手动完成。缺少 `work/android/keystore.properties` 时 release 包未签名。保持 `applicationId` 为 `com.huangguo.mobile`，沿用原签名以支持覆盖安装。
+- `.github/workflows/android.yml` 做编译、JVM 单测和 APK 检查，发布仍需手动完成。缺少 `work/android/keystore.properties` 时 release 包未签名。保持 `applicationId` 为 `com.huangguo.mobile`，3.x 只用新签名，按 [发版清单](docs/开发说明.md#发版清单) 核对指纹。
 - 改 `work/android/app/build.gradle.kts` 的 `versionCode`、`versionName` 后跑 `./scripts/build.sh verify`。前端热更已拆除，界面随 APK 发布。APK 只传 GitHub Release，不进 Git。
-- 发布后更新并推送 `main` 根目录的 `android-update.json`。`UpdateManager` 校验三段数字版本 `X.Y.Z`、标签 `vX.Y.Z`、文件名 `AIIvideo-vX.Y.Z-release.apk`、64 位十六进制 SHA-256 和正数 `size`。用最终签名包计算摘要和字节数。
+- 发布后更新并推送 `main` 根目录的 `android-update-v3.json`。旧签名通道 `android-update.json` 停在 2.1.0。`UpdateManager` 校验三段数字版本 `X.Y.Z`、标签 `vX.Y.Z`、文件名 `AIIvideo-vX.Y.Z-release.apk`、64 位十六进制 SHA-256 和正数 `size`。用最终签名包计算摘要和字节数。
