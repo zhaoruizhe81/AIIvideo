@@ -1,0 +1,64 @@
+package com.huangguo.mobile;
+
+import static com.huangguo.mobile.VlcEventGate.Route.ACTIVE;
+import static com.huangguo.mobile.VlcEventGate.Route.DROP;
+import static com.huangguo.mobile.VlcEventGate.Route.WARM;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class VlcEventGateTest {
+    private final VlcEventGate gate = new VlcEventGate();
+    private final Object a = new Object();
+    private final Object b = new Object();
+
+    @Test public void 快滑等地址时旧播放器仍为活动实例也不得驱动新页() {
+        VlcEventGate.Binding old = gate.bind(a, 0, 1);
+        assertEquals(ACTIVE, gate.feedRoute(old, a, 0, 1, a, 0, -1, -1));
+        assertEquals(DROP, gate.feedRoute(old, a, 0, 1, a, 1, -1, -1));
+        assertEquals(DROP, gate.feedRoute(old, a, 2, 1, a, 2, -1, -1));
+        assertEquals(DROP, gate.feedRoute(old, a, 0, 1, b, 1, -1, -1));
+    }
+
+    @Test public void 同页换线和同槽回滑都不复活旧事件() {
+        VlcEventGate.Binding first = gate.bind(a, 0, 1);
+        VlcEventGate.Binding retry = gate.bind(a, 0, 1);
+        assertEquals(DROP, gate.feedRoute(first, a, 0, 1, a, 0, -1, -1));
+        assertEquals(ACTIVE, gate.feedRoute(retry, a, 0, 1, a, 0, -1, -1));
+        gate.bind(a, 2, 1);
+        VlcEventGate.Binding back = gate.bind(a, 0, 1);
+        assertEquals(DROP, gate.feedRoute(retry, a, 0, 1, a, 0, -1, -1));
+        assertEquals(ACTIVE, gate.feedRoute(back, a, 0, 1, a, 0, -1, -1));
+    }
+
+    @Test public void 预热首帧和就绪后错误走预热分支且转正后正常分派() {
+        VlcEventGate.Binding current = gate.bind(a, 0, 1);
+        VlcEventGate.Binding next = gate.bind(b, 1, 1);
+        assertEquals(ACTIVE, gate.feedRoute(current, a, 0, 1, a, 0, 1, -1));
+        assertEquals(WARM, gate.feedRoute(next, b, 1, 1, a, 0, 1, -1));
+        assertEquals(WARM, gate.feedRoute(next, b, 1, 1, a, 0, -1, 1));
+        assertEquals(ACTIVE, gate.feedRoute(next, b, 1, 1, b, 1, -1, -1));
+    }
+
+    @Test public void 同页再次预热不受上次超时和错误影响() {
+        VlcEventGate.Binding old = gate.bind(b, 1, 1);
+        VlcEventGate.Binding next = gate.bind(b, 1, 1);
+        assertFalse(gate.matches(old, b, 1, 1));
+        assertEquals(DROP, gate.feedRoute(old, b, 1, 1, a, 0, 1, -1));
+        assertEquals(WARM, gate.feedRoute(next, b, 1, 1, a, 0, 1, -1));
+    }
+
+    @Test public void 单集切换会话及释放重建后仅新实例生效() {
+        VlcEventGate.Binding old = gate.bind(a, 0, 1);
+        assertFalse(gate.matches(old, a, 0, 2));
+        assertFalse(gate.matches(old, a, 1, 1));
+        gate.forget(a);
+        assertFalse(gate.matches(old, a, 0, 1));
+        VlcEventGate.Binding fresh = gate.bind(b, 0, 2);
+        assertFalse(gate.matches(old, b, 0, 2));
+        assertFalse(gate.matches(fresh, a, 0, 2));
+        assertTrue(gate.matches(fresh, b, 0, 2));
+    }
+}

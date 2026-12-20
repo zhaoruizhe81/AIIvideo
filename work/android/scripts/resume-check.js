@@ -13,24 +13,31 @@ async function checkNativeEpisodeLines() {
   const backup = ep => `https://backup.invalid/${ep}.mp4`;
   const calls = [];
   const storage = new Map();
+  const start = 1700000000000;
+  let now = start;
+  const invalid = ['https://', 'http:///path', 'https://?query', 'http://:80/path', 'http://#fragment', 'https://bad host/x'];
+  const extras = Array.from({length:7}, (_, i) => backup(10 + i));
+  let respond = episode => ({ url: main(episode), lines: [null, { url: main(episode) }, { source: backup(episode) },
+    { url: backup(episode) }, { url: 'unsupported:example' }, ...invalid.concat(extras).map(url => ({url}))] });
+  const api = async (action, {id, episode}) => {
+    calls.push([action, id, episode]);
+    return respond(episode);
+  };
   function load() {
     const window = { HG_SOURCE_KEY: 'test-source' };
-    const context = vm.createContext({ window, localStorage: {
+    const context = vm.createContext({ window, api, URL, document:{querySelector:() => null}, Date:{now:() => now}, localStorage: {
       getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)
-    }, api: async (action, {id, episode}) => {
-      calls.push([action, id, episode]);
-      return { url: main(episode), lines: [null, { url: main(episode) }, { source: backup(episode) },
-        { url: backup(episode) }, { url: 'unsupported:example' }] };
     }});
     for (const name of [file, path.join(path.dirname(file), 'app-playback.js')]) {
       vm.runInContext(fs.readFileSync(name, 'utf8'), context, { filename: name });
     }
     return window;
   }
-  const expected = ep => JSON.stringify({ url: main(ep), alts: [backup(ep)] });
+  const expected = (ep, at = start) => JSON.stringify({ url: main(ep), alts: [backup(ep), ...extras], at });
   const window = load();
   storage.set('hgpref:epurl', JSON.stringify({
-    [window.HGFeedPlayer.episodeKey(id, 2)]: { url: main(2), at: Date.now() }
+    [window.HGFeedPlayer.episodeKey(id, 2)]: { url: main(2), at: now },
+    [window.HGFeedPlayer.episodeKey(id, 3)]: { url: 'https:///bad', alts: [], at: now }
   }));
   assert.equal(window.__hgNativeEpisode(id, 2), '');
   assert.equal(window.__hgNativeEpisode(id, 2), '');
@@ -39,6 +46,7 @@ async function checkNativeEpisodeLines() {
   assert.deepEqual(calls, [['episode', id, 2], ['episode', id, 3]]);
   assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 2)), expected(2));
   assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 3)), expected(3));
+  now += 119999;
   const reloaded = load();
   assert.equal(JSON.stringify(reloaded.__hgNativeEpisode(id, 2)), expected(2));
   assert.equal(calls.length, 2);
@@ -46,6 +54,68 @@ async function checkNativeEpisodeLines() {
   assert.equal(reloaded.__hgNativeEpisode(id, 2), '');
   await tick();
   assert.equal(calls.length, 3);
+  const opened = [];
+  window.HG_PLAYER.command = async cmd => opened.push(JSON.parse(decodeURIComponent(cmd.split('payload=')[1])));
+  const player = window.HGFeedPlayer.create({state:{detail:{id, episodes:[{number:2},{number:3}]}},
+    content:{}, asArray:x => x, api, bridgeCall:async () => null});
+  player.open(id, 2); await tick();
+  assert.equal(opened[0].at, start);
+  assert.deepEqual(opened[0].alts, [backup(2), ...extras]);
+  assert.equal(calls.length, 3);
+  now++;
+  player.open(id, 2); await tick();
+  assert.equal(opened[1].at, now);
+  assert.equal(JSON.stringify(load().__hgNativeEpisode(id, 2)), expected(2, now));
+  assert.equal(window.__hgNativeEpisode(id, 3), '');
+  await tick();
+  assert.equal(calls.length, 5);
+  const key = window.HGFeedPlayer.episodeKey(id, 2);
+  const forget = () => window.__hgForgetEpisode(id, 2);
+  storage.set('hgpref:nativefail', JSON.stringify({[id + ':2']:now, [id + ':3']:now}));
+  forget();
+  assert.equal(window.__hgNativeEps[key], undefined);
+  assert.equal(JSON.parse(storage.get('hgpref:epurl'))[key], undefined);
+  assert.deepEqual(JSON.parse(storage.get('hgpref:nativefail')), {[id + ':3']:now});
+  assert.equal(window.__hgNativeEpisode(id, 3).at, now);
+  respond = () => ({url:invalid[0], lines:invalid.map(url => ({url}))});
+  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  await tick();
+  assert.equal(window.__hgNativeEpsFailed[key], now);
+  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  assert.equal(calls.length, 6);
+  forget();
+  assert.equal(window.__hgNativeEpsFailed[key], undefined);
+
+  const pending = [];
+  respond = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+  player.open(id, 2); await tick();
+  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  assert.equal(pending.length, 1);
+  forget();
+  window.__hgNativeEpisode(id, 2);
+  forget();
+  window.__hgNativeEpisode(id, 2);
+  pending[1].reject(new Error('旧请求失败')); await tick();
+  assert.equal(window.__hgNativeEpsFailed[key], undefined);
+  window.__hgNativeEpisode(id, 2);
+  assert.equal(pending.length, 3);
+  pending[2].resolve({url:invalid[1], lines:[{url:main(2)}, {source:backup(2)}]}); await tick();
+  pending[0].resolve({url:main('old')}); await tick();
+  assert.equal(opened.length, 2);
+  for (const page of [window, load()]) {
+    assert.equal(JSON.stringify(page.__hgNativeEpisode(id, 2)), JSON.stringify({url:main(2), alts:[backup(2)], at:now}));
+  }
+  forget();
+  respond = () => ({source:'agedm-wasm:test', lines:[{url:main(2)}, {source:backup(2)}]});
+  window.HG_AGEDM_PLAY = {resolveAny:async () => { throw new Error('解析失败'); }};
+  player.open(id, 2); await tick();
+  assert.equal(opened[2].url, main(2));
+  assert.deepEqual(opened[2].alts, [backup(2)]);
+  forget();
+  window.HG_AGEDM_PLAY.resolveAny = async () => { now += 5000; return main('resolved'); };
+  window.__hgNativeEpisode(id, 2); await tick();
+  assert.equal(JSON.stringify(window.__hgNativeEpisode(id, 2)),
+    JSON.stringify({url:main('resolved'), alts:[main(2), backup(2)], at:now}));
 }
 
 async function checkPlaybackFailure(window, opened) {
@@ -92,6 +162,7 @@ async function checkPlaybackFailure(window, opened) {
 
   // 等请求真正发出再返回，分别验证迟到的成功和失败都不会打断选集。
   for (const success of [true, false]) {
+    window.__hgForgetEpisode(id, 1);
     let finish;
     respond = () => new Promise((resolve, reject) => {
       finish = () => success ? resolve({url:'https://media.invalid/late.mp4'}) : reject(error);
@@ -114,7 +185,7 @@ async function run() {
     last:async () => ({session}),
     command:async cmd => opened.push(JSON.parse(decodeURIComponent(cmd.split('payload=')[1])))
   }};
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {window, console,
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {window, console, URL,
     document:{querySelector:() => null}, localStorage:{getItem:key => {
       assert.notEqual(key, 'hgpref:progress'); return null;
     }, setItem:() => {}}
@@ -151,6 +222,6 @@ async function run() {
   assert.equal(saved.position, 8300);
   await checkPlaybackFailure(window, opened);
   await checkNativeEpisodeLines();
-  console.log('本地续播、播放失败重试、返回取消、刷视频、字符串 ID 和逐集备用线路检查通过');
+  console.log('本地续播、播放失败重试、返回取消、刷视频、字符串 ID、逐集备用线路、缓存过期和异步失效检查通过');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

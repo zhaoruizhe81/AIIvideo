@@ -3,6 +3,8 @@
 (function () {
   const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
   const URL_KEY = 'hgpref:epurl';
+  const FAIL_KEY = 'hgpref:nativefail';
+  const AGEDM_MARKER = 'agedm-wasm:';
   const SPEED_KEY = 'hgpref:feedrate';
   const ORIENTATION_KEY = 'hgpref:feedorientation';
   const FLIP_KEY = 'hgpref:feedflip';
@@ -26,10 +28,115 @@
     return JSON.stringify([window.HG_SOURCE_KEY || '', String(id), Number(ep)]);
   }
 
+  function playable(value) {
+    // URL 会把 https:///path 自动纠正成带主机的地址，先检查原始 authority。
+    if (typeof value !== 'string' || !/^https?:\/\/[^/?#\\\s]/i.test(value) || /[\s\\]/.test(value)) return false;
+    try { return Boolean(new URL(value).hostname); } catch (error) { return false; }
+  }
+
   function episodeAlternates(url, lines) {
-    return Array.from(new Set((Array.isArray(lines) ? lines : [])
-      .map(line => line && (line.url || line.source))
-      .filter(value => typeof value === 'string' && value !== url && /^https?:\/\//i.test(value))));
+    const values = new Set();
+    for (const line of Array.isArray(lines) ? lines : []) {
+      for (const value of typeof line === 'string' ? [line] : [line?.url, line?.source]) {
+        if (value !== url && playable(value)) values.add(value);
+      }
+    }
+    return Array.from(values);
+  }
+
+  // 首播、原生轮询和重试共用逐集缓存。请求本身也是令牌，失效后旧回包不得写入。
+  const memory = window.__hgNativeEps = window.__hgNativeEps || {};
+  const busy = window.__hgNativeEpsBusy = window.__hgNativeEpsBusy || {};
+  const failed = window.__hgNativeEpsFailed = window.__hgNativeEpsFailed || {};
+
+  function fresh(hit, now) {
+    return hit && Number.isFinite(hit.at) && hit.at > 0 && hit.at <= now && now - hit.at < URL_TTL;
+  }
+
+  function recallEpisode(key) {
+    let hit = memory[key];
+    if (!hit) {
+      try { hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[key]; } catch (error) { return null; }
+    }
+    if (!fresh(hit, Date.now()) || !playable(hit.url) || !Array.isArray(hit.alts)) {
+      delete memory[key];
+      return null;
+    }
+    memory[key] = { url: hit.url, alts: episodeAlternates(hit.url, hit.alts), at: hit.at };
+    return memory[key];
+  }
+
+  function rememberEpisode(key, result) {
+    delete failed[key];
+    memory[key] = result;
+    try {
+      const all = JSON.parse(localStorage.getItem(URL_KEY) || '{}');
+      all[key] = result;
+      const now = Date.now();
+      for (const table of [all, memory]) {
+        for (const k of Object.keys(table)) if (!fresh(table[k], now)) delete table[k];
+        const keys = Object.keys(table);
+        if (keys.length > 80) keys.filter(k => k !== key).sort((a, b) => table[b].at - table[a].at)
+          .slice(79).forEach(k => delete table[k]);
+      }
+      localStorage.setItem(URL_KEY, JSON.stringify(all));
+    } catch (error) {}
+  }
+
+  function urlForget(id, ep) {
+    const key = episodeKey(id, ep);
+    delete memory[key];
+    delete busy[key];
+    delete failed[key];
+    for (const [name, entry] of [[URL_KEY, key], [FAIL_KEY, String(id) + ':' + Number(ep)]]) {
+      try {
+        const all = JSON.parse(localStorage.getItem(name) || '{}');
+        if (entry in all) {
+          delete all[entry];
+          localStorage.setItem(name, JSON.stringify(all));
+        }
+      } catch (error) {}
+    }
+  }
+  window.__hgForgetEpisode = urlForget;
+
+  async function fetchEpisode(api, id, ep, step) {
+    const info = await api('episode', { id, episode: ep });
+    const lines = Array.isArray(info.lines) ? info.lines : [];
+    const direct = episodeAlternates('', [info.source, info.url, ...lines]);
+    let url = info.source || info.url || '';
+    if (typeof url === 'string' && url.startsWith(AGEDM_MARKER)) {
+      try {
+        if (!window.HG_AGEDM_PLAY) throw new Error('播放层没加载（hxm/agedm-play.js）');
+        url = lines.length ? await window.HG_AGEDM_PLAY.resolveAny(lines, step)
+          : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step);
+      } catch (error) {
+        if (!direct.length) throw error;
+      }
+    }
+    if (!playable(url)) url = direct[0];
+    if (!url) throw new Error('未取得播放地址');
+    return { url, alts: direct.filter(value => value !== url), at: Date.now() };
+  }
+
+  function resolveEpisode(api, id, ep, step = () => {}) {
+    const key = episodeKey(id, ep);
+    if (busy[key]) return busy[key];
+    const request = (async () => {
+      try {
+        const result = await fetchEpisode(api, id, ep, step);
+        if (busy[key] !== request || key !== episodeKey(id, ep)) throw new Error('播放请求已失效');
+        rememberEpisode(key, result);
+        return result;
+      } catch (error) {
+        if (busy[key] === request && key === episodeKey(id, ep)) failed[key] = Date.now();
+        throw error;
+      } finally {
+        if (busy[key] === request) delete busy[key];
+      }
+    })();
+    busy[key] = request;
+    return request;
   }
 
   // 与原生 eps/index 保持相同顺序。源可能跳号、倒序，甚至返回重复集号。
@@ -176,50 +283,6 @@
       try { return localStorage.getItem(FLIP_KEY) === '1'; } catch (error) { return false; }
     }
 
-    function urlRecall(videoId, ep) {
-      try {
-        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[episodeKey(videoId, ep)];
-        if (!hit || !hit.url || !Array.isArray(hit.alts)) return '';
-        if (Date.now() - (hit.at || 0) > URL_TTL) return '';
-        return hit.url;
-      } catch (error) { return ''; }
-    }
-
-    /** 从缓存里取备选线路（和 urlRecall 同一条记录，同一个 TTL）。 */
-    function urlLinesRecall(videoId, ep) {
-      try {
-        const hit = JSON.parse(localStorage.getItem(URL_KEY) || '{}')[episodeKey(videoId, ep)];
-        if (!hit || !Array.isArray(hit.alts)) return [];
-        if (Date.now() - (hit.at || 0) > URL_TTL) return [];
-        return hit.alts.map(u => ({ url: u }));
-      } catch (error) { return []; }
-    }
-
-    function urlRemember(videoId, ep, url, lines) {
-      if (!url) return;
-      try {
-        const all = JSON.parse(localStorage.getItem(URL_KEY) || '{}');
-        // 备选线路一起存：重进这一集时内置播放器还要靠它换线兜底。
-        // 不存的话「缓存命中」这条路上 alts 恒为空，兜底就少一层。
-        const alts = episodeAlternates(url, lines).slice(0, 6);
-        all[episodeKey(videoId, ep)] = { url, at: Date.now(), alts };
-        const keys = Object.keys(all);
-        if (keys.length > 80) {
-          keys.sort((a, b) => (all[a].at || 0) - (all[b].at || 0))
-            .slice(0, keys.length - 80)
-            .forEach(key => { delete all[key]; });
-        }
-        localStorage.setItem(URL_KEY, JSON.stringify(all));
-      } catch (error) {}
-    }
-
-    function urlForget(videoId, ep) {
-      try {
-        const all = JSON.parse(localStorage.getItem(URL_KEY) || '{}');
-        delete all[episodeKey(videoId, ep)];
-        localStorage.setItem(URL_KEY, JSON.stringify(all));
-      } catch (error) {}
-    }
 
     // 进度上报的节流表：videoId → 上次送出去的秒数。
     // 不需要持久化 —— 它的作用只是「同一条进度别重复送十几次」。
@@ -341,36 +404,7 @@
      * <video>，这一步唯一的用途就是把地址交给内置播放器。
      */
     async function resolveUrl(videoId, ep, onStep) {
-      const step = typeof onStep === 'function' ? onStep : () => {};
-      const cached = urlRecall(videoId, ep);
-      if (cached) {
-        // 缓存命中也把备选带出来：备选来自上一次 /api/play，命中缓存说明
-        // 那条地址还在 2 分钟内，备选一样新鲜。缓存里没存备选就给空数组，
-        // 播放器兜底那条路就少一层 —— 所以下面 remember 时把备选一起存了。
-        return { url: cached, lines: urlLinesRecall(videoId, ep) };
-      }
-      const info = await api('episode', { id: videoId, episode: ep });
-      const rawLines = Array.isArray(info.lines) ? info.lines : [];
-      const direct = rawLines.map(line => line && (line.url || line.source)).find(value => /^https?:\/\//i.test(value));
-      let url = info.source || info.url || direct || '';
-      if (!url) throw new Error('未取得播放地址');
-      // AGE动漫 给的是密文，解密要跑站点的 wasm —— 最长十几秒，期间把进度写出来。
-      if (url.indexOf(AGEDM_MARKER) === 0) {
-        if (!window.HG_AGEDM_PLAY) throw new Error('播放层没加载（hxm/agedm-play.js）');
-        const lines = Array.isArray(info.lines) ? info.lines : null;
-        try {
-          url = lines && lines.length
-            ? await window.HG_AGEDM_PLAY.resolveAny(lines, step)
-            : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step);
-        } catch (error) {
-          // 只使用本次源响应给出的可播放备选，不猜测或替换服务地址。
-          if (!direct) throw error;
-          url = direct;
-        }
-      }
-      if (!url) throw new Error('未取得播放地址');
-      urlRemember(videoId, ep, url, rawLines);
-      return { url, lines: rawLines };
+      return recallEpisode(episodeKey(videoId, ep)) || resolveEpisode(api, videoId, ep, onStep);
     }
 
     /**
@@ -458,8 +492,7 @@
       try { resolved = await resolveUrl(id, ep, boot); }
       catch (error) { fail(error, ep); return; }
       if (!alive()) return;
-      const url = resolved.url;
-      const lines = Array.isArray(resolved.lines) ? resolved.lines : [];
+      const { url, alts, at } = resolved;
 
       if (!window.HG_PLAYER) { fail(null, ep); return; }
       const prefs = playerPrefs();
@@ -467,10 +500,10 @@
       // 内置播放器在 EncounteredError 时按这个列表换线重试 —— 这条兜底
       // 不依赖任何探测/缓存判断，是整条链路上唯一永远成立的机制。
       // 其他集由原生按需取回主地址和备选线路。
-      const alts = episodeAlternates(url, lines);
       const payload = {
         url,
         alts,
+        at,
         eps: episodes,
         index,
         id,
@@ -773,8 +806,6 @@
       });
     }
 
-    // 和 AgedmAdapter.PLAY_MARKER 对齐。改了那边这里也要改。
-    const AGEDM_MARKER = 'agedm-wasm:';
 
     // HTMLMediaElement 的 error.code。写成人话是因为「黑屏 + 一圈转不停的圈」
     // 什么都说明不了，而 3 和 4 是完全不同的两件事：4 是容器/编码不认识（换一路
@@ -804,43 +835,10 @@
       const video = page.querySelector('video');
       if (!video || video.dataset.ready === '1') return video;
       const ep = Number(page.dataset.ep);
-      let url = urlRecall(page.dataset.videoId, ep);
-      let cover = '';
-      let returned = null;          // 只为出错时能把返回体打出来
-      if (!url) {
-        const info = await api('episode', { id: page.dataset.videoId, episode: ep });
-        returned = info;
-        url = info.source || info.url;
-        cover = info.cover || '';
-        // AGE动漫 那条线给的是一串密文（Java 侧只负责取，解要跑站点的 wasm），
-        // 解析要跑 wasm、还要一条条试线路，最长能到十几秒 —— 期间那圈 spinner
-        // 和下面那行文字就是给这段留的。
-        if (url && url.indexOf(AGEDM_MARKER) === 0) {
-          if (!window.HG_AGEDM_PLAY) throw new Error('播放层没加载（hxm/agedm-play.js）');
-          const step = text => setSpinText(page, text);
-          setSpinText(page, '解析播放地址…');
-          try {
-            // lines 是 Java 侧按 player_vip 排好序的全部线路。用它一条条试 ——
-            // 以前只试第一条，第一条挂了后面几条从没被碰过。
-            // 拿不到 lines（旧版 Java 侧）就退回单条，行为不变。
-            const lines = Array.isArray(info.lines) ? info.lines : null;
-            url = lines && lines.length
-              ? await window.HG_AGEDM_PLAY.resolveAny(lines, step)
-              : await window.HG_AGEDM_PLAY.resolve(url.slice(AGEDM_MARKER.length), step);
-          } catch (error) {
-            throw new Error('解析失败：' + (error && error.message ? error.message : String(error)));
-          } finally {
-            setSpinText(page, '');
-          }
-        }
-        // 这里**不能**对「不是 agedm 密文」的情况抛错 —— 除 AGE动漫 之外的每个源
-        // 拿到的都是普通 m3u8，那样的判断会把所有源都毙掉。曾经这么写过一版，
-        // 表现就是「好几个源看不了东西」。
-        if (url) urlRemember(page.dataset.videoId, ep, url);
-      }
-      if (!url) throw new Error('未取得播放地址｜返回体：' + JSON.stringify(returned).slice(0, 200));
+      const { url } = await resolveUrl(page.dataset.videoId, ep, text => setSpinText(page, text));
+      setSpinText(page, '');
       video.dataset.ready = '1';
-      const poster = cover || page.dataset.cover;
+      const poster = page.dataset.cover;
       if (poster && !video.poster) video.poster = poster;
       // 只走 WebView 原生 HLS：媒体请求不带 Origin，CDN 才给正片。
       // hls.js 那条路已删（它的 XHR 必带 Origin，CDN 见之返回 54 秒宣传片），
@@ -899,7 +897,6 @@
     // activePage、依赖 <video> 还挂着 src、还依赖错误码真的是 4 —— 任何一条
     // 不成立就静默不切，用户看到的就是「自动切换没生效」。
     // 补一条持久事实：这集失败的当场记下来，下次播这一集直接起内置播放器。
-    const FAIL_KEY = 'hgpref:nativefail';
     const FAIL_TTL = 7 * 24 * 3600 * 1000;
 
     function failMap() {
@@ -968,7 +965,7 @@
     async function openNative(page, reason) {
       if (!page) return;
       const url = playableUrl(page);
-      if (!url) { toast('还没有可播放的地址', true); return; }
+      if (!playable(url)) { toast('还没有可播放的地址', true); return; }
       if (!window.HG_PLAYER) { toast('这个版本没有带内置播放器', true); return; }
       const prefs = playerPrefs();
       const video = page.querySelector('video');
@@ -976,8 +973,11 @@
       // 地址不在这里解析 —— 原生会按需回来问 __hgNativeEpisode。
       const eps = [...(page.parentElement?.querySelectorAll('.feed-page') || [])]
         .map(p2 => Number(p2.dataset.ep) || 0);
+      const hit = recallEpisode(episodeKey(page.dataset.videoId, page.dataset.ep));
       const payload = {
         url,
+        alts: hit ? episodeAlternates(url, [hit.url, ...hit.alts]) : [],
+        at: hit?.at || 0,
         eps,
         index: eps.indexOf(Number(page.dataset.ep) || 1),
         id: page.dataset.videoId || '',
@@ -1228,7 +1228,9 @@
       };
       video.addEventListener('loadedmetadata', restore);
       page.querySelector('.feed-spinner')?.classList.remove('hidden');
-      urlRemember(page.dataset.videoId, Number(page.dataset.ep), url);
+      const key = episodeKey(page.dataset.videoId, page.dataset.ep);
+      const hit = recallEpisode(key);
+      if (hit && playable(url)) rememberEpisode(key, { url, at: hit.at, alts: episodeAlternates(url, [hit.url, ...hit.alts]) });
       updateQualityUi(page);
       toast('已切到 ' + (qualityLabelOf(page) || '这一路'));
     }
@@ -1647,5 +1649,5 @@
     return { open, openFeedList, close, cleanup, resume: () => checkNativeReturn() };
   }
 
-  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeAlternates, episodeNumbers, episodeTarget };
+  window.HGFeedPlayer = { create: createFeedPlayer, episodeKey, episodeAlternates, episodeNumbers, episodeTarget, recallEpisode, resolveEpisode };
 })();

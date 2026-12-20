@@ -304,7 +304,7 @@ final class PlayerControl {
         // VlcPlayerActivity.readPayloadShape：feedList 过滤后为空会退回单集。
         org.json.JSONArray feedList = config.optJSONArray("feedList");
         boolean hasFeedList = feedList != null && feedList.length() > 0;
-        if (url.length() == 0 && !hasFeedList) return UserSource.fail(out, "没有可播放的地址");
+        if (!hasFeedList && !VlcPlayerActivity.isHttpUrl(url)) return UserSource.fail(out, "没有有效的播放地址");
         VlcPlayerActivity.start(context, config);
         out.put("ok", true);
         return out;

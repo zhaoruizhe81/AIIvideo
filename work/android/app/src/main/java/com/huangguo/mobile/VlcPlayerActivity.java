@@ -66,7 +66,8 @@ import androidx.recyclerview.widget.RecyclerView;
  * onActivityResult 在 smali 里，加一段得动 dispatch 区，而进度只要落到
  * prefs，页面一回到前台就能取，多一条无谓的链路没有必要。
  */
-public class VlcPlayerActivity extends Activity implements MediaPlayer.EventListener {
+public class VlcPlayerActivity extends Activity {
+    private final VlcEventGate events = new VlcEventGate();
 
     /** 页面传进来的那份 JSON。字段见 JS 侧 nativePayload()。 */
     public static final String EXTRA_PAYLOAD = "payload";
@@ -436,6 +437,9 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             eps = new int[epsRaw.length()];
             for (int i = 0; i < epsRaw.length(); i++) eps[i] = epsRaw.optInt(i, i + 1);
             curPos = clampIndex(payload.optInt("index", 0), eps.length);
+            String seed = payload.optString("url", "");
+            if (isHttpUrl(seed)) session.accept(curPos, seed, payloadAlts(),
+                    payload.optLong("at", System.currentTimeMillis()));
         } else {
             feedMode = false;
         }
@@ -616,8 +620,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         // （比如 320×192）铺在左下角 —— 表现是「有声音、画面缩在角落一小块」。
         applyWindowSize();
 
-        player.setEventListener(this);
-
         Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
         // 有些站的 CDN 会校验 Referer/UA，缺了就只回一小段或直接 403。页面那边
         // 拿不到这两个头（同样是 WebView 的限制），在这里补上。
@@ -626,8 +628,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         if (referer.length() > 0) media.addOption(":http-referrer=" + referer);
         if (agent.length() > 0) media.addOption(":http-user-agent=" + agent);
         media.setHWDecoderEnabled(hwDecode, false);
-        player.setMedia(media);
-        media.release();
+        setMedia(player, media, curPos);
 
         float rate = (float) payload.optDouble("rate", 1.0);
         if (rate > 0.1f && Math.abs(rate - 1.0f) > 0.01f) player.setRate(rate);
@@ -638,7 +639,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                 + "ms，建播放器到提交 " + (tPlay - tVlcReady) + "ms");
         if (startedAt > 2000) {
             // play() 之后立刻 setTime 会被丢掉（还没有 demuxer），所以等长度的
-            // 第一个事件再来落位置 —— 见 onEvent 里的 LengthChanged。
+            // 第一个事件再来落位置 —— 见 handleEvent 里的 LengthChanged。
         }
 
         controls.setMeta((hwDecode ? "硬解优先" : "软解") + " · " + abi());
@@ -731,7 +732,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
      */
     private void resumeFeedAfterBackground() {
         final MediaPlayer mp = activeFeedPlayer;
-        if (mp == null) return;
+        if (mp == null || mp != playerFor(curPos)) return;
         // surface 还在的话这一下就够；不在了就等 onSurfaceTextureAvailable 那边补挂。
         attachVout(curPos, true);
         awaitingFirstFrame = true;
@@ -1344,10 +1345,35 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
 
     // ── libVLC 回调（跑在 VLC 自己的线程上） ──────────────────────────
 
-    @Override public void onEvent(final MediaPlayer.Event event) {
-        ui.post(new Runnable() {
-            @Override public void run() { handleEvent(event); }
+    private VlcEventGate.Binding setMedia(MediaPlayer mp, Media media, int pos) {
+        // 换流期间让旧流的收尾事件失效。libVLC 默认已在主线程回调，避免再排一次队。
+        events.forget(mp);
+        try {
+            mp.setEventListener(null);
+            mp.setMedia(media);
+        } finally {
+            media.release();
+        }
+        VlcEventGate.Binding binding = events.bind(mp, pos, session.generation());
+        mp.setEventListener(event -> {
+            if (destroyed) return;
+            if (!feedMode) {
+                if (mp == player && events.matches(binding, mp, curPos, session.generation())) {
+                    handleEvent(event);
+                }
+                return;
+            }
+            VlcEventGate.Route route = events.feedRoute(binding, mp, pageOf(mp), session.generation(),
+                    activeFeedPlayer, curPos, warmingPos, warmPos);
+            if (route == VlcEventGate.Route.ACTIVE) {
+                handleFeedEvent(mp, event);
+            } else if (route == VlcEventGate.Route.WARM) {
+                // Playing 还没有画面。只认 Vout，预热失败也不消耗当前页的换线游标。
+                if (event.type == MediaPlayer.Event.Vout) onWarmReady(binding.pos);
+                else if (event.type == MediaPlayer.Event.EncounteredError) onWarmError(mp);
+            }
         });
+        return binding;
     }
 
     private void handleEvent(MediaPlayer.Event event) {
@@ -1461,8 +1487,6 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         }
         playerA = new MediaPlayer(libVLC);
         playerB = new MediaPlayer(libVLC);
-        playerA.setEventListener(new FeedEvents(playerA));
-        playerB.setEventListener(new FeedEvents(playerB));
     }
 
     /**
@@ -1494,6 +1518,15 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         MediaPlayer mp = slotFor(pos);
         if (mp == null) return;
         int claimed = pageOf(mp);
+        if (claimed >= 0 && claimed == warmingPos) {
+            // 首帧还没到就滑入，不能把预热流当作暂停过的正片复用。
+            warmingPos = -1;
+            session.clearPlayingUrl(mp);
+        }
+        if (claimed == warmPos && (claimed != pos || !url.equals(warmUrl))) {
+            warmPos = -1;
+            warmUrl = "";
+        }
         if (claimed != pos) {
             if (claimed >= 0) {
                 // 这个槽位之前认领的是同奇偶的另一页（0↔2、1↔3）。必须停掉，
@@ -1535,6 +1568,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // 暖着的那一页的 TextureView 已经被回收了，暖的那份用不上。
             warmPos = -1;
             warmUrl = "";
+            session.clearPlayingUrl(mp);
         }
         // 幂等：这一页就挂在这个 player 上、地址也没变。滑走又滑回来走这条。
         if (pos == claimed && url.equals(session.playingUrlOf(mp))) {
@@ -1553,6 +1587,12 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             updateEpisodeUi();
             return;
         }
+        if (claimed == pos) {
+            // 同页换线或重开预热流也要先停旧输入，避免尾部事件进入新监听器。
+            try { mp.stop(); } catch (Throwable e) {
+                android.util.Log.d("HG.Vlc", "同页重开前停流失败：" + e);
+            }
+        }
         Media media = new Media(libVLC, Uri.parse(relayUrl(url)));
         media.setHWDecoderEnabled(hwDecode, false);
         String referer = payload.optString("referer", "");
@@ -1563,8 +1603,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         // 而视频输出还在等 attach —— 声音先到、画面后到，中间那段就是黑屏。
         // 单集模式那条路（startVlc）一直是先 attach 再 play，这里对齐。
         attachVout(pos, true);
-        mp.setMedia(media);
-        media.release();
+        setMedia(mp, media, pos);
         session.setPlayingUrl(mp, url);
         long resume = resumeOf(pos);
         // 先静音起播，等第一帧（Vout 事件）再把声音抬起来 —— 见 awaitingFirstFrame。
@@ -1655,6 +1694,9 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         // 不去重的话第二次会对正在播的 player 再 setMedia 一遍 —— VLC 当场把
         // 输入流取消掉（日志是 Cancellation + Failed to create demuxer），黑屏。
         if (pos == curPos && playerFor(pos) != null && playerFor(pos) == activeFeedPlayer) return;
+        ui.removeCallbacks(unmuteRunnable);
+        awaitingFirstFrame = false;
+        pendingResume = 0;
         curPos = pos;
         updateEpisodeUi();
         if (feedListMode) {
@@ -1677,12 +1719,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         session.clearFailed(pos);
         // 滑到末条附近还有下一页就向前端要（去重 + listToken 校验在 requestMoreFeed 里）。
         maybeRequestMoreFeed(pos);
-        // 页面起播时给的地址（index 那一集）直接吃掉——它刚刚就在网页播放器里放着
-        if (pos == payload.optInt("index", -1) && !session.hasUrl(pos)) {
-            String seed = payload.optString("url", "");
-            session.rememberUrl(pos, seed);
-        }
-        String url = session.urlOf(pos);
+        String url = session.reusableUrl(pos);
         if (url != null) {
             playPage(pos, url);
             // 到这儿 activeFeedPlayer 已经指向新集了，落盘才是自洽的记录。
@@ -1691,6 +1728,10 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             prewarmNeighbor(pos);
             return;
         }
+        resolvePage(pos);
+    }
+
+    private void resolvePage(int pos) {
         // 失败过的页不拉黑名单：AGE 那条 wasm 线路要十几秒，网络抖一下就失败，
         // 拉黑的话用户划走再回来也永远拿不到。重试交给 resolving 去重就行。
         PageView pv = feedAdapter.pageAt(pos);
@@ -1709,9 +1750,10 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                         // reset 已经清过 resolving，不能再误清/污染新会话。
                         if (destroyed || gen != session.generation()) return;
                         session.endResolve(target);
-                        final String url = resolved == null ? null : resolved.url;
-                        if (url == null || url.length() == 0) {
+                        if (resolved == null || !session.accept(target, resolved.url, resolved.alts, resolved.at)) {
                             session.markFailed(target);
+                            if (target != curPos) return;
+                            forgetEpisode(target);
                             // FEED_LIST：取不到地址（含非 http(s)）的条目一律跳过，别卡死。
                             if (feedListMode) {
                                 skipDeadFeedItem(target);
@@ -1725,10 +1767,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                             }
                             return;
                         }
-                        session.rememberUrl(target, url);
-                        session.rememberAlts(target, resolved.alts);
                         if (target == curPos) {
-                            playPage(target, url);
+                            playPage(target, session.urlOf(target));
                             // 同上：等 activeFeedPlayer 指向新集再落盘。
                             persistFeedProgress();
                             preloadAround(target);
@@ -1786,12 +1826,12 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     private void prewarmNeighborNow(int pos) {
-        if (!feedMode) return;
+        if (destroyed || !feedMode || pos != curPos) return;
         final int target = pos + warmDirection;
         if (target < 0 || target >= pageCount()) return;
         // 已经暖着/正在暖的同一页不重复折腾。
         if (target == warmingPos) return;
-        String url = session.urlOf(target);
+        String url = session.reusableUrl(target);
         // 地址还没取回来（preload 还在排队）。等它回来会再叫一次这个方法。
         if (url == null || url.length() == 0) return;
         if (target == warmPos && url.equals(warmUrl)) return;
@@ -1825,8 +1865,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         String agent = payload.optString("ua", "");
         if (referer.length() > 0) media.addOption(":http-referrer=" + referer);
         if (agent.length() > 0) media.addOption(":http-user-agent=" + agent);
-        mp.setMedia(media);
-        media.release();
+        VlcEventGate.Binding binding = setMedia(mp, media, target);
         session.setPlayingUrl(mp, url);
         attachVout(target, true);
         mp.setVolume(0);
@@ -1834,15 +1873,17 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         try {
             mp.play();
         } catch (Throwable e) {
-            warmingPos = -1;
+            onWarmError(mp);
             return;
         }
         // 长时间等不到 Vout（线路慢、或者这条流就是没有视频轨）就把「正在预热」
         // 的标记撤掉，别把这一页永久占住 —— 将来再滑到这儿还能重新试。
-        final int pending = target;
         ui.postDelayed(new Runnable() {
             @Override public void run() {
-                if (warmingPos == pending) warmingPos = -1;
+                if (!destroyed && warmingPos == target && mp != activeFeedPlayer
+                        && events.matches(binding, mp, pageOf(mp), session.generation())) {
+                    onWarmError(mp);
+                }
             }
         }, 6000);
         android.util.Log.d("HG.Vlc", "预热" + pageLabel(target) + "（方向 " + warmDirection + "）");
@@ -1886,6 +1927,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     private void onWarmError(MediaPlayer mp) {
         int pos = pageOf(mp);
         if (pos < 0) return;
+        events.forget(mp);
         if (warmingPos == pos) warmingPos = -1;
         if (warmPos == pos) {
             warmPos = -1;
@@ -1903,7 +1945,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     private void preload(final int pos) {
-        if (pos < 0 || pos >= pageCount() || session.hasUrl(pos) || session.isResolving(pos)
+        if (pos < 0 || pos >= pageCount() || session.reusableUrl(pos) != null || session.isResolving(pos)
                 || session.hasFailed(pos)) return;
         session.beginResolve(pos);
         final int gen = session.generation();
@@ -1916,15 +1958,12 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                     @Override public void run() {
                         if (destroyed || gen != session.generation()) return;
                         session.endResolve(pos);
-                        final String url = resolved == null ? null : resolved.url;
-                        if (url != null && url.length() > 0) {
-                            session.rememberUrl(pos, url);
-                            session.rememberAlts(pos, resolved.alts);
+                        if (resolved != null && session.accept(pos, resolved.url, resolved.alts, resolved.at)) {
                             // 用户可能在预取排队期间就滑到了这一页 —— 那时 activate
                             // 看到 resolving 里已有它就直接返回了，没人负责起播，
                             // 结果就是画面停在上一集、声音也还是上一集。这里补上。
                             if (pos == curPos) {
-                                playPage(pos, url);
+                                playPage(pos, session.urlOf(pos));
                                 preloadAround(pos);
                             }
                             // 预取回来的地址可能正好是用户要滑向的那一页，趁热接上。
@@ -1985,8 +2024,10 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     static final class EpisodeResolution {
         final String url;
         final String[] alts;
+        final long at;
 
-        EpisodeResolution(String url, String[] alts) {
+        EpisodeResolution(String url, String[] alts, long at) {
+            this.at = at;
             this.url = url == null ? "" : url;
             this.alts = alts == null ? NO_ALTS : alts;
         }
@@ -2035,21 +2076,26 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                         alts.add(line);
                     }
                 }
-                return new EpisodeResolution(url, alts.toArray(new String[0]));
+                return new EpisodeResolution(url, alts.toArray(new String[0]), obj.optLong("at", System.currentTimeMillis()));
             } catch (org.json.JSONException e) {
                 return null;
             }
         }
         // 旧契约：裸 http(s) URL 字符串。
         if (!isHttpUrl(text)) return null;
-        return new EpisodeResolution(text, NO_ALTS);
+        return new EpisodeResolution(text, NO_ALTS, System.currentTimeMillis());
     }
 
     /** 只接受 http(s) 绝对地址；纯函数，包内可见供单测。 */
     static boolean isHttpUrl(String url) {
-        if (url == null || url.length() <= 7) return false;
-        return url.regionMatches(true, 0, "http://", 0, 7)
-                || url.regionMatches(true, 0, "https://", 0, 8);
+        if (url == null || url.indexOf('\\') >= 0) return false;
+        int start = url.regionMatches(true, 0, "https://", 0, 8) ? 8
+                : url.regionMatches(true, 0, "http://", 0, 7) ? 7 : -1;
+        if (start < 0 || start >= url.length() || "/\\?#".indexOf(url.charAt(start)) >= 0) return false;
+        for (int i = start; i < url.length(); i++) {
+            if (Character.isWhitespace(url.charAt(i)) || Character.isISOControl(url.charAt(i))) return false;
+        }
+        return okhttp3.HttpUrl.parse(url) != null;
     }
 
     /** 在页面里跑一段同步脚本，拿回字符串（没有/失败都是空串）。 */
@@ -2401,8 +2447,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     private long resumeOf(int pos) {
-        if (pos == payload.optInt("index", 0)) return startedAt;
-        return 0;
+        return session.resume(pos, pos == payload.optInt("index", 0) ? startedAt : 0);
     }
 
     private long feedTimeOf(int pos) {
@@ -2472,7 +2517,9 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     private void persistFeedProgress() {
         try {
             MediaPlayer mp = activeFeedPlayer;
-            long position = mp == null ? 0 : Math.max(0, mp.getTime());
+            if (mp == null || pageOf(mp) != curPos) return;
+            long position = Math.max(0, mp.getTime());
+            if (position == 0 || pendingResume > 0) position = resumeOf(curPos);
             long duration = mp == null ? 0 : mp.getLength();
             JSONObject record = new JSONObject();
             String cached = session.urlOf(curPos);
@@ -2502,6 +2549,10 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     }
 
     private void releaseFeedPlayers() {
+        ui.removeCallbacks(prewarmRunnable);
+        prewarmPending = -1;
+        ui.removeCallbacks(unmuteRunnable);
+        awaitingFirstFrame = false;
         // 逐个释放，每个动作单独兜异常的旧写法有坑：playerA.stop() 或
         // detachViews() 只要抛一次，整个 try 就跳出去，playerB 再也不会被释放 ——
         // 表现就是「退出播放器了声音还在放」。
@@ -2522,6 +2573,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
     /** 彻底关掉一个 player：先静音再停，stop 之后 VLC 还会吐几百毫秒的尾巴。 */
     private void releaseOne(MediaPlayer mp) {
         if (mp == null) return;
+        events.forget(mp);
         try { mp.setVolume(0); } catch (Throwable ignored) {}
         try { mp.setEventListener(null); } catch (Throwable ignored) {}
         try { mp.stop(); } catch (Throwable ignored) {}
@@ -2533,39 +2585,18 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         try { mp.release(); } catch (Throwable ignored) {}
     }
 
-    /** 每个轮转 player 一份事件。只有「当前中心」那份会动 UI。 */
-    private class FeedEvents implements MediaPlayer.EventListener {
-        private final MediaPlayer mp;
-        FeedEvents(MediaPlayer mp) { this.mp = mp; }
-
-        @Override public void onEvent(final MediaPlayer.Event event) {
-            ui.post(new Runnable() {
-                @Override public void run() { handleFeedEvent(mp, event); }
-            });
-        }
-    }
-
     private void handleFeedEvent(MediaPlayer mp, MediaPlayer.Event event) {
-        if (mp == null) return;
-        // 预热中的那个 player 不是 activeFeedPlayer，但它报的 Vout 正是「画面
-        // 能出来了」的信号 —— 先在这儿收下，再交给正式播放那一套。
-        if (mp != activeFeedPlayer) {
-            // 只认 Vout。Playing 在 play() 之后立刻就来，那时一帧都还没解，
-            // 拿它当「画面就绪」等于把黑屏提前钉死。
-            if (event.type == MediaPlayer.Event.Vout) onWarmReady(pageOf(mp));
-            else if (event.type == MediaPlayer.Event.EncounteredError) onWarmError(mp);
-            return;
-        }
         final int type = event.type;
         if (type == MediaPlayer.Event.LengthChanged) {
             durationMs = mp.getLength();
             // demuxer 就绪了，把 playPage 欠下的续播点补上；这时 setTime 才不会丢。
-            if (pendingResume > 2000) {
+            if (pendingResume > 0 && (durationMs <= 0 || pendingResume < durationMs)) {
                 try { mp.setTime(pendingResume); } catch (Throwable ignored) {}
             }
             pendingResume = 0;
         } else if (type == MediaPlayer.Event.TimeChanged) {
             long time = mp.getTime();
+            if (pendingResume == 0) session.progress(curPos, time);
             if (durationMs <= 0) durationMs = mp.getLength();
             controls.setClock(fmt(time) + " / " + (durationMs > 0 ? fmt(durationMs) : "--:--"));
             if (durationMs > 0 && !controls.seekBar.isPressed()) {
@@ -2579,8 +2610,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             // 是一块黑屏 —— 声音已经到了，画面还没到，看着像卡死。
             controls.setSpinnerVisible(false);
             controls.setPlayIcon(VlcControlsView.IconButton.PAUSE);
-            // 起播成功 → 换线游标归零。下一次报错还从第一条备选试起。
-            session.resetAlt(curPos);
+            // Playing 可能紧跟解码错误，换线次数只在装载新线路表时重置。
             describeFeedTrack(mp);
             ui.postDelayed(hideControls, HIDE_CONTROLS_MS);
         } else if (type == MediaPlayer.Event.Paused) {
@@ -2590,6 +2620,7 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
             ended = true;
             sawEnd = true;
             persistFeedProgress();
+            session.finished(curPos);
             ended = false;
             // 抖音流的规矩：播完自动滑到下一条（SERIES 下一集 / FEED_LIST 下一条视频）。
             if (curPos + 1 < pageCount()) {
@@ -2609,61 +2640,39 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
         }
     }
 
-    /**
-     * 这一页的备选线路。
-     *
-     * <p>来源两处，按优先级：
-     * 1. 解析/预取这一集时从页面拿回来的结果（{@link VlcSession#altsOf}）。
-     *    第二集之后、刷视频条目都靠这条 —— 以前只存 URL，导致换线表恒为空。
-     * 2. 起播那一集的 payload.alts（首屏由前端直接塞进来的初始值，作兼容回落）。
-     *
-     * <p>换线的固定顺序由解析结果决定；这里只过滤空串，不滤「和当前那条一样」——
-     * 数组长度一旦随当前地址变化，会话游标就会提前认输。
-     */
-    private String[] altsOf(int pos) {
-        String[] fetched = session.altsOf(pos);
-        boolean allowSeed = !feedListMode && pos == payload.optInt("index", -1);
-        String[] seed = allowSeed ? payloadAlts() : null;
-        return selectAlts(fetched, allowSeed, seed);
-    }
-
-    /** 取这一页的 payload 初始备选表（只滤空串）。 */
+    /** 只在接收新 payload 时读取一次，过期后不可再次使用。 */
     private String[] payloadAlts() {
         org.json.JSONArray raw = payload.optJSONArray("alts");
         if (raw == null || raw.length() == 0) return NO_ALTS;
         ArrayList<String> out = new ArrayList<String>();
         for (int i = 0; i < raw.length(); i++) {
             String line = raw.optString(i, "");
-            if (line.length() > 0) out.add(line);
+            if (isHttpUrl(line)) out.add(line);
         }
         return out.isEmpty() ? NO_ALTS : out.toArray(new String[0]);
     }
 
-    /**
-     * 备选表选择：解析回来的优先，没有才回落到初始 payload（仅起播集）。
-     * 纯函数，包内可见供单测钉住「非首集也能换线」。
-     */
-    static String[] selectAlts(String[] fetched, boolean allowSeed, String[] seed) {
-        if (fetched != null && fetched.length > 0) return fetched;
-        if (allowSeed && seed != null && seed.length > 0) return seed;
-        return NO_ALTS;
+    private void forgetEpisode(int pos) {
+        MainActivity host = MainActivity.host;
+        if (host != null) host.evaluatePlayerScript("window.__hgForgetEpisode && window.__hgForgetEpisode("
+                + JSONObject.quote(pageVideoId(pos)) + "," + pageEpisode(pos) + ")", ignored -> {});
     }
 
-    /**
-     * 内置播放器解不了这一条线时换代选线路。用完才认输。
-     *
-     * 这条兜底不依赖任何探测或缓存判断，是整条链路上唯一永远成立的机制 ——
-     * 前面那些（首条线路、预取、缓存命中）都可能因为站点抽风而全线失效，
-     * 只有「这条放不了就换下一条」不需要任何假设。
-     *
-     * 游标在 {@link VlcSession#takeNextAlt} 里，每调一次前进一格；成功起播时
-     * 由 Playing 事件清零，所以「换过一条能放」之后下一次报错还是从第一条试起。
-     */
+    /** 一轮地址用完只重新解析一次，重复地址不再重播。 */
     private void tryNextAlt() {
-        String[] alts = altsOf(curPos);
-        int next = session.takeNextAlt(curPos, alts.length);
-        if (next < 0) {
-            // 刷视频：无剧内备选，解不了就跳过这一条滑走（与取不到地址同策略）。
+        MediaPlayer mp = playerFor(curPos);
+        if (mp == null || mp != activeFeedPlayer || session.isResolving(curPos) || !session.hasUrl(curPos)) return;
+        if (pendingResume == 0) session.progress(curPos, mp.getTime());
+        events.forget(mp);
+        session.clearPlayingUrl(mp);
+        forgetEpisode(curPos);
+        String next = session.failOver(curPos);
+        if (next == null) {
+            if (session.requestRefresh(curPos)) {
+                resolvePage(curPos);
+                return;
+            }
+            session.markFailed(curPos);
             if (feedListMode) {
                 skipDeadFeedItem(curPos);
                 reportPlayFailure("feedlist-error", "EncounteredError",
@@ -2681,13 +2690,8 @@ public class VlcPlayerActivity extends Activity implements MediaPlayer.EventList
                     "第 " + pageEpisode(curPos) + " 集" + playbackFailureText());
             return;
         }
-        // 幂等判断认的是「这个 player 上挂着哪条地址」，所以换代选之前必须先把
-        // 旧的那条抹掉，否则 playPage 会认为「地址没变」而直接 play 旧流。
-        MediaPlayer mp = playerFor(curPos);
-        if (mp != null) session.clearPlayingUrl(mp);
-        session.rememberUrl(curPos, alts[next]);
-        android.util.Log.i("HG.Vlc", "换线：" + pageLabel(curPos) + " → 备选 " + (next + 1) + "/" + alts.length);
-        playPage(curPos, alts[next]);
+        android.util.Log.i("HG.Vlc", "换线：" + pageLabel(curPos) + " → 备选 " + session.altCursor(curPos));
+        playPage(curPos, next);
     }
 
     private void describeFeedTrack(MediaPlayer mp) {

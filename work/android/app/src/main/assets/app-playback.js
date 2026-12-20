@@ -123,21 +123,14 @@ function nativePlayerInfo() {
 }
 
 // 内置播放器（VlcPlayerActivity）按需向页面要播放地址的口子。
-// 同步返回 { url, alts }。地址仍在获取时返回空串。
+// 同步返回 { url, alts, at }，at 是解析完成时的毫秒时间戳。地址仍在获取时返回空串。
 //
 // 两条硬约束：
 //   1) 必须是**同步**函数。原生用的是 evaluateJavascript，它不等 Promise ——
 //      返回 Promise 的话那边收到的是字符串 "{}"，等于永远拿不到地址。
 //   2) 结果要落在 window.__hgNativeEps 这个表里（外加 localStorage 缓存）。
 //      原生每 0.8 秒问一次，靠这张表把「正在解」和「解出来了」区分开。
-window.__hgNativeEps = window.__hgNativeEps || {};
-window.__hgNativeEpsBusy = window.__hgNativeEpsBusy || {};
-// 解析失败的负缓存（key → 失败时刻）。原生每 0.8 秒轮询一次 __hgNativeEpisode，
-// 失败不记的话一个坏源会在播放页开着期间被全量重解析（桥 + spider + 网络）到天荒地老。
-window.__hgNativeEpsFailed = window.__hgNativeEpsFailed || {};
-
-/** epurl 落盘缓存的有效期：签名地址按 8 分钟算，过期就重新解析。 */
-const EPURL_TTL_MS = 8 * 60 * 1000;
+// feed-player.js 统一维护缓存、在途请求和同步失效入口 __hgForgetEpisode。
 /** 解析失败后的冷却期：期内 __hgNativeEpisode 不再触发新的解析。 */
 const RESOLVE_FAIL_TTL_MS = 45000;
 
@@ -163,60 +156,19 @@ function trackPlayResolveError(stage, code, message) {
 function hgNativeResolve(id, ep) {
   const key = hgNativeEpKey(id, ep);
   if (window.__hgNativeEpsBusy[key]) return;   // 已经在解了，别重复打接口
-  if (Date.now() - (Number(window.__hgNativeEpsFailed[key]) || 0) < RESOLVE_FAIL_TTL_MS) return;   // 刚失败过，冷却期内不再打接口
-  window.__hgNativeEpsBusy[key] = true;
-  api('episode', { id, episode: ep }).then(info => {
-    let url = info.source || info.url || '';
-    const resolveWasm = url.indexOf('agedm-wasm:') === 0 && window.HG_AGEDM_PLAY
-      ? (Array.isArray(info.lines) && info.lines.length
-          ? window.HG_AGEDM_PLAY.resolveAny(info.lines, () => {})
-          : window.HG_AGEDM_PLAY.resolve(url.slice('agedm-wasm:'.length), () => {}))
-      : Promise.resolve(url);
-    return Promise.resolve(resolveWasm).then(resolved => {
-      if (!/^https?:\/\//i.test(resolved)) {
-        // 解析出来是空串或者不是 http(s)：以前这里静默 return，用户看到的是
-        // 一个永远转圈的播放页，后台一条痕迹都没有。记一笔负缓存，别让 0.8 秒
-        // 的轮询把这条失败路径变成全量重解析的循环。
-        window.__hgNativeEpsFailed[key] = Date.now();
-        trackPlayResolveError('resolve', 'empty-url',
-          '解析结果不是 http(s) 地址：' + String(resolved == null ? '' : resolved).slice(0, 60));
-        return;
-      }
-      const result = { url: resolved, alts: window.HGFeedPlayer.episodeAlternates(resolved, info.lines) };
-      const now = Date.now();
-      window.__hgNativeEps[key] = { ...result, at: now };
-      delete window.__hgNativeEpsFailed[key];   // 成功了就解除冷却
-      try {
-        const all = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}');
-        all[key] = window.__hgNativeEps[key];
-        // 这份表只增不删会无限膨胀（读取处虽有 TTL 但从不清理），写一次顺手清一遍。
-        Object.keys(all).forEach(stale => {
-          if (now - ((all[stale] && all[stale].at) || 0) >= EPURL_TTL_MS) delete all[stale];
-        });
-        localStorage.setItem('hgpref:epurl', JSON.stringify(all));
-      } catch (error) {}
-    });
-  }).catch(error => {
-    window.__hgNativeEpsFailed[key] = Date.now();
+  const age = Date.now() - window.__hgNativeEpsFailed[key];
+  if (age >= 0 && age < RESOLVE_FAIL_TTL_MS) return;
+  window.HGFeedPlayer.resolveEpisode(api, id, ep).catch(error => {
+    if (!window.__hgNativeEpsFailed[key]) return;
     trackPlayResolveError('resolve', (error && error.name) || 'error',
       (error && error.message) || String(error));
-  }).then(() => { delete window.__hgNativeEpsBusy[key]; });
+  });
 }
 
 window.__hgNativeEpisode = (id, ep) => {
   const key = hgNativeEpKey(id, ep);
-  let hit = window.__hgNativeEps[key];
-  if (hit && Date.now() - (hit.at || 0) < EPURL_TTL_MS) return { url: hit.url, alts: hit.alts };
-  delete window.__hgNativeEps[key];
-  try {
-    hit = JSON.parse(localStorage.getItem('hgpref:epurl') || '{}')[key];
-    // 旧缓存可能只有主地址，重新查询一次才能恢复备用线路。
-    if (hit && hit.url && Array.isArray(hit.alts) && Date.now() - (hit.at || 0) < EPURL_TTL_MS) {
-      const alts = window.HGFeedPlayer.episodeAlternates(hit.url, hit.alts.map(url => ({ url })));
-      window.__hgNativeEps[key] = { url: hit.url, alts, at: hit.at };
-      return { url: hit.url, alts };
-    }
-  } catch (error) {}
+  const hit = window.HGFeedPlayer.recallEpisode(key);
+  if (hit) return hit;
   hgNativeResolve(id, ep);
   return '';
 };

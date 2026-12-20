@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 一次播放会话的**状态** —— 五个集合、换线游标、续播现场。
+ * 一次播放会话的线路、换线游标和续播现场。
  *
  * ── 为什么从 Activity 里拿出来 ──────────────────────────────────────
  * 2026-10-18 之前这些全挂在 {@code VlcPlayerActivity} 的字段里，和 UI、
@@ -28,6 +28,89 @@ final class VlcSession {
 
     /** 一集最多换几条备选。再多是浪费用户时间，不如让他自己换源。 */
     static final int MAX_ALT_TRIES = 4;
+    static final long URL_TTL_MS = 120_000L;
+
+    private static final class Episode {
+        long at;
+        long position;
+        boolean refreshed;
+        final Set<String> broken = new HashSet<>();
+    }
+    private final Map<Integer, Episode> episodes = new HashMap<>();
+
+    private Episode episode(int pos) { return episodes.computeIfAbsent(pos, key -> new Episode()); }
+
+    void progress(int pos, long time) {
+        if (time > 0) episode(pos).position = time;
+    }
+
+    long resume(int pos, long fallback) {
+        Episode entry = episodes.get(pos);
+        return entry != null && entry.position > 0 ? entry.position : fallback;
+    }
+
+    void finished(int pos) { episode(pos).position = 0; }
+
+    boolean accept(int pos, String url, String[] alts, long at) {
+        Episode entry = episode(pos);
+        if (expired(at, System.currentTimeMillis())) return false;
+        ArrayList<String> usable = new ArrayList<>();
+        if (!entry.broken.contains(url)) usable.add(url);
+        for (String alt : alts) {
+            if (!entry.broken.contains(alt) && !usable.contains(alt)) usable.add(alt);
+            if (usable.size() == MAX_ALT_TRIES + 1) break;
+        }
+        if (usable.isEmpty()) return false;
+        entry.at = at;
+        rememberUrl(pos, usable.remove(0));
+        rememberAlts(pos, usable.toArray(new String[0]));
+        resetAlt(pos);
+        return true;
+    }
+
+    static boolean expired(long at, long now) {
+        return at <= 0 || at > now || now - at >= URL_TTL_MS;
+    }
+
+    private void invalidate(int pos) {
+        urlCache.remove(pos);
+        altCache.remove(pos);
+        resetAlt(pos);
+    }
+
+    // 只在重新装载时检查，正常播放超过两分钟不会中断。
+    String reusableUrl(int pos) {
+        Episode entry = episodes.get(pos);
+        if (entry != null && hasUrl(pos) && expired(entry.at, System.currentTimeMillis())) {
+            invalidate(pos);
+            entry.broken.clear();
+            entry.refreshed = false;
+        }
+        return urlOf(pos);
+    }
+
+    String failOver(int pos) {
+        Episode entry = episode(pos);
+        String current = urlOf(pos);
+        if (current == null) return null;
+        entry.broken.add(current);
+        String[] alts = altCache.get(pos);
+        int next = alts == null || expired(entry.at, System.currentTimeMillis())
+                ? -1 : takeNextAlt(pos, alts.length);
+        if (next < 0) {
+            invalidate(pos);
+            return null;
+        }
+        rememberUrl(pos, alts[next]);
+        return alts[next];
+    }
+
+    boolean requestRefresh(int pos) {
+        Episode entry = episode(pos);
+        if (entry.refreshed) return false;
+        entry.refreshed = true;
+        return true;
+    }
 
     /** player 实例 → 它当前挂着哪个地址。判「这条已经在这个 player 上了，别重设」。 */
     private final Map<Object, String> playingUrl = new HashMap<Object, String>();
@@ -114,7 +197,13 @@ final class VlcSession {
 
     void markFailed(int pos) { failed.add(pos); }
 
-    void clearFailed(int pos) { failed.remove(pos); }
+    void clearFailed(int pos) {
+        if (failed.remove(pos)) {
+            Episode entry = episode(pos);
+            entry.broken.clear();
+            entry.refreshed = false;
+        }
+    }
 
     boolean hasFailed(int pos) { return failed.contains(pos); }
 
@@ -180,6 +269,7 @@ final class VlcSession {
      */
     void reset() {
         generation++;
+        episodes.clear();
         playingUrl.clear();
         urlCache.clear();
         altCache.clear();

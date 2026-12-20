@@ -73,17 +73,22 @@ public class VlcEpisodeResolutionTest {
     @Test public void 非首集解析备选优先且不回落初始表() {
         String[] fetched = new String[] {"https://cdn/ep2-a1", "https://cdn/ep2-a2"};
         String[] seed = new String[] {"https://cdn/ep1-only"};
-        String[] chosen = VlcPlayerActivity.selectAlts(fetched, false, seed);
-        assertArrayEquals(fetched, chosen);
-        assertArrayEquals(new String[0], VlcPlayerActivity.selectAlts(null, false, seed));
+        VlcSession session = new VlcSession();
+        session.accept(0, "https://cdn/first", seed, System.currentTimeMillis());
+        session.accept(1, "https://cdn/second", fetched, System.currentTimeMillis());
+        assertArrayEquals(fetched, session.altsOf(1));
+        assertNull(session.altsOf(2));
     }
 
     /** 起播集没有解析结果时回落到 payload 初始备选；解析结果存在时以解析结果为准。 */
     @Test public void 首集回落初始备选但解析结果覆盖它() {
         String[] seed = new String[] {"https://cdn/ep1-a"};
-        assertArrayEquals(seed, VlcPlayerActivity.selectAlts(null, true, seed));
+        VlcSession session = new VlcSession();
+        session.accept(0, "https://cdn/first", seed, System.currentTimeMillis());
+        assertArrayEquals(seed, session.altsOf(0));
         String[] fetched = new String[] {"https://cdn/ep1-new"};
-        assertArrayEquals(fetched, VlcPlayerActivity.selectAlts(fetched, true, seed));
+        session.accept(0, "https://cdn/new", fetched, System.currentTimeMillis());
+        assertArrayEquals(fetched, session.altsOf(0));
     }
 
     /** 端到端纯逻辑：第 2 集结果入库 → 取备选 → 换线游标推进 → 地址更新。 */
@@ -93,15 +98,50 @@ public class VlcEpisodeResolutionTest {
         VlcPlayerActivity.EpisodeResolution r = VlcPlayerActivity.parseEpisodeResolution(
                 "{\"url\":\"https://cdn/ep2-main\",\"alts\":[\"https://cdn/ep2-a1\"]}");
         assertNotNull(r);
-        session.rememberUrl(pos, r.url);
-        session.rememberAlts(pos, r.alts);
-
-        String[] alts = VlcPlayerActivity.selectAlts(session.altsOf(pos), false, null);
-        int next = session.takeNextAlt(pos, alts.length);
-        assertEquals(0, next);
-        session.rememberUrl(pos, alts[next]);
+        session.accept(pos, r.url, r.alts, r.at);
+        assertEquals("https://cdn/ep2-a1", session.failOver(pos));
 
         assertEquals("https://cdn/ep2-a1", session.urlOf(pos));
-        assertEquals(-1, session.takeNextAlt(pos, alts.length));
+        assertNull(session.failOver(pos));
+    }
+
+    @Test public void 拒绝空主机与非法端口() {
+        for (String bad : new String[]{"https://", "http:///abc", "https://?q=a", "http://:8888/x",
+                "https://a:99999/b", "http://a b/c", "http://\\a"}) {
+            assertNull(bad, VlcPlayerActivity.parseEpisodeResolution(bad));
+        }
+        assertNotNull(VlcPlayerActivity.parseEpisodeResolution("https://[::1]:443/a?b=1"));
+    }
+
+    @Test public void 换线保留进度且刷新不能重复尝试坏线路() {
+        VlcSession s = new VlcSession();
+        long now = System.currentTimeMillis();
+        String[] lines = {"main", "a", "a", "b"};
+        s.accept(2, "main", lines, now);
+        s.progress(2, 1080000);
+        assertEquals("a", s.failOver(2));
+        s.progress(2, -1);
+        assertEquals("b", s.failOver(2));
+        assertNull(s.failOver(2));
+        assertEquals(true, s.requestRefresh(2));
+        assertEquals(false, s.accept(2, "main", lines, now));
+        assertEquals(true, s.accept(2, "a", new String[]{"b", "fresh"}, now));
+        assertEquals("fresh", s.urlOf(2));
+        assertEquals(1080000, s.resume(2, 0));
+        assertEquals(0, s.resume(3, 0));
+        assertNull(s.failOver(2));
+        assertEquals(false, s.requestRefresh(2));
+        s.reset();
+        assertEquals(0, s.resume(2, 0));
+        assertEquals(true, s.accept(2, "main", lines, now));
+    }
+
+    @Test public void 过期地址不可回灌() {
+        assertEquals(false, VlcSession.expired(1, 120000));
+        assertEquals(true, VlcSession.expired(1, 120001));
+        assertEquals(true, VlcSession.expired(100, 99));
+        VlcSession s = new VlcSession();
+        assertEquals(false, s.accept(1, "stale", new String[0], System.currentTimeMillis() - 120000));
+        assertNull(s.reusableUrl(1));
     }
 }
