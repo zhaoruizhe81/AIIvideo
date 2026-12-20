@@ -1,0 +1,13 @@
+node_modules
+dist
+.DS_Store
+.env
+.venv/
+
+# 导出稿和配乐分轨只保留在本机。
+out
+/music/master.wav
+
+# 真机截图、动态码和山景由 prepare.py 生成。
+/public/*
+!/public/master.wav

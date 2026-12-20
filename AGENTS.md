@@ -3,9 +3,13 @@
 - 直接在 `main` 开发。文档、注释、提交说明用中文，提交标题沿用 `fix:`、`feat:`、`docs:`、`chore:`、`release:` 等前缀。
 - 改代码前查 `docs/模块划分.md` 的文件归属与跨模块约定。现行文档从 `docs/README.md` 进入。`docs/history/` 是现场记录，源码有链接，保留路径和原结论。
 
-## Android 构建与验证
+## 项目技能
+
+制作宣传视频时，先读 `skill/remotion-best-practices/SKILL.md`。未安装时参考 [Remotion 官方技能](https://github.com/remotion-dev/skills/blob/5aa7ec5dea3e3f8dcb97345393b05a4f43648e1a/skills/remotion-best-practices/SKILL.md) 和 [创建指南](https://github.com/remotion-dev/skills/blob/5aa7ec5dea3e3f8dcb97345393b05a4f43648e1a/skills/remotion-best-practices/remotion-create/REFERENCE.md)。修改《光迹》前看 [工程说明](work/promo/README.md)。
 
 制作、修复或打包 AIIvideo 内容源时，先读项目内的 [aiivideo-source](skill/aiivideo-source/SKILL.md)，按其中的验证步骤区分离线断言和实际播放。
+
+## Android 构建与验证
 
 在 `work/android/` 运行下列命令。使用 JDK 17、Android SDK 36、Python 3 和 Node.js。`build.sh` 会检查 `local.properties` 是否存在，需在其中写 `sdk.dir=<SDK 绝对路径>`，只设 `ANDROID_HOME` 过不了脚本检查。
 

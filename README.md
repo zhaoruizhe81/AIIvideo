@@ -1,6 +1,10 @@
 <h1 align="center">
-  <img src="docs/screenshots/cinema/cover.jpg" width="100%" alt="AIIvideo · 片源自己选，进度留在本机。Android ARM64 播放器首页与剧集详情">
+  <a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4"><img src="docs/screenshots/cinema/light-trace.jpg" width="100%" alt="AIIvideo 宣传片《光迹》 · 把影院装进口袋。点击打开 36 秒横版视频"></a>
 </h1>
+
+<p align="center">
+  <strong>▶ 宣传片《光迹》</strong>　<a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace.mp4">横屏观看</a>　·　<a href="https://raw.githubusercontent.com/zhaoruizhe81/AIIvideo/main/docs/screenshots/cinema/light-trace-vertical.mp4">竖屏观看</a>　<sub>36 秒 · 1080p · 60 帧/秒</sub>
+</p>
 
 <p align="center">
   <strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
@@ -14,7 +18,7 @@
 
 **AIIvideo 是一款可自选内容源的 Android 开源播放器。** 从首页接着看上次那一集，或上下滑动切集。喜欢、收藏和逐集进度按源分开保存在手机上，无需注册账号。
 
-> 应用不内置片库。首次打开可以先浏览「我的」、调整外观或恢复备份。下图和使用说明对应当前仓库源码，已发布 APK 的功能以 [Release 说明](https://github.com/zhaoruizhe81/AIIvideo/releases) 为准。
+> 应用不内置片库。首次打开可以先浏览「我的」、调整外观或恢复备份。宣传片中的动态码仅用于演示。截图和使用说明对应当前仓库源码，已发布 APK 的功能以 [Release 说明](https://github.com/zhaoruizhe81/AIIvideo/releases) 为准。
 
 ## 添加内容源
 
@@ -104,6 +108,7 @@
 | 打包、分享或维护多个源 | [源文件与二维码](docs/源文件格式.md) · [源市场清单](docs/源市场清单.md) · [项目内制源 Skill](skill/aiivideo-source/SKILL.md) |
 | 本地构建与调试 | [Android 工程](work/android/README.md) · [模块划分](docs/模块划分.md) · [真机 WebView 调试](docs/真机WebView调试.md) |
 | 排查网络或发布新版 | [出站请求](docs/出站请求的两条通道.md) · [维护与发版](docs/开发说明.md) · [文档索引](docs/README.md) |
+| 重新剪辑《光迹》 | [Remotion 工程与渲染步骤](work/promo/README.md) · [原创配乐乐谱](work/promo/music/score.yaml) |
 
 接口、封面和视频都走设备的系统网络。旧源中的 `net.proxy` 配置已停用。
 

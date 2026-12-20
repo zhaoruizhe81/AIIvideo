@@ -26,6 +26,7 @@
 /docs/history/posts/images/
 /docs/history/posts/*.pdf
 promo/
+!/work/promo/
 
 # 编辑器、缓存及本地评审
 .DS_Store
