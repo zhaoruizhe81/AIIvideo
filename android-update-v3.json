@@ -1,0 +1,14 @@
+{
+  "versionName": "3.0.0",
+  "tag": "v3.0.0",
+  "versionCode": 30000,
+  "apk": "AIIvideo-v3.0.0-release.apk",
+  "urls": [
+    "https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.0/AIIvideo-v3.0.0-release.apk",
+    "https://gh-proxy.com/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.0/AIIvideo-v3.0.0-release.apk",
+    "https://gh.dpik.top/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.0/AIIvideo-v3.0.0-release.apk"
+  ],
+  "sha256": "654ed0c2f0364f2f4e8de44fdd41b7f0fa35b9fdb31bfc7ba190f88e856c3a55",
+  "size": 27986398,
+  "notes": "3.0.0 使用新签名。2.x 用户请先另存源地址、片单和进度，卸载旧版后再安装。卸载会清除本机数据，3.x 不再提供账号登录和云同步。\n\n支持源文件、扫码导入和本机备份。首页可继续观看，收藏、喜欢和进度按源分开保存。优化弱网缓存和备用线路切换，修复回滑切集黑屏和部分 Android 14 设备切源后的内存泄漏。"
+}
