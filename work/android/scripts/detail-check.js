@@ -18,6 +18,7 @@ function page(document) {
   const content = document ? document.body : { firstElementChild:{}, querySelectorAll:() => [], querySelector:() => null };
   const calls = [], opened = [], notices = [];
   const w = vm.createContext({ state, content, scroll:{scrollTop:0}, console, URL,
+    performance, setTimeout, clearTimeout,
     routeToken:0, bannerChanging:false, detailCard:null, detailInflight:new Map(),
     listingObserver:null, categoryObserver:null, HG_SOURCE_KEY:'hgsrc:demo',
     HGCardTransition:{capture:() => null}, cover:{hydrate:noop}, document:document || {addEventListener:noop, querySelector:() => null},
