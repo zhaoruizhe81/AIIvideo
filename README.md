@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/screenshots/banner.jpg" width="100%" alt="AIIvideo · 片源自己选，进度留在本机。Android ARM64 播放器首页与剧集详情">
+  <img src="docs/screenshots/cinema/cover.jpg" width="100%" alt="AIIvideo · 片源自己选，进度留在本机。Android ARM64 播放器首页与剧集详情">
 </h1>
 
 <p align="center">
@@ -27,7 +27,13 @@
 | **HTTPS 链接** | 单站 `.json` 配置粘贴到「通过地址添加」。如果拿到的是多站清单，进入「源市场」挑选要用的源。 |
 
 <details>
-<summary><strong>动态二维码要扫多久？能离线导入吗？</strong></summary>
+<summary><strong>展开试扫动态二维码 · 离线传输演示</strong></summary>
+
+<p align="center">
+  <a href="docs/screenshots/cinema/fountain.gif"><img src="docs/screenshots/cinema/fountain.gif" width="320" alt="6 帧循环的 BC-UR 动态二维码，内容为 example.org 教学配置"></a>
+</p>
+
+用 AIIvideo 扫描上方动图，或下载 [GIF 原图](docs/screenshots/cinema/fountain.gif) 从相册识别。每轮约 3.9 秒，看到「二维码演示」预览即可取消。示例使用 [example.org 教学配置](skill/aiivideo-source/examples/rest.json)，仅用于体验传输，不提供可播放内容。
 
 静态码保存的是配置或清单地址，确认后需要联网获取。动态码通过 BC-UR 喷泉码传输完整源文件，可以从中途开始扫。漏掉几帧时继续对准屏幕，等分片恢复完成后核对预览。
 
@@ -40,16 +46,25 @@
 ## 从首页到下一集
 
 <p align="center">
-  <a href="docs/screenshots/home.jpg"><img width="31%" src="docs/screenshots/home.jpg" alt="浅色首页，海报下方可横滑继续观看"></a>&nbsp;
-  <a href="docs/screenshots/detail.jpg"><img width="31%" src="docs/screenshots/detail.jpg" alt="深色详情，续播第 3 集并显示观看进度"></a>&nbsp;
-  <a href="docs/screenshots/library.jpg"><img width="31%" src="docs/screenshots/library.jpg" alt="媒体库，分别查看观看历史、喜欢与收藏"></a>
+  <a href="docs/screenshots/cinema/featured.jpg"><img width="31%" src="docs/screenshots/cinema/featured.jpg" alt="首页推荐炎炎消防队，下方可横滑继续观看"></a>&nbsp;
+  <a href="docs/screenshots/cinema/episodes.jpg"><img width="31%" src="docs/screenshots/cinema/episodes.jpg" alt="教室危机详情，续播第 2 集或选择其他集数"></a>&nbsp;
+  <a href="docs/screenshots/cinema/history.jpg"><img width="31%" src="docs/screenshots/cinema/history.jpg" alt="媒体库按影片展示集号、观看时间与进度条"></a>
 </p>
 
-<p align="center"><sub>点击图片查看大图。首页和详情使用缓存海报与演示进度，实际片目和分类由内容源提供。</sub></p>
+<p align="center"><sub>Android 14 真机截图，点击可放大。片目和海报来自用户导入的 AGE 动漫源，片单和进度为演示数据。</sub></p>
 
 - **接着看**　首页「继续观看」可横滑选择最近的影片。详情页标出上次看到的集数和进度，也可以直接选集。
 - **竖屏播放**　追剧时上下滑动切集，刷视频模式下则切换影片。左右拖动可预览目标时间。播放器还支持倍速、横屏和画面翻转。
 - **整理片单**　「喜欢」和「收藏」互相独立。在「我的」里搜索片名、批量整理记录，切回原来的源还能找到之前的进度。
+
+### 横竖屏播放
+
+<p align="center">
+  <a href="docs/screenshots/cinema/portrait.jpg"><img width="16%" src="docs/screenshots/cinema/portrait.jpg" alt="竖屏播放，底部为进度、快退、暂停和倍速控件"></a>&nbsp;
+  <a href="docs/screenshots/cinema/landscape.jpg"><img width="79%" src="docs/screenshots/cinema/landscape.jpg" alt="横屏播放，左右留出触控空间"></a>
+</p>
+
+<p align="center"><sub>播放截图取自本地播放的 <a href="https://media.w3.org/2010/05/bunny/trailer.mp4">Big Buck Bunny 预告片</a>，© 2008 Blender Foundation · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>。</sub></p>
 
 ## 备份与换机
 
@@ -66,8 +81,8 @@
 <summary>查看内容源与设置界面</summary>
 
 <p align="center">
-  <a href="docs/screenshots/sources.jpg"><img width="40%" src="docs/screenshots/sources.jpg" alt="内容源管理，扫码、导入文件或粘贴配置地址"></a>&nbsp;
-  <a href="docs/screenshots/settings.jpg"><img width="40%" src="docs/screenshots/settings.jpg" alt="设置中的本机数据管理、播放器和外观选项"></a>
+  <a href="docs/screenshots/cinema/import.jpg"><img width="40%" src="docs/screenshots/cinema/import.jpg" alt="内容源管理，导出当前源或分享动态码"></a>&nbsp;
+  <a href="docs/screenshots/cinema/preferences.jpg"><img width="40%" src="docs/screenshots/cinema/preferences.jpg" alt="设置中的本机数据管理、播放器和外观选项"></a>
 </p>
 
 </details>
