@@ -37,15 +37,18 @@ let restReconcileBroken = false;
 // 会下架、会被投稿者改标题，留太久就会拿一份过期真值盖掉新的正确值。
 const RECONCILE_TTL_MS = 7 * 24 * 3600 * 1000;
 const RECONCILE_LIMIT = 400;
-let reconcileStoreLoaded = false;
+let reconcileStoreLoaded = '';
 
 function reconcileStoreKey() {
-  return 'hgreconcile:' + (spiderIdOf() || 'default');
+  return 'hgreconcile:' + (spiderIdOf() || 'default') + ':' + cacheScope();
 }
 
 function loadReconcileStore() {
-  if (reconcileStoreLoaded) return;
-  reconcileStoreLoaded = true;
+  const key = reconcileStoreKey();
+  if (reconcileStoreLoaded === key) return;
+  reconcileStoreLoaded = key;
+  reconciledFixes.clear();
+  restReconcileBroken = false;
   try {
     const raw = localStorage.getItem(reconcileStoreKey());
     if (!raw) return;
@@ -119,8 +122,11 @@ async function reconcileCards(items, onPatched) {
   if (touchedFirst && typeof onPatched === 'function') onPatched();
 
   const missing = [...new Set(list.map(item => item.id))].filter(id => !reconciledFixes.has(id)).slice(0, 30);
-  if (!missing.length) return;
+  if (!missing.length || netCoolingDown() || document.hidden) return;
 
+  const token = routeToken, source = window.HG_SOURCE_KEY;
+  const active = () => token === routeToken && source === window.HG_SOURCE_KEY;
+  const deadline = performance.now() + 8000;
   let fixed = [];
   if (spiderIdOf()) {
     const spiderId = spiderIdOf();
@@ -128,13 +134,14 @@ async function reconcileCards(items, onPatched) {
     // 那是把源的实现细节漏到了源配置的结构里，而配置是给人填参数用的。
     // 能力集里有没有这个函数，才是这件事本身。
     if (reconcileUnsupported.has(spiderId)) return;
-    const info = await spiderMetaOf(spiderId);
-    if (info.caps.length && info.caps.indexOf('reconcile') < 0) return;
     try {
-      // 第三参同 spiderApi：前端等待上限与原生预算对齐到 90 秒（见那里的注释）。
+      const info = await spiderMetaOf(spiderId, deadline);
+      if (!active() || netCoolingDown() || document.hidden) return;
+      if (info.caps.length && info.caps.indexOf('reconcile') < 0) return;
+      const timeoutMs = remainingBudget(deadline);
       const payload = await bridgeCall('spider', {
-        op: 'call', id: spiderId, cap: 'reconcile', args: { ids: missing }, timeoutMs: 90000
-      }, 90000);
+        op: 'call', id: spiderId, cap: 'reconcile', args: { ids: missing }, timeoutMs
+      }, timeoutMs);
       fixed = asArray(payload && payload.items);
     } catch (error) {
       const why = String((error && error.message) || error);
@@ -149,20 +156,21 @@ async function reconcileCards(items, onPatched) {
     if (restReconcileBroken) return;
     let data = null;
     try {
-      const reply = await bridgeCall('detail', { id: '/api/reconcile?ids=' + encodeURIComponent(missing.join(',')) });
+      const timeoutMs = remainingBudget(deadline);
+      const reply = await bridgeCall('detail', { id: '/api/reconcile?ids=' + encodeURIComponent(missing.join(',')), timeoutMs }, timeoutMs);
       const result = typeof reply === 'string' ? JSON.parse(reply) : reply;
       data = (result && (result.data || result)) || null;
     } catch (error) {
       const why = String((error && error.message) || error);
       // 这个错误是配置形态决定的，不是网络抖动 —— 重试只会一遍遍刷同一条。
-      if (why.indexOf('no scheme was found') >= 0 || why.indexOf('Expected URL scheme') >= 0) {
+      if (active() && (why.indexOf('no scheme was found') >= 0 || why.indexOf('Expected URL scheme') >= 0)) {
         restReconcileBroken = true;
       }
       return;                       // 整批失败：什么都不记（除非上面那条确定性的）
     }
     fixed = asArray(data && data.items);
   }
-  if (!fixed.length) return;
+  if (!active() || !fixed.length) return;
   fixed.forEach(entry => { if (entry && entry.id) reconciledFixes.set(entry.id, entry); });
   saveReconcileStore();
   const touched = applyFixes(list);
@@ -414,9 +422,9 @@ function updateContinueWatching(loadImages = true) {
 }
 async function refreshHomeHistory() {
   if (window.HGSetup?.unconfigured) return;
-  const token = routeToken, source = contentSource;
+  const token = routeToken, source = window.HG_SOURCE_KEY;
   try {
-    if (!await loadLibrary() || token !== routeToken || source !== contentSource) return;
+    if (!await loadLibrary() || token !== routeToken || source !== window.HG_SOURCE_KEY) return;
     if (state.route === 'home') updateContinueWatching();
   } catch (_) { }
 }

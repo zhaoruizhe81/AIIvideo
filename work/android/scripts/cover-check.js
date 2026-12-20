@@ -30,27 +30,32 @@ function image(id, top = 0, left = 0) {
 
 function page(images) {
   const calls = [], observed = new Set(), listeners = {}, timers = [];
-  let notify, rootBounds;
+  let notify, rootBounds, notifyRetry, now = 1000;
+  const retryTargets = new Set();
   const content = { images, scans: 0, querySelectorAll() { this.scans++; return this.images; } };
   const scroll = { get scrollTop() { assert.fail('同步读取滚动位置'); },
     addEventListener(name, fn) { listeners[name] = fn; },
     getBoundingClientRect() { assert.fail('同步读取容器布局'); } };
   const window = { addEventListener: scroll.addEventListener };
+  const document = { hidden: false, addEventListener: scroll.addEventListener };
   vm.runInNewContext(source, {
-    window, URL, console: { warn() {} }, Date: { now: () => 1000 },
+    window, document, URL, console: { warn() {} }, Date: { now: () => now },
     localStorage: { getItem: () => JSON.stringify({ 'https://cdn.test/hero': { light: 'pink', dark: 'red' } }) },
-    setTimeout(fn, delay) { const timer = { fn, delay }; timers.push(timer); return timer; },
+    setTimeout(fn, delay) { const timer = { fn, delay, at: now + delay }; timers.push(timer); return timer; },
     clearTimeout(timer) { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
     IntersectionObserver: class {
       constructor(fn, options) {
-        notify = fn;
         assert.equal(options.root, scroll);
+        this.targets = options.rootMargin ? observed : retryTargets;
+        if (!options.rootMargin) { notifyRetry = fn; return; }
+        notify = fn;
         const [y, x] = options.rootMargin.split(' ').map(value => parseInt(value, 10));
         rootBounds = { top: -y, bottom: 600 + y, left: -x, right: 360 + x };
       }
-      observe(target) { observed.add(target); }
-      unobserve(target) { observed.delete(target); }
-      disconnect() { observed.clear(); }
+      observe(target) { this.targets.add(target); }
+      unobserve(target) { this.targets.delete(target); }
+      takeRecords() { return []; }
+      disconnect() { this.targets.clear(); }
     }
   }, { filename: 'cover.js' });
   const cover = window.HGCover.create({ content, scroll, api(action, { url }) {
@@ -61,7 +66,22 @@ function page(images) {
     notify(targets.filter(target => observed.has(target)).map(target => ({ target, isIntersecting,
       rootBounds, boundingClientRect: target.box })));
   }
-  return { cover, calls, content, observed, intersect, listeners, timers };
+  function visible(targets, isIntersecting = true) {
+    notifyRetry(targets.filter(target => retryTargets.has(target)).map(target => ({ target, isIntersecting })));
+  }
+  async function advance(ms) {
+    const until = now + ms;
+    while (timers.length) {
+      timers.sort((a, b) => a.at - b.at);
+      if (timers[0].at > until) break;
+      const timer = timers.shift();
+      now = timer.at;
+      timer.fn();
+      await tick();
+    }
+    now = until;
+  }
+  return { cover, calls, content, observed, intersect, listeners, timers, visible, advance, document };
 }
 
 async function list() {
@@ -90,7 +110,7 @@ async function list() {
   await tick();
   assert.equal(cards[0].src, bytes);
   assert.equal(p.calls.length, 5);
-  p.listeners.scroll();
+  p.listeners.scroll?.();
   assert.equal(p.content.scans, 1);
   assert.equal(p.timers.length, 0);
 }
@@ -182,29 +202,134 @@ async function retry() {
   p.intersect([card]);
   p.calls[0].reject(new Error('网络'));
   await tick();
-  assert.equal(p.timers[0].delay, 450);
-  p.timers.shift().fn();
-  await tick();
-  p.calls[1].reject(new Error('网络'));
-  await tick();
   assert.equal(card.src, card.dataset.cover);
   card.onerror();
   await tick();
   assert.equal(card.dataset.retryAfter, '31000');
   p.cover.hydrate();
   p.intersect([card]);
+  p.visible([card]);
   p.cover.retry();
-  assert.equal(p.calls.length, 2);
+  assert.equal(p.calls.length, 1);
   p.listeners.online();
-  p.calls[2].resolve(bytes);
+  p.calls[1].resolve(bytes);
   await tick();
   card.onerror();
   await tick();
   assert.equal(card.dataset.retryAfter, '301000');
   assert.ok(card.classes.has('fallback'));
+  p.listeners.online();
+  p.cover.retry(true);
+  await p.advance(299999);
+  assert.equal(p.calls.length, 2);
   p.intersect([card], false);
   p.cover.retry(true);
+  await p.advance(1000);
+  assert.equal(p.calls.length, 2);
+  p.intersect([card]);
+  p.visible([card]);
   assert.equal(p.calls.length, 3);
+}
+
+async function backoff() {
+  const card = image('退避');
+  const p = page([card]);
+  p.cover.hydrate();
+  p.intersect([card]);
+  p.calls[0].reject(new Error('断线'));
+  await tick();
+  const stale = card.onload;
+  await p.advance(8000);
+  assert.ok(!card.src && card.classes.has('fallback'));
+  p.visible([card]);
+  await p.advance(29999);
+  assert.equal(p.calls.length, 1);
+  await p.advance(1);
+  p.calls[1].reject(new Error('断线'));
+  await tick();
+  stale();
+  assert.equal(card.decodes, 0);
+  card.onerror();
+  await tick();
+  assert.equal(p.timers.length, 1);
+  assert.equal(p.timers[0].delay, 60000);
+  p.document.hidden = true;
+  p.listeners.visibilitychange();
+  await p.advance(61000);
+  assert.equal(p.calls.length, 2);
+  p.document.hidden = false;
+  p.listeners.visibilitychange();
+  p.calls[2].resolve(bytes);
+  await tick();
+  card.loaded();
+  card.decoded();
+  await tick();
+  assert.ok(card.classes.has('has-image') && !card.dataset.retryAfter);
+  assert.equal(p.timers.length, 0);
+}
+
+async function outage() {
+  const cards = Array.from({ length: 10 }, (_, i) => image(i));
+  const p = page(cards);
+  p.cover.hydrate();
+  p.intersect(cards);
+  p.listeners.offline();
+  p.calls.forEach(call => call.reject(new Error('断线')));
+  await tick();
+  assert.ok(cards.every(card => !card.src));
+  p.visible(cards.slice(0, 7));
+  await p.advance(90000);
+  assert.equal(p.calls.length, 4);
+  p.listeners.online();
+  p.listeners.online();
+  p.cover.retry(true);
+  assert.equal(p.calls.length, 5);
+  assert.equal(p.timers.length, 1);
+  await p.advance(250);
+  assert.equal(p.calls.length, 6);
+  p.visible(cards.slice(1), false);
+  p.calls[5].resolve(bytes);
+  p.calls[4].reject(new Error('断线'));
+  await tick();
+  cards[0].onerror();
+  await tick();
+  p.listeners.online();
+  await p.advance(2000);
+  assert.equal(p.calls.length, 6);
+  assert.ok(!cards[1].src);
+  p.visible([cards[4]]);
+  assert.equal(p.calls.length, 7);
+  assert.equal(p.calls[6].url, cards[4].dataset.cover);
+}
+
+async function saturated() {
+  const cards = Array.from({ length: 8 }, (_, i) => image(i));
+  const p = page(cards);
+  p.listeners.offline();
+  p.cover.hydrate();
+  p.intersect(cards);
+  p.visible(cards);
+  assert.equal(p.calls.length, 0);
+  p.listeners.online();
+  await p.advance(10000);
+  assert.equal(p.calls.length, 4);
+  assert.equal(p.timers.length, 0);
+  p.calls.forEach(call => call.resolve(bytes));
+  await tick();
+  cards.slice(0, 4).forEach(card => { card.loaded(); card.decoded(); });
+  await tick();
+  assert.equal(p.calls.length, 5, '同时释放四席也只补一张');
+  await p.advance(249);
+  assert.equal(p.calls.length, 5);
+  await p.advance(1);
+  assert.equal(p.calls.length, 6);
+  p.content.images = [];
+  cards.forEach(card => { card.isConnected = false; });
+  p.cover.hydrate();
+  p.calls.slice(4).forEach(call => call.reject(new Error('旧页面')));
+  await tick();
+  assert.equal(p.timers.length, 0);
+  assert.ok(cards.slice(4).every(card => !card.src && !card.dataset.retryAfter));
 }
 
 (async () => {
@@ -213,5 +338,8 @@ async function retry() {
   await cancelDecode();
   await restore();
   await retry();
-  console.log('封面回归通过（无同步布局读取、首屏优先、并发与预取、取消与解码超时、长列表、缓存恢复、调色、分档重试）');
+  await backoff();
+  await outage();
+  await saturated();
+  console.log('封面回归通过（无同步布局读取、首屏优先、并发与预取、取消与超时、长列表、缓存恢复、调色、断网与可见恢复、分档退避、过期回调）');
 })().catch(error => { console.error(error); process.exitCode = 1; });

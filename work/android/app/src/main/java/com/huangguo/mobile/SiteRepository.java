@@ -48,8 +48,10 @@ final class SiteRepository {
         } catch (Exception e) {
             if (SiteFetchWebView.handles(str)) {
                 UserSource.log("内容改走真 WebView：" + hostOnly(str)
-                        + "（okhttp 失败：" + e.getMessage() + "）");
-                return SiteFetchWebView.fetchBytes(str);
+                        + "（okhttp 失败：" + e.getClass().getSimpleName() + "）");
+                CatalogBudget budget = CatalogBudget.current();
+                return budget == null ? SiteFetchWebView.fetchBytes(str)
+                        : budget.attempt(() -> SiteFetchWebView.fetchBytes(str));
             }
             throw e;
         }

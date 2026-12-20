@@ -186,6 +186,7 @@ function renderSkeleton() {
 }
 
 function performRetry(retry) {
+  if (retry !== 'library') allowCatalogProbe();
   if (retry === 'home') goHome();
   else if (retry === 'category') goCategory(state.tab);
   else if (retry === 'library') refreshLibrary();
@@ -218,35 +219,26 @@ function renderError(error, retry) {
   // 的界面上。最典型的触发：换了内容源之后点观看历史里上一个源的条目，那个 id
   // 在新源里查不到，详情必失败。
   const escape = retry === 'detail' ? '<button type="button" data-back="1">返回</button>' : '';
-  clearTimeout(errorAutoRetry.timer);
   const isNetwork = NETWORK_ERROR_RE.test(error?.message || '');
-  const routeAtRender = state.route;
   if (isNetwork) {
+    const hint = netCoolingDown() ? '连续请求失败，已暂停自动请求。可以手动重试。' : '请检查网络连接，或稍后重试。';
     content.innerHTML = `<div class="error-state error-state--network" role="alert">
       <div class="error-main">
         ${ERROR_ICONS.network}
-        <h1>网络走丢了</h1>
+        <h1>暂时连不上内容源</h1>
       </div>
-      <div class="error-footer"><p>几秒后会自动重试，也可以现在手动来。</p>${escape}<button type="button" data-retry="${esc(retry)}">重新尝试</button></div>
+      <div class="error-footer"><p>${hint}</p>${escape}<button type="button" data-retry="${esc(retry)}">重新尝试</button></div>
     </div>`;
-    if (['home', 'category', 'listing', 'tags', 'tag-list'].includes(retry)) {
-      errorAutoRetry.timer = setTimeout(() => {
-        // 用户已经离开这一页、或错误页已被别的内容换掉，就不再补刀。
-        if (state.route !== routeAtRender || !content.querySelector(`[data-retry="${retry}"]`)) return;
-        performRetry(retry);
-      }, 5000);
-    }
     return;
   }
   const info = friendlyError(error);
-  const hint = retry === 'detail' ? '<p>这条内容可能已下架，或当前源没有收录。</p>' : '';
   content.innerHTML = `<div class="error-state error-state--network" role="alert">
     <div class="error-main">
       ${ERROR_ICONS[info.icon]}
       <h1>${esc(info.title)}</h1>
     </div>
     <div class="error-footer">
-      ${hint}<p>${esc(info.detail)}</p>
+      <p>${esc(info.detail)}</p>
       ${info.raw ? `<p class="error-raw">${esc(info.raw)}</p>` : ''}
       ${escape}<button type="button" data-retry="${esc(retry)}">重试</button>
     </div>

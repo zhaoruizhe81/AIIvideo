@@ -544,7 +544,7 @@ final class SiteFetchWebView {
             if (!blankConfirmed) {
                 throw new IOException("上一份文档没有卸载干净（"
                         + (BLANK_WAIT_MS / 1000) + " 秒没等到空白页，渲染线程多半被占住），"
-                        + "这次抓取放弃：" + absoluteUrl);
+                        + "这次抓取放弃：" + hostOf(absoluteUrl));
             }
             onMain(new Runnable() {
                 @Override
@@ -613,8 +613,7 @@ final class SiteFetchWebView {
                     foreignLen = n;
                     if (foreignStable >= FOREIGN_STABLE_HITS) {
                         html = evalOnPage("document.documentElement.outerHTML");
-                        log("目标发生跳转（落点不是 " + targetPath + "），按跳转后的页面返回 "
-                                + html.length() + " 字节 " + absoluteUrl);
+                        log("目标发生跳转，按跳转后的页面返回 " + html.length() + " 字节 " + targetHost);
                         break;
                     }
                     continue;
@@ -654,16 +653,15 @@ final class SiteFetchWebView {
             }
             if (html.length() == 0) {
                 throw new IOException("导航到站点页面后没读到内容（"
-                        + (NAV_TIMEOUT_MS / 1000) + " 秒）：" + absoluteUrl);
+                        + (NAV_TIMEOUT_MS / 1000) + " 秒）：" + targetHost);
             }
             if (looksLikeChallenge(html)) {
                 passed = false;
                 // 把证据打出来：是挑战页还是误判，一眼可分。
-                log("判成挑战页 " + html.length() + " 字节 head="
-                        + html.substring(0, Math.min(160, html.length())).replace('\n', ' '));
+                log("判成挑战页 " + html.length() + " 字节 " + targetHost);
                 throw new IOException("站点那边重新要了一次访问验证。再进一次通常就过了。");
             }
-            log("抓到页面 " + html.length() + " 字节 " + absoluteUrl + "（" + describePage(html) + "）");
+            log("抓到页面 " + html.length() + " 字节 " + targetHost);
             dumpPage(absoluteUrl, html);
             return html;
         } finally {
@@ -835,8 +833,12 @@ final class SiteFetchWebView {
         // 分片要等整块落地，给的时间比普通 fetch 宽一倍：236KB 实测 810ms，
         // 但网络抖动时会更久，而这里是播放链路上唯一一帧，卡住就是黑屏。
         long budget = FETCH_TIMEOUT_MS * 2;
-        boolean settled = pending.latch.await(budget, TimeUnit.MILLISECONDS);
-        waiting.remove(id);
+        boolean settled;
+        try {
+            settled = pending.latch.await(budget, TimeUnit.MILLISECONDS);
+        } finally {
+            waiting.remove(id);
+        }
 
         if (!settled) {
             throw new IOException("取流超时（" + (budget / 1000) + " 秒没回）：" + absoluteUrl);
@@ -1021,6 +1023,7 @@ final class SiteFetchWebView {
                     if (ok) return;
                 } catch (Exception e) {
                     passed = false;
+                    if (e instanceof InterruptedException || Thread.currentThread().isInterrupted()) throw e;
                     log("过盾第 " + attempt + " 次失败：" + e.getMessage());
                 }
             }
@@ -1189,8 +1192,7 @@ final class SiteFetchWebView {
                                                     android.webkit.WebResourceError error) {
                             // 无窗口模式下最怕的就是「什么都不发生」：没有 onPageFinished、
                             // 没有异常，只有 20 秒后的超时。把加载失败的原因直接打出来。
-                            log("加载失败 " + request.getUrl() + " code=" + error.getErrorCode()
-                                    + " " + error.getDescription());
+                            log("加载失败 " + request.getUrl().getHost() + " code=" + error.getErrorCode());
                         }
 
                         @Override
@@ -1199,7 +1201,7 @@ final class SiteFetchWebView {
                             // 前者看不到这句，后者能看到 url 和长度。
                             view.evaluateJavascript(
                                     "(document.title||'').length + '|' + (document.body?document.body.innerText.length:0)",
-                                    value -> log("页面加载完 " + url + " title/innerText=" + value));
+                                    value -> log("页面加载完 " + hostOf(url) + " title/innerText=" + value));
                         }
 
                         @Override

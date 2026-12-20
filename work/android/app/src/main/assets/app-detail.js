@@ -72,12 +72,19 @@ function playDetailDefault() {
 
 async function resumeEpisode(id, episode, completed) {
   const token = routeToken + 1, source = window.HG_SOURCE_KEY;
-  await goDetail(id);
+  const refreshing = goDetail(id);
+  // 命中上次观看的集数即可播放。缓存缺集时，只有刷新成功才能判断下架。
+  if (currentDetail(id, token, source) && !state.detailLoading && detailEpisodes().includes(Number(episode))) {
+    feedFrom(id, window.HGFeedPlayer.episodeTarget(detailEpisodes(), episode, completed).episode);
+    refreshing.catch(error => console.warn('[detail] 续播刷新失败', error));
+    return;
+  }
+  const refreshed = await refreshing;
   if (!currentDetail(id, token, source) || state.detailLoading) return;
   const episodes = detailEpisodes();
   if (!episodes.length) return;
   if (!episodes.includes(Number(episode))) {
-    toast('上次观看的集数已下架，请重新选集', true);
+    if (refreshed) toast('上次观看的集数已下架，请重新选集', true);
     return;
   }
   feedFrom(id, window.HGFeedPlayer.episodeTarget(episodes, episode, completed).episode);
@@ -111,13 +118,16 @@ async function loadMoreCategory() {
   const category = state.category;
   if (state.route !== 'category' || !category?.nextPage || category.loading || category.refreshing || category.error) return;
   const token = routeToken;
+  const source = window.HG_SOURCE_KEY;
   const next = category.nextPage;
   const id = categoryId();
+  const active = () => token === routeToken && state.category === category && state.route === 'category'
+    && categoryId() === id && source === window.HG_SOURCE_KEY;
   category.loading = true;
   updateCategoryFooter();
   try {
     const page = await api('category', { id, page: next });
-    if (token !== routeToken || state.category !== category || state.route !== 'category' || categoryId() !== id) return;
+    if (!active()) return;
     let existing = categoryItemIds.get(category.items);
     if (!existing) {
       existing = new Set(category.items.map(item => String(item.id)));
@@ -140,9 +150,9 @@ async function loadMoreCategory() {
     const count = content.querySelector('.category-count');
     if (count) count.textContent = `已显示 ${category.items.length} 部`;
   } catch (error) {
-    if (token === routeToken && state.category === category && state.route === 'category') category.error = true;
+    if (active()) category.error = true;
   } finally {
     category.loading = false;
-    if (state.category === category && state.route === 'category') updateCategoryFooter();
+    if (source === window.HG_SOURCE_KEY && state.category === category && state.route === 'category') updateCategoryFooter();
   }
 }

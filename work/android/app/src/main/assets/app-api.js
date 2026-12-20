@@ -41,14 +41,15 @@ const SPIDER_CAP = {
 const spiderMetaCache = new Map();
 let spiderMetaPending = null;
 
-async function spiderMetaOf(id) {
+async function spiderMetaOf(id, deadline) {
   const key = String(id || '');
   if (!key) return { caps: [], meta: null };
   if (spiderMetaCache.has(key)) return spiderMetaCache.get(key);
   if (spiderMetaPending && spiderMetaPending.key === key) return spiderMetaPending.promise;
   const promise = (async () => {
     try {
-      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs: 15000 });
+      const timeoutMs = remainingBudget(deadline || performance.now() + 8000);
+      const payload = await bridgeCall('spider', { op: 'call', id: key, cap: '__meta', args: {}, timeoutMs }, timeoutMs);
       const info = {
         caps: asArray(payload && payload.caps).map(one => String(one)),
         meta: (payload && payload.meta) || null
@@ -60,9 +61,7 @@ async function spiderMetaOf(id) {
       // 探测失败当空能力集：不拦任何调用，让源自己报「没有实现 xxx」。
       // 拦错方向的代价比漏判大 —— 用户会以为源坏了。
       console.log('[spider-meta] ' + key + ' 探测失败：' + (error.message || error));
-      const empty = { caps: [], meta: null };
-      spiderMetaCache.set(key, empty);
-      return empty;
+      return { caps: [], meta: null };
     } finally {
       if (spiderMetaPending && spiderMetaPending.key === key) spiderMetaPending = null;
     }
@@ -73,6 +72,7 @@ async function spiderMetaOf(id) {
 
 // 装源/删源之后要重新问一次 —— 源码换了，能力集可能跟着变。
 window.HG_SPIDER_META_RESET = function () {
+  catalogHealth = null;
   spiderMetaCache.clear();
   spiderMetaPending = null;
 };
@@ -212,7 +212,7 @@ function spiderArgsFor(action, args) {
  * 现在：预判能兜就预判兜，预判兜不了（探测失败/没探过）就在**调用失败时**
  * 再兜一次。两条路都试过才算真没有。
  */
-async function spiderApi(action, args) {
+async function spiderApi(action, args, deadline) {
   const id = spiderIdOf();
   if (!id) throw new Error('这个源没有声明 web.spider');
   const cap = spiderCapFor(action);
@@ -223,20 +223,18 @@ async function spiderApi(action, args) {
   // 一行进/出日志。阶段 2 第一次真机播放时，播放器拿到地址却没有任何网络动作 ——
   // 有 home/detail 的日志、没有 play 的，说不清是「没走这条」还是「走了但命中缓存」。
   // 这条日志就是为了让那种情况一眼可辨：进这一行 = 走了 spider。
-  console.log('[spider-api] ' + action + ' → cap=' + cap + ' args=' + JSON.stringify(spiderArgs));
+  console.log('[spider-api] ' + action + ' → cap=' + cap);
   let payload;
   try {
-    // timeoutMs 同时喂两头：args 里那份是原生 spider 宿主的预算，第三参是
-    // 前端 bridgeCall 的等待上限。只给原生不给前端的话，45 秒默认值会先把
-    // 慢调用 reject 掉，原生的 90 秒预算形同虚设。
+    const timeoutMs = deadline ? remainingBudget(deadline) : 90000;
     payload = await bridgeCall('spider', {
-      op: 'call', id, cap, args: spiderArgs, timeoutMs: 90000
-    }, 90000);
+      op: 'call', id, cap, args: spiderArgs, timeoutMs
+    }, timeoutMs);
   } catch (error) {
     // 能力没实现 → 先试兜底；兜不了再把原始错误翻译成人话抛出去。
     if (isMissingCapability(error)) {
-      const info = await spiderMetaOf(id);
-      const fallback = contentFallback(action, info.caps, args);
+      const info = await spiderMetaOf(id, deadline);
+      const fallback = contentFallback(action, info.caps, args, deadline);
       if (fallback) {
         console.log('[spider-api] ' + action + ' 源没实现 ' + cap + '，走本机兜底');
         return fallback;
@@ -365,10 +363,10 @@ function siteTagFallback() {
   return { items: out };
 }
 
-function contentFallback(action, caps, args) {
+function contentFallback(action, caps, args, deadline) {
   if (action === 'tag-list' && caps.indexOf('category') >= 0) {
     // 标签就是分类。slug 原样交给 category，模型的 paged() 形状一模一样。
-    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 });
+    return spiderApi('category', { id: (args && (args.slug || args.id)) || '', page: (args && args.page) || 1 }, deadline);
   }
   if (action === 'tags') {
     const items = siteTagFallback().items;
@@ -385,8 +383,70 @@ const localDataActions = new Set(['library', 'library-delete', 'episode-progress
   'source-file-open', 'source-file-install', 'source-file-cancel', 'source-file-export',
   'source-file-scan', 'source-file-show']);
 
+const NETWORK_ERROR_RE = /unexpected end of stream|empty reply|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeout|timed? out|timeout|network is unreachable|connection (?:reset|refused|closed)|broken pipe|econnreset|网络|站点连接失败|连接失败|无法连接|超时|HTTP\s*(?:429|50[234])\b/i;
+let catalogHealth = null;
+
+function remainingBudget(deadline) {
+  const ms = Math.floor(deadline - performance.now());
+  if (ms < 1) throw new Error('目录请求超时');
+  return ms;
+}
+
+function catalogState() {
+  if (!catalogHealth || catalogHealth.source !== window.HG_SOURCE_KEY) {
+    catalogHealth = { source: window.HG_SOURCE_KEY, failures: 0, until: 0, probe: false, last: 0, generation: 0, pending: new Map() };
+  }
+  return catalogHealth;
+}
+
+function netCoolingDown() {
+  const health = catalogState();
+  return health.probe || health.until > performance.now();
+}
+
+function allowCatalogProbe() {
+  const health = catalogState();
+  if (!health.probe) health.until = 0;
+}
+window.addEventListener?.('online', allowCatalogProbe);
+
+// 同源同参数共用一次请求。连续失败后只放行一次探测，旧请求的迟到结果不改变探测状态。
+function requestCatalog(action, args, run) {
+  const health = catalogState();
+  const key = action + JSON.stringify(args);
+  if (health.pending.has(key)) return health.pending.get(key);
+  if (netCoolingDown()) return Promise.reject(new Error('网络连接不稳定，已暂停请求'));
+  const probe = health.failures >= 2;
+  health.probe = probe;
+  const generation = health.generation;
+  const task = run(performance.now() + 8000).then(value => {
+    if (generation === health.generation) health.failures = 0;
+    return value;
+  }, error => {
+    if (generation === health.generation) {
+      if (NETWORK_ERROR_RE.test(error?.message || error)) {
+        const now = performance.now();
+        health.failures = !probe && now - health.last > 30000 ? 1 : health.failures + 1;
+        health.last = now;
+        if (health.failures >= 2) {
+          health.generation++;
+          health.until = now + Math.min(60000, 15000 * 2 ** (health.failures - 2));
+        }
+      } else if (probe) health.failures = 0;
+    }
+    throw error;
+  });
+  const release = () => {
+    health.pending.delete(key);
+    if (probe) health.probe = false;
+  };
+  task.then(release, release);
+  health.pending.set(key, task);
+  return task;
+}
+
 function api(action, args = {}, timeoutMs) {
-  const run = async () => {
+  const run = async deadline => {
     // 即使站点声明了同名接口，片单和搜索记录也只交给原生本地存储。
     if (localDataActions.has(action)) return bridgeCall(action, args, timeoutMs);
     // 源声明了 spider 就整条内容通路都走它，不再碰 /api 路径。
@@ -398,14 +458,14 @@ function api(action, args = {}, timeoutMs) {
       if (cap) {
         // 先问源支持什么。**探测失败（空 caps）时不拦**，直接交给 spider 自己报错 ——
         // 拦错的代价是「源明明是好的，前端说它不支持」，那种 bug 比一句技术报错更难查。
-        const info = await spiderMetaOf(spiderIdOf());
+        const info = await spiderMetaOf(spiderIdOf(), deadline);
         if (info.caps.length && info.caps.indexOf(cap) < 0) {
-          const fallback = contentFallback(action, info.caps, args);
+          const fallback = contentFallback(action, info.caps, args, deadline);
           if (fallback) return fallback;
           const title = SPIDER_ACTION_TITLE[action] || action;
           throw new Error('这个源没有实现「' + title + '」（spider 里没有 ' + cap + ' 函数）');
         }
-        return spiderApi(action, args);
+        return spiderApi(action, args, deadline);
       }
       if (CONTENT_ACTIONS.has(action)) {
         throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
@@ -414,9 +474,9 @@ function api(action, args = {}, timeoutMs) {
     }
     // REST 接口统一走 Java api-json 桥，避免 WebView 自动附带 Origin 请求头。
     if (shape.apiPathFor(action, args)) {
-      try { return await callApi(action, args); }
+      try { return await callApi(action, args, deadline); }
       catch (error) {
-        console.log('[api] ' + action + ' 接口请求失败：' + (error.message || error));
+        console.log('[api] ' + action + ' 接口请求失败');
         if (typeof noticeApiFailure === 'function') noticeApiFailure(action + ': ' + (error.message || error));
         // 绝不回退到旧 HTML 抓取：它仍可能访问被污染的 huangguoai.com，
         // 会把 2 秒级接口故障拖成 40 秒等待。让对应页面立即进入错误态。
@@ -428,7 +488,12 @@ function api(action, args = {}, timeoutMs) {
       // （分类 slug 查不到 cate_id、搜索没关键词…）。两种都得让人看懂该改哪儿。
       throw new Error('这个源没有可用的 ' + action + ' 接口路径：检查 web.paths.' + action + '，或这次请求的参数是否齐全');
     }
+    if (deadline) {
+      const budget = remainingBudget(deadline);
+      return bridgeCall(action, { ...args, timeoutMs: budget }, budget);
+    }
     return bridgeCall(action, args, timeoutMs);
   };
-  return contentReady ? contentReady.then(run) : run();
+  const start = () => Object.prototype.hasOwnProperty.call(SPIDER_CAP, action) ? requestCatalog(action, args, run) : run();
+  return contentReady ? contentReady.then(start) : start();
 }

@@ -12,27 +12,41 @@
 
 function scheduleCategoryWarmup() {
   clearTimeout(warmupTimer);
-  warmupTimer = setTimeout(runCategoryWarmup, 2500);
+  const token = routeToken;
+  warmupTimer = setTimeout(() => {
+    if (token === routeToken) runCategoryWarmup();
+  }, 2500);
 }
 
 async function runCategoryWarmup() {
-  if (warming || state.route !== 'category') return;
+  const token = routeToken, source = window.HG_SOURCE_KEY;
+  const active = () => token === routeToken && source === window.HG_SOURCE_KEY
+    && state.route === 'category' && !document.hidden && !netCoolingDown();
+  if (warming || !active() || !state.category) return;
   warming = true;
   const tab = state.tab;
   try {
     const ids = (siteUi().categoryIds || {})[tab] || [];
-    for (let i = 0; i < ids.length; i++) {
-      if (state.route !== 'category' || state.tab !== tab) return;
-      const cacheKey = `category:${ids[i]}:1`;
+    const sub = subIndex(tab);
+    const neighbors = new Set([ids[sub + 1], ids[sub - 1]]);
+    let requested = false;
+    for (const id of neighbors) {
+      if (!active()) return;
+      if (id == null || id === ids[sub]) continue;
+      const cacheKey = `category:${id}:1`;
       const cached = readCache(cacheKey);
-      if (cached?.data && Date.now() - (cached.at || 0) < 120000) continue;
+      if (cached?.data && catalogCacheFresh(cached.at)) continue;
+      if (requested) await new Promise(resolve => setTimeout(resolve, 400));
+      if (!active()) return;
+      requested = true;
       try {
-        const data = await api('category', { id: ids[i], page: 1 });
-        if (data) writeCache(cacheKey, data);
+        const data = await api('category', { id, page: 1 });
+        if (!active() || !asArray(data?.items).length) return;
+        writeCache(cacheKey, data);
       } catch (error) {
-        // 预取失败不打扰用户：他真点进去时那条路自己会报错。
+        console.warn('[category] 预热停止');
+        return;
       }
-      await new Promise(resolve => setTimeout(resolve, 400));
     }
   } finally {
     warming = false;
@@ -66,7 +80,10 @@ function clearStaleCards() {
 
 function setNav(tab, keepState = false) {
   listingObserver?.disconnect();
-  categoryObserver?.disconnect();
+  if (state.route !== 'category') {
+    categoryObserver?.disconnect();
+    setCategoryBusy(false);
+  }
   document.querySelectorAll('#dock [data-nav]').forEach(button => button.classList.toggle('active', button.dataset.nav === tab));
   if (keepState) return;
   compact.classList.remove('visible');
@@ -94,6 +111,8 @@ function setCategoryBusy(on) {
 
 async function goHome() {
   const token = ++routeToken;
+  const source = window.HG_SOURCE_KEY;
+  const active = () => token === routeToken && state.route === 'home' && source === window.HG_SOURCE_KEY;
   stopBannerAuto();
   setRoute('home'); state.tab = 'home'; setNav('home');
   if (window.HGSetup?.unconfigured) {
@@ -114,9 +133,10 @@ async function goHome() {
   }
   // 三级兜底，顺序不能反：内存 → localStorage → 骨架屏。
   // localStorage 是同步读的，冷启动第一帧就有内容，不用等网络也不用等桥。
-  let cachedHome = null;
+  if (state.homeSource !== undefined && state.homeSource !== source) state.home = null;
+  state.homeSource = source;
   if (!state.home) {
-    cachedHome = readCache('home');
+    const cachedHome = readCache('home');
     if (cachedHome?.data) {
       state.home = cachedHome.data;
       state.homeAt = cachedHome.at || 0;
@@ -132,52 +152,38 @@ async function goHome() {
   // 原来首页每次进都发一次请求（1.4~1.6 秒），期间屏幕上一直是上一次的内容 ——
   // 用户点「首页」看到的是「没反应」，过一会儿内容自己跳一下。分类早就有这个
   // 窗口了，首页漏了。
-  const HOME_FRESH_MS = 120000;
-  if (state.home && state.homeAt && Date.now() - state.homeAt < HOME_FRESH_MS) {
+  refreshHomeHistory();
+  if (state.home && catalogCacheFresh(state.homeAt)) {
     // 两分钟内不再打网络，但**已经拿到手的真值还是要套一遍**。
     // writeCache 存的是网格页原样（未校正），所以「跳过刷新」如果连
     // reconcileCards 也一起跳过，第二次进首页看到的就是旧标题 —— 而校正结果
     // 明明已经在 localStorage 里。这一句只花内存查找；真的缺 id 才会发请求，
     // 那也是后台的，不挡首屏。
-    reconcileCards(homeItems(state.home), () => renderHome());
+    reconcileCards(homeItems(state.home), () => { if (active()) renderHome(); });
     return;
   }
-  const refreshing = api('home');
-  // 先挂一个空 catch。这个 promise 可能在下面 await 之前就 reject ——
-  // spider 那条世代机制会把被取代的调用判死，而 V8 在微任务清空时发现
-  // 没有 handler 就会打一条 Uncaught (in promise)，把控制台刷红。
-  // 错误本身由下面的 await 处理，这里只挡噪音。
-  refreshing.catch(() => {});
-  await loadLibrary().catch(() => false);
-  if (token !== routeToken) return;
   let fresh;
   try {
-    fresh = await refreshing;
+    fresh = await api('home');
+    if (!active()) return;
+    if (homeItems(state.home).length && !homeItems(fresh).length) throw new Error('首页刷新为空');
   } catch (error) {
-    // 接口挂了但手上有缓存：留着旧内容，只提示一下。把已经画好的首页换成
-    // 错误页是最糟的选择——用户看到的是一片空白，而内容其实就在本地。
-    if (token !== routeToken) return;
-    noteNetFailure();
+    if (!active()) return;
     if (!state.home) renderError(error, 'home');
-    else toast('源暂时连不上，稍后自动重试', true);
-    // 这条线路是间歇性的（实测同一个域名三次里有一次能通），所以失败后
-    // 自动退避重试，而不是把「重新尝试」丢给用户点 —— 也不分有没有缓存。
-    scheduleHomeRetry(token);
+    else console.warn('[home] 刷新失败，保留缓存');
     return;
   }
-  if (token !== routeToken) return;
   try {
     const changed = state.home && homeSignature(state.home) !== homeSignature(fresh);
     const firstLoad = !state.home;
     state.home = fresh;
     state.homeAt = Date.now();
-    noteNetSuccess();
     writeCache('home', fresh);
     if (firstLoad || changed) renderHome();
-    else refreshMissingImages([...asArray(fresh.featured), ...asArray(fresh.recommend?.items), ...asArray(fresh.newest?.items)]);
+    else refreshMissingImages(homeItems(fresh));
     // 先把网格页的图画出来，再拿详情页把标题/封面盖成真值（见 reconcileCards）。
     reconcileCards(homeItems(fresh), () => {
-      if (token !== routeToken || state.route !== 'home') return;
+      if (!active()) return;
       writeCache('home', state.home);
       renderHome();
     });
@@ -373,6 +379,9 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
   // 那中间有一次多余的骨架屏：缓存明明在手，用户还是要先看见一屏闪白，再被内容
   // 替换掉。`readCache` 是同步读 localStorage，几十微秒的事，放在骨架屏之前没有代价。
   const id = categoryId();
+  const source = window.HG_SOURCE_KEY;
+  const active = () => token === routeToken && state.route === 'category' && categoryId() === id
+    && source === window.HG_SOURCE_KEY;
   const cached = readCache(`category:${id}:1`);
   if (token !== routeToken) return;
   // 缓存够新就直接用，不发请求。
@@ -381,12 +390,12 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
   // 切回「搞笑」看一眼。那 1.5 秒他什么也做不了，感觉就是卡。
   // 两分钟这个窗口是权衡：列表页的内容两分钟内不会变，而用户来回切分类
   // 基本都在这个尺度内。
-  const CACHE_FRESH_MS = 120000;
-  const cacheAge = cached?.at ? Date.now() - cached.at : Infinity;
-  const freshEnough = Boolean(cached?.data) && cacheAge < CACHE_FRESH_MS;
+  const freshEnough = Boolean(cached?.data) && catalogCacheFresh(cached.at);
   state.category = cached?.data
-    ? { ...cached.data, refreshing: !freshEnough, loading: false, error: false }
+    ? { ...cached.data, refreshing: false, loading: false, error: false }
     : null;
+  state.categoryItems = asArray(state.category?.items);
+  const initialCount = state.categoryItems.length;
   // 永远先把分类页的「壳」画出来，有没有数据都一样。
   //
   // 这一条是死规矩。原来的分支是「没缓存 → renderSkeleton()」，而骨架屏里
@@ -407,19 +416,29 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
     setCategoryBusy(true);
   }
   setNav(tab, true);
-  const refreshing = api('category', { id, page: 1 });
-  refreshing.catch(() => {});
+  let fresh;
   try {
-    const fresh = await refreshing;
-    if (token !== routeToken) return;
+    fresh = await api('category', { id, page: 1 });
+    if (!active()) return;
+    if (initialCount && !asArray(fresh?.items).length) throw new Error('分类刷新为空');
+  } catch (error) {
+    if (!active()) return;
+    clearTimeout(warmupTimer);
     setCategoryBusy(false);
+    if (!state.category) renderError(error, 'category');
+    else console.warn('[category] 刷新失败，保留缓存');
+    return;
+  }
+  setCategoryBusy(false);
+  writeCache(`category:${id}:1`, fresh);
+  // 用户已经开始翻页时，只更新下次进入的首屏，保留当前列表及分页游标。
+  if (state.category?.loading || state.categoryItems.length !== initialCount) return;
+  try {
     const changed = state.category && listSignature(state.category) !== listSignature(fresh);
     const firstLoad = !state.category;
     const previousScroll = scroll.scrollTop;
     state.category = { ...fresh, refreshing: false, loading: false, error: false };
     state.categoryItems = asArray(fresh.items);
-    noteNetSuccess();
-    writeCache(`category:${id}:1`, fresh);
     if (firstLoad || changed) {
       renderCategory(keepCompact || state.compactHeld);
       if (!firstLoad) scroll.scrollTop = previousScroll;
@@ -427,20 +446,16 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
       refreshMissingImages(asArray(fresh.items));
       updateCategoryFooter();
     }
-    reconcileCards(state.categoryItems, () => {
-      if (token !== routeToken || state.route !== 'category' || categoryId() !== id) return;
+    const firstPage = { ...fresh, items: state.categoryItems.slice() };
+    reconcileCards(firstPage.items, () => {
+      if (!active()) return;
       const top = scroll.scrollTop;
-      writeCache(`category:${id}:1`, state.category);
+      writeCache(`category:${id}:1`, firstPage);
       renderCategory(state.compactHeld);
       scroll.scrollTop = top;
     });
   } catch (error) {
-    if (token !== routeToken) return;
-    setCategoryBusy(false);
-    noteNetFailure();
-    if (!state.category) renderError(error, 'category');
-    else { state.category.refreshing = false; updateCategoryFooter(); toast('源暂时连不上，稍后自动重试', true); }
-    scheduleCategoryRetry(token, id);
+    console.warn('[category] 渲染失败', error);
   }
 }
 
@@ -483,7 +498,6 @@ async function goSearch(query) {
   recordSearchHistory(state.query);
   state.searchPending = true; state.searchError = '';
   scroll.scrollTop = 0;
-  let timeout;
   const refreshing = api('search', { query: state.query });
   refreshing.catch(() => {});
   // 同步读缓存：上一次搜同一个词的记录先顶上，不用等接口。
@@ -491,9 +505,7 @@ async function goSearch(query) {
   if (cachedSearch?.data) { state.search = cachedSearch.data; renderSearch(); }
   else renderSearchLoading();
   try {
-    const fresh = await Promise.race([refreshing, new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error('搜索连接超时，请重试')), 25000);
-    })]);
+    const fresh = await refreshing;
     if (token !== routeToken) return;
     state.searchPending = false; state.search = fresh;
     writeCache(`search:${state.query}`, fresh);
@@ -508,8 +520,6 @@ async function goSearch(query) {
     state.searchPending = false;
     if (state.search) { state.searchError = error.message || '搜索刷新失败'; renderSearch(); }
     else renderError(error, 'search');
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -525,15 +535,28 @@ function sourceItem(id) {
 
 function fetchDetail(id) {
   const key = String(id);
-  if (!detailInflight.has(key)) {
-    const promise = api('detail', { id }).then(fresh => {
-      writeCache(`detail:${key}`, fresh);
-      detailInflight.delete(key);
-      return fresh;
-    }).catch(error => { detailInflight.delete(key); throw error; });
-    detailInflight.set(key, promise);
-  }
-  return detailInflight.get(key);
+  const source = window.HG_SOURCE_KEY, scope = window.HG_CACHE_SCOPE;
+  const pending = detailInflight.get(key);
+  if (pending && pending.source === source && pending.scope === scope) return pending.promise;
+  const request = { source, scope };
+  const release = () => {
+    if (detailInflight.get(key) === request) detailInflight.delete(key);
+  };
+  request.promise = api('detail', { id }).then(fresh => {
+    if (detailInflight.get(key) !== request || source !== window.HG_SOURCE_KEY || scope !== window.HG_CACHE_SCOPE) {
+      throw new Error('详情请求已过期');
+    }
+    if (String(fresh?.id) !== key) throw new Error('详情编号不匹配');
+    if (!detailEpisodes(fresh).length && (detailEpisodes(readCache(`detail:${key}`)?.data || null).length
+        || (state.route === 'detail' && String(state.detail?.id) === key && detailEpisodes().length))) {
+      throw new Error('详情刷新未返回有效选集');
+    }
+    writeCache(`detail:${key}`, fresh);
+    release();
+    return fresh;
+  }).catch(error => { release(); throw error; });
+  detailInflight.set(key, request);
+  return request.promise;
 }
 
 async function goDetail(id, trigger) {
@@ -555,20 +578,18 @@ async function goDetail(id, trigger) {
       state.detailLoading = false;
       if (detailEpisodes().length) readDetailProgress(id);
       renderDetail();
+      return true;
     } catch (error) {
       if (!currentDetail(id, token, source)) return;
       state.detailLoading = false;
       if (!usable) renderError(error, 'detail');
-      else toast('详情刷新失败，保留上次内容', true);
+      else console.warn('[detail] 刷新失败，保留上次内容');
     }
     return;
   }
   const token = ++routeToken;
-  // 卡片过渡动画的开关必须**先于** capture 生效：capture 里有两趟 cloneNode
-  // （页头 + 折叠面板），关着动画还照跑就是纯浪费；更严重的是它让 entrySource
-  // 恒为真，下面 `hasDetailData && !entrySource` 永远不成立 —— 明明有缓存，
-  // 从卡片进详情还是要白等一趟网络。2026-10-19 用户反馈动画消失 + 缓存失效，
-  // 根子都在这行没跟着开关走。动画重新打开（用户要求），capture 跟着开关走。
+  const source = window.HG_SOURCE_KEY;
+  // 关闭过渡时跳过 capture，避免克隆卡片节点。
   const CARD_TRANSITION_ENABLED = true;
   const entrySource = !CARD_TRANSITION_ENABLED || (bannerChanging && trigger?.closest('.hero'))
     ? null
@@ -599,7 +620,13 @@ async function goDetail(id, trigger) {
   const candidates = state.route === 'category' ? asArray(state.category?.items) : state.route === 'search' ? asArray(state.search?.items) : state.route === 'listing' ? asArray(state.listing?.items) :
     [...asArray(state.home?.recommend?.items), ...asArray(state.home?.newest?.items)];
   state.sourceQueue = aiGroup ? candidates.filter(item => item.category === state.sourceGroup) : [];
-  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; initDetailMarks(id);
+  const cached = readCache(`detail:${id}`)?.data;
+  const hasDetailData = String(cached?.id) === String(id) && Boolean(cached);
+  const cachedEpisodes = detailEpisodes(hasDetailData ? cached : null);
+  setRoute('detail');
+  state.detail = hasDetailData ? cached : { ...state.sourceItem };
+  state.detailLoading = !hasDetailData;
+  initDetailMarks(id);
   state.playerDetail = null;
   state.detailProgressRequest = null;
   const previousProgress = asArray(state.library?.progress).find(item => String(item.id) === String(id) && sameSource(item));
@@ -607,7 +634,6 @@ async function goDetail(id, trigger) {
   scroll.scrollTop = 0;
   updateCompact();
   renderDetail();
-  // 开关和取舍说明在 entrySource 那一段（上面）。这里的旧注释已并入那边。
   if (entrySource && CARD_TRANSITION_ENABLED) {
     detailCard = new HGCardTransition({
       app: document.getElementById('app'), scroll, content, source: entrySource, snapshot: state.previous,
@@ -616,34 +642,21 @@ async function goDetail(id, trigger) {
     });
     detailCard.open();
   }
-  const refreshing = fetchDetail(id);
-  const cached = readCache(`detail:${id}`);
-  if (token !== routeToken) return;
   // 「用动画盖加载」：放大动画进行中 #content 保持 prepare() 时克隆的那一屏，
   // 任何要重建详情 DOM 的渲染都排到 onOpened（动画落定）之后 —— 动画中途的
   // innerHTML 重建 + 封面 hydrate 就是「点一下直接变大」那个掉帧的来源。
   // 没有过渡动画（重试、无卡片入口）时 detailCard 为空，渲染照旧立即执行。
   const queueDetailRender = draw => {
-    const render = () => { if (token === routeToken && state.route === 'detail') draw(); };
+    const render = () => { if (currentDetail(id, token, source)) draw(); };
     if (!detailCard || detailCard.phase === 'opened' || detailCard.phase === 'closed') { render(); return; }
     const previous = detailCard.onOpened;
     detailCard.onOpened = () => { if (typeof previous === 'function') previous(); render(); };
   };
-  const hasDetailData = Boolean(cached?.data);
-  const cachedEpisodes = detailEpisodes(cached?.data || null);
-  // 有缓存就先渲染缓存，不等网络 —— 即便这次点击带了过渡动画。
-  // 缓存渲染顶掉的只是首屏那一份列表数据，数据回来后「内容没变就不重建」
-  // 的判断会挡住第二次白做（见下面 changed）。
-  if (hasDetailData) {
-    state.detail = cached.data;
-    state.detailLoading = false;
-    if (cachedEpisodes.length) readDetailProgress(id, queueDetailRender);
-    queueDetailRender(() => renderDetail());
-  }
+  if (cachedEpisodes.length) readDetailProgress(id, queueDetailRender);
   readDetailMarks(id, queueDetailRender);
   try {
-    const fresh = await refreshing;
-    if (token === routeToken && state.route === 'detail') {
+    const fresh = await fetchDetail(id);
+    if (currentDetail(id, token, source)) {
       // 只有「内容真的变了」才重建整页 DOM。
       //
       // 卡片点进去时先用手上那份（列表里的 title/cover）渲染了一屏，数据回来后
@@ -660,12 +673,14 @@ async function goDetail(id, trigger) {
       state.detailLoading = false;
       if (!cachedEpisodes.length && episodes.length) readDetailProgress(id, queueDetailRender);
       if (changed) queueDetailRender(() => renderDetail());
+      return true;
     }
   } catch (error) {
-    if (!hasDetailData && token === routeToken && state.route === 'detail') {
+    if (!currentDetail(id, token, source)) return;
+    if (!hasDetailData) {
       state.detailLoading = false;
       queueDetailRender(() => renderError(error, 'detail'));
-    }
+    } else console.warn('[detail] 刷新失败，保留缓存');
   }
 }
 

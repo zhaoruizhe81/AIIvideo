@@ -111,6 +111,8 @@ cmd_jscheck() {
   node scripts/motion-check.js "$WEB_DIR"
   node scripts/cover-check.js "$WEB_DIR"
   node scripts/page-cache-check.js "$WEB_DIR"
+  node scripts/catalog-network-check.js "$WEB_DIR"
+  node scripts/stale-check.js "$WEB_DIR"
   node scripts/app-update-check.js "$WEB_DIR/app-update.js"
   ok "错误钩子、页面交互和更新回归通过"
 }

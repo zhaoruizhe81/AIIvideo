@@ -89,8 +89,12 @@
     const preloads = new Map();
     let preloadTimer = null;
     const jobs = new Map();
-    const failures = new Set();
-    let coverScrollTimer;
+    const history = new WeakMap();
+    const visibleFailures = new Set();
+    let retryTimer = null, nextSlot = 0, recovery = 0;
+    let offline = window.navigator?.onLine === false;
+
+    function paused() { return offline || document.hidden; }
 
     // 在本机记录实际显示的占位图数量。首批之后每满 10 个再写一条日志。
     const trackFn = typeof deps.track === 'function' ? deps.track : null;
@@ -155,6 +159,7 @@
     function get(url) {
       const key = coverKey(url);
       if (coverRequests.has(key)) return coverRequests.get(key);
+      if (offline) return Promise.reject(new Error('网络已断开'));
       if (preloads.has(key)) return preloads.get(key).promise;
       const task = { url };
       task.promise = new Promise((resolve, reject) => { task.resolve = resolve; task.reject = reject; });
@@ -174,6 +179,7 @@
     function release() {
       active--;
       pump();
+      if (visibleFailures.size && active < limit) retry();
     }
 
     function pump() {
@@ -182,11 +188,17 @@
           const job = pending.values().next().value;
           pending.delete(job.image);
           if (!current(job)) { cancel(job.image); continue; }
+          if (paused() && !coverRequests.has(coverKey(job.url))) {
+            cancel(job.image);
+            defer(job.image);
+            continue;
+          }
           active++;
           render(job).then(release, error => { console.warn('封面渲染异常', error); release(); });
         } else {
           const [key, task] = preloads.entries().next().value;
           preloads.delete(key);
+          if (offline) { task.reject(new Error('网络已断开')); continue; }
           active++;
           requestCover(task.url).then(task.resolve, task.reject).then(release);
         }
@@ -214,7 +226,8 @@
     }
 
     function cancel(image) {
-      failures.delete(image);
+      visibleFailures.delete(image);
+      retryObserver.unobserve(image);
       const job = jobs.get(image);
       if (!job) return;
       jobs.delete(image);
@@ -225,6 +238,10 @@
     }
 
     function loadInto(image) {
+      return enqueue(image, false);
+    }
+
+    function enqueue(image, retrying) {
       const url = image.dataset.cover;
       const previous = jobs.get(image);
       if (previous && current(previous)) return previous.done;
@@ -236,10 +253,19 @@
         observer.unobserve(image);
         return Promise.resolve();
       }
-      failures.delete(image);
+      const failure = history.get(image);
+      if (failure && failure.url !== url) {
+        history.delete(image);
+        delete image.dataset.retryAfter;
+        visibleFailures.delete(image);
+        retryObserver.unobserve(image);
+      } else if (failure && !retrying) {
+        retryObserver.observe(image);
+        return Promise.resolve();
+      }
       observer.observe(image);
       image.dataset.loading = '1';
-      const job = { image, url };
+      const job = { image, url, retrying, recovery };
       job.done = new Promise(resolve => { job.finish = resolve; });
       jobs.set(image, job);
       pending.set(image, job);
@@ -260,8 +286,12 @@
           else reject(new Error('图片无法解码'));
         }
         job.stop = () => { finish(false); image.removeAttribute('src'); };
+        // 直连可能始终没有 load/error，不能一直占住并发席位。
+        if (/^https?:/i.test(data)) decodeTimer = setTimeout(() => finish(false), 8000);
         image.onerror = () => finish(false);
         image.onload = () => {
+          if (!job.stop) return;
+          clearTimeout(decodeTimer);
           image.onload = null;
           if (!image.decode) return finish(true);
           // 已触发 load 的图片可以直接显示。解码挂起时限时释放，取消则由 stop 立即释放。
@@ -281,14 +311,9 @@
       let badBytes = false;
       try {
         let data = '';
-        try { data = await requestCover(url); }
-        catch {
-          if (!current(job)) return;
-          await new Promise(resolve => setTimeout(resolve, 450));
-          if (!current(job)) return;
-          try { data = await requestCover(url); }
-          catch { data = ''; }
-        }
+        job.request = requestCover(url);
+        try { data = await job.request; }
+        catch { data = ''; }
         // 取字节失败时，最后一条路是把原址直接交给 <img>。
         //
         // <img> 不是 XHR，加载图片不受 CORS 约束 —— MissAV 的封面域 fourhoi.com
@@ -297,6 +322,7 @@
         // 对密文源（封面是 AES 密文的那种）它只会解码失败回到占位字，
         // 和原来「抛出去走占位」的结果一样，所以这条兜底不会让老源变差。
         if (!data) {
+          if (paused()) throw new Error('暂停加载封面');
           if (!/^https?:\/\//i.test(url)) throw new Error('封面解密失败');
           data = url;
         }
@@ -306,21 +332,30 @@
         // 页面缓存保留原节点。解码刚完成时即使已摘下，也要同步海报状态。
         if (jobs.get(image) !== job || image.dataset.cover !== url) return;
         observer.unobserve(image);
+        retryObserver.unobserve(image);
+        visibleFailures.delete(image);
+        history.delete(image);
         poster?.classList.remove('loading', 'fallback');
         poster?.classList.add('has-image');
         delete image.dataset.retryAfter;
         if (image.classList.contains('hero-image')) applyPalette(image);
       } catch (error) {
         if (jobs.get(image) !== job || image.dataset.cover !== url) return;
-        coverRequests.delete(coverKey(url));
+        const key = coverKey(url);
+        if (coverRequests.get(key) === job.request) coverRequests.delete(key);
         image.removeAttribute('src');
         if (!image.isConnected) return;
-        failures.add(image);
         poster?.classList.remove('loading');
         poster?.classList.add('fallback');
-        // 仅 data: 字节解码失败才长冻，直连失败短冻。
-        image.dataset.retryAfter = String(Date.now() + (badBytes ? 300000 : 30000));
-        notePlaceholder(error.message);
+        // 坏字节固定冻结五分钟，直连失败从 30 秒起逐次翻倍。
+        const previous = history.get(image);
+        const count = (previous?.count || 0) + 1;
+        const delay = badBytes ? 300000 : Math.min(300000, 30000 * 2 ** (count - 1));
+        const after = Date.now() + delay;
+        image.dataset.retryAfter = String(after);
+        history.set(image, { url, count, after, badBytes, recovery: job.recovery, lastEarly: previous?.lastEarly });
+        retryObserver.observe(image);
+        notePlaceholder(badBytes ? error.message : '网络');
         const id = image.closest('[data-open-id]')?.dataset.openId || image.closest('.hero-slide,.category-spotlight')?.querySelector('[data-open-id]')?.dataset.openId || 'unknown';
         console.warn('封面加载失败', id, (() => { try { return new URL(url).host; } catch { return 'invalid'; } })(), error.message);
       } finally {
@@ -332,26 +367,58 @@
       }
     }
 
-    function start(image, force = false) {
-      if (!image.isConnected || jobs.has(image) || image.naturalWidth > 0) return;
-      if (image.dataset.retryAfter) {
-        if (!force && Date.now() < Number(image.dataset.retryAfter)) {
-          failures.add(image);
-          return;
-        }
-        const card = image.closest('.poster');
-        card?.classList.remove('fallback');
-        card?.classList.add('loading');
-      }
-      loadInto(image);
+    function defer(image) {
+      if (!history.has(image)) history.set(image, { url: image.dataset.cover, count: 0, after: 0 });
+      retryObserver.observe(image);
     }
 
-    function retry(force = false) {
-      failures.forEach(image => {
-        if (!image.isConnected) failures.delete(image);
-        else start(image, force);
-      });
+    function start(image) {
+      if (image.isConnected && !jobs.has(image)) loadInto(image);
     }
+
+    // 只给真实视口内的失败项排一个定时器。恢复信号可提前一次，坏字节仍等满冻结期。
+    function retry(force = false) {
+      if (force) recovery++;
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      // 满载时由 release 唤醒，避免积压一排已过期的重试。
+      if (paused() || active >= limit) return;
+      const now = Date.now();
+      let next = Infinity;
+      visibleFailures.forEach(image => {
+        const state = history.get(image);
+        if (!image.isConnected || !state || state.url !== image.dataset.cover) {
+          visibleFailures.delete(image);
+          retryObserver.unobserve(image);
+          return;
+        }
+        if (jobs.has(image) || active >= limit) return;
+        const early = !state.badBytes && state.recovery < recovery &&
+          (state.lastEarly == null || now - state.lastEarly >= 10000);
+        const due = Math.max(nextSlot, early ? now : state.after);
+        if (due > now) { next = Math.min(next, due); return; }
+        if (early) state.lastEarly = now;
+        nextSlot = now + 250;
+        enqueue(image, true);
+      });
+      if (next < Infinity) retryTimer = setTimeout(() => retry(), next - now);
+    }
+
+    const retryObserver = new IntersectionObserver(entries => {
+      entries.forEach(({ target: image, isIntersecting }) => {
+        if (!history.has(image)) return;
+        if (isIntersecting && image.isConnected) visibleFailures.add(image);
+        else {
+          visibleFailures.delete(image);
+          if (jobs.get(image)?.retrying) {
+            cancel(image);
+            if (image.isConnected) retryObserver.observe(image);
+          }
+          if (!image.isConnected) retryObserver.unobserve(image);
+        }
+      });
+      retry();
+    }, { root: scroll });
 
     const marginY = 480, marginX = 240;
     const eagerImages = new WeakSet();
@@ -386,11 +453,18 @@
 
     function hydrate(root = content) {
       if (root === content) {
+        observer.takeRecords();
+        retryObserver.takeRecords();
         observer.disconnect();
-        failures.clear();
+        retryObserver.disconnect();
+        visibleFailures.clear();
+        clearTimeout(retryTimer);
         jobs.forEach((job, image) => {
           if (!current(job)) cancel(image);
-          else observer.observe(image);
+          else {
+            observer.observe(image);
+            if (job.retrying) retryObserver.observe(image);
+          }
         });
       }
       hydrateList(root.querySelectorAll('img[data-cover]:not([src])'), 4);
@@ -406,12 +480,9 @@
       });
     }
 
-    scroll.addEventListener('scroll', () => {
-      if (!failures.size) return;
-      clearTimeout(coverScrollTimer);
-      coverScrollTimer = setTimeout(() => retry(), 160);
-    }, { passive: true });
-    window.addEventListener('online', () => retry(true));
+    window.addEventListener('offline', () => { offline = true; retry(); });
+    window.addEventListener('online', () => { offline = false; retry(true); });
+    document.addEventListener('visibilitychange', () => retry(!document.hidden));
 
     return {
       resolveUrl,

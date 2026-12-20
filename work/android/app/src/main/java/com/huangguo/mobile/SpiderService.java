@@ -89,7 +89,8 @@ public class SpiderService extends Service {
                         source,
                         req.optString("cap", ""),
                         new JSONObject(req.optString("args", "{}")),
-                        req.optInt("timeoutMs", 15_000));
+                        req.optInt("timeoutMs", 15_000),
+                        req.has("catalogDeadlineNs") ? new CatalogBudget(req.getLong("catalogDeadlineNs")) : null);
                 final String reply = new JSONObject()
                         .put("ok", true)
                         .put("payload", payload)
@@ -109,7 +110,7 @@ public class SpiderService extends Service {
                 // 盾后站点 headless 过不去（挑战要真窗口，clearance 也没有或失效）。
                 // 应答带上被挡地址，主进程 SpiderClient 抛 ShieldSignal，bridge 命令层
                 // 用有窗口的 SiteFetchWebView 过盾取 HTML 后回填重试（方案 1 兜底）。
-                Log.w(TAG, "远端调用失败（盾后，转主进程过盾）：" + e.getMessage());
+                Log.w(TAG, "远端调用失败（盾后，转主进程过盾）");
                 try {
                     return new JSONObject()
                             .put("ok", false)
@@ -121,7 +122,7 @@ public class SpiderService extends Service {
                 }
             } catch (Throwable e) {
                 final String message = e.getMessage() != null ? e.getMessage() : e.toString();
-                Log.w(TAG, "远端调用失败：" + message);
+                Log.w(TAG, "远端调用失败：" + e.getClass().getSimpleName());
                 try {
                     return new JSONObject()
                             .put("ok", false)

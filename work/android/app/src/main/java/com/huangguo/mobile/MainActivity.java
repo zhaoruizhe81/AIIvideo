@@ -681,6 +681,16 @@ public final class MainActivity extends Activity {
                 if ("source".equals(action)) {
                     JSONObject args = new JSONObject(json);
                     queue.executeSource(args.optString(Text.ATTR_ID), () -> runRequest(id, action, json, args));
+                } else if ("spider".equals(action) || "detail".equals(action)) {
+                    JSONObject args = new JSONObject(json);
+                    if (CatalogBudget.applies(action, args)) {
+                        CatalogBudget.start(args.optInt("timeoutMs")).enqueue(
+                                task -> queue.execute(action, task), () -> commands.dispatch(action, args),
+                                (value, error) -> {
+                                    if (error == null) resolve(id, value);
+                                    else reject(id, CatalogBudget.safeMessage(error.getMessage()));
+                                });
+                    } else queue.execute(action, () -> runRequest(id, action, json, args));
                 } else {
                     queue.execute(action, () -> runRequest(id, action, json, null));
                 }

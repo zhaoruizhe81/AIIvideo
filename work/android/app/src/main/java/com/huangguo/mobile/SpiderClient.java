@@ -90,7 +90,10 @@ final class SpiderClient {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("SpiderClient.call 必须在后台线程调用。");
         }
-        final long budget = timeoutMs > 0 ? timeoutMs : 15_000L;
+        CatalogBudget catalog = CatalogBudget.current();
+        // 真机自检可从 Intent 直达 SpiderStore，跳过页面桥。
+        if (catalog == null && CatalogBudget.isCatalogCap(cap)) catalog = CatalogBudget.start(timeoutMs);
+        final long budget = catalog != null ? catalog.requireMs() : timeoutMs > 0 ? timeoutMs : 15_000L;
         final long gen = GENERATION.incrementAndGet();
 
         if (!CALL_LOCK.tryAcquire(budget, TimeUnit.MILLISECONDS)) {
@@ -100,7 +103,7 @@ final class SpiderClient {
             if (gen != GENERATION.get()) {
                 throw new IOException("被更新的请求取代");
             }
-            final ISpiderChannel ch = channelOf(ctx, budget);
+            final ISpiderChannel ch = channelOf(ctx, catalog == null ? budget : catalog.requireMs());
             final JSONObject req = new JSONObject()
                     // 源码只带指纹三件套，见方法注释。
                     .put("sourcePath", sourcePath)
@@ -114,6 +117,10 @@ final class SpiderClient {
                     // 每次调用把主进程的 cookie 带过去，子进程就不用再挑战。
                     // 非盾后站点这里拿到空串，代价只是多一次 ensureWarm 的空判断。
                     .put("cookieHint", cookieHintFor(ctx));
+            if (catalog != null) {
+                catalog.requireMs();
+                req.put("catalogDeadlineNs", catalog.deadline);
+            }
             final String reply = ch.call(req.toString());
             final JSONObject out = new JSONObject(reply);
             if (!out.optBoolean("ok", false)) {
@@ -159,11 +166,11 @@ final class SpiderClient {
             final String body = pages.optString(url, "");
             if (body.length() > MAX_SHIELD_PAGE_CHARS) {
                 Log.w(TAG, "盾后回填页太大，丢弃（" + body.length() + " > "
-                        + MAX_SHIELD_PAGE_CHARS + " 字符）：" + url);
+                        + MAX_SHIELD_PAGE_CHARS + " 字符）");
                 continue;
             }
             if (total + body.length() > MAX_SHIELD_TOTAL_CHARS) {
-                Log.w(TAG, "盾后回填总量到顶，丢弃余页（已收 " + total + " 字符）：" + url);
+                Log.w(TAG, "盾后回填总量到顶，丢弃余页（已收 " + total + " 字符）");
                 continue;
             }
             capped.put(url, body);

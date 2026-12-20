@@ -1,5 +1,5 @@
 /**
- * 页面栈、返回手势、路由与网络状态：哪一屏在哪、退到哪。
+ * 页面栈、返回手势和路由。
  *
  * <p>2026-10-23 从 app.js 拆出。app.js 4280 行、236 个顶层声明，其中 2435 行没有
  * 一条分节线，改一处得全文搜。这里只搬**顶层函数声明** —— 它们靠提升生效，
@@ -234,16 +234,4 @@ function takeFeedReturnContext() {
 function clearFeedReturnContext() {
   state.feedReturnContext = null;
   try { localStorage.removeItem(FEED_RETURN_KEY); } catch (e) {}
-}
-
-function netCoolingDown() {
-  return Date.now() - (state.netFailAt || 0) < NET_COOLDOWN_MS;
-}
-
-function noteNetFailure() {
-  state.netFailAt = Date.now();
-}
-
-function noteNetSuccess() {
-  state.netFailAt = 0;
 }

@@ -196,6 +196,11 @@ final class SpiderRuntime {
         /** 领到的世代号。见 {@link #GENERATION}。 */
         final long gen;
         final long timeoutMs;
+        final CatalogBudget catalog;
+
+        long waitMs(long fallback) {
+            return catalog == null ? fallback : Math.min(fallback, catalog.remainingMs());
+        }
         final long beganAt = System.currentTimeMillis();
         final CountDownLatch done = new CountDownLatch(1);
         final Runnable watchdog;
@@ -245,7 +250,8 @@ final class SpiderRuntime {
         String error;
 
         Session(String cap, String spiderSource, String argsJson, long timeoutMs, long gen,
-                JSONObject cannedPages) {
+                JSONObject cannedPages, CatalogBudget catalog) {
+            this.catalog = catalog;
             this.cap = cap;
             this.metaOnly = META_CAP.equals(cap);
             this.spiderSource = spiderSource;
@@ -336,7 +342,7 @@ final class SpiderRuntime {
         while (it.hasNext()) {
             final String url = it.next();
             if (sb.length() > 0) sb.append(", ");
-            sb.append(url).append('(').append(pages.optString(url, "").length()).append(')');
+            sb.append(hostOf(url)).append('(').append(pages.optString(url, "").length()).append(')');
         }
         return sb.toString();
     }
@@ -353,7 +359,7 @@ final class SpiderRuntime {
             final String body = pages.optString(url, "");
             if (body.length() > MAX_CANNED_PAGE_CHARS) {
                 Log.w(TAG, "过盾回填页太大，不缓存（" + body.length() + " > "
-                        + MAX_CANNED_PAGE_CHARS + " 字符）：" + url);
+                        + MAX_CANNED_PAGE_CHARS + " 字符）");
                 continue;
             }
             try {
@@ -377,7 +383,7 @@ final class SpiderRuntime {
      *         {@code "spider 超时（15s）"}、{@code "spider 没有实现 home"}
      */
     static JSONObject call(Context ctx, String spiderSource, String cap,
-                           JSONObject args, int timeoutMs) throws Exception {
+                           JSONObject args, int timeoutMs, CatalogBudget catalog) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             // 主线程等闩锁 = 等自己把 WebView 跑完，必死锁。这条在开发期就该炸出来。
             throw new IllegalStateException("SpiderRuntime.call 必须在后台线程调用。");
@@ -426,7 +432,7 @@ final class SpiderRuntime {
         // 排队也算在预算里：等锁等掉的钱不该再从看门狗里另算一份，
         // 否则用户点一下要等 30 秒才看到「超时」。
         final long lockBeganAt = System.currentTimeMillis();
-        if (!CALL_LOCK.tryAcquire(budget, TimeUnit.MILLISECONDS)) {
+        if (!CALL_LOCK.tryAcquire(catalog == null ? budget : catalog.requireMs(), TimeUnit.MILLISECONDS)) {
             throw new IOException("spider 排队超时（另一个调用还占着宿主）。");
         }
         Session s = null;
@@ -441,7 +447,8 @@ final class SpiderRuntime {
             // 不然「排队满预算 + 再跑满预算」最坏等 2×timeout，和上面承诺相反。
             final long waitedMs = System.currentTimeMillis() - lockBeganAt;
             s = new Session(cap, spiderSource,
-                    sanitizeArgs(args), Math.max(1_000L, budget - waitedMs), gen, cannedPages);
+                    sanitizeArgs(args), catalog == null ? Math.max(1_000L, budget - waitedMs)
+                            : catalog.requireMs(), gen, cannedPages, catalog);
             try {
                 s.profile = SiteProfile.current(app);
             } catch (Throwable e) {
@@ -451,7 +458,7 @@ final class SpiderRuntime {
             // 配置本身有问题，那时候再拼一份出来只会掩盖真正的错。日志里说清楚就够。
             session = s;
             startPage(app, s);
-            if (!s.done.await(s.timeoutMs + AWAIT_GRACE_MS, TimeUnit.MILLISECONDS)) {
+            if (!s.done.await(s.waitMs(s.timeoutMs + AWAIT_GRACE_MS), TimeUnit.MILLISECONDS)) {
                 // 走不到这里正常情况：看门狗到点会自己 countDown。只有主线程长时间
                 // 被占住才会落到这条兜底上 —— 那也仍然是「超时」，处置一样：杀页。
                 s.timedOut = true;
@@ -465,6 +472,7 @@ final class SpiderRuntime {
         } finally {
             // s 可能为 null：世代检查没过时根本没建 Session。
             if (s != null) {
+                if (catalog != null) catalog.close();
                 if (session == s) session = null;
                 releasePage(s);
             }
@@ -513,6 +521,10 @@ final class SpiderRuntime {
      * 页面里的 {@code ctx.call('net', …)} 就在等这一份 body。
      */
     static JSONObject net(Session s, JSONObject args) throws Exception {
+        return s.catalog == null ? fetchNet(s, args) : s.catalog.run(() -> fetchNet(s, args));
+    }
+
+    private static JSONObject fetchNet(Session s, JSONObject args) throws Exception {
         final long began = System.currentTimeMillis();
         final String url = args.optString("url", "").trim();
 
@@ -611,7 +623,7 @@ final class SpiderRuntime {
                 } catch (Exception e) {
                     // 先记下来，交给下面的 WebView 兜底判断；兜底也不行时把它原样报出去。
                     httpFailure = e;
-                    android.util.Log.w("HG.Spider", "op=net okhttp 失败：" + e.getMessage());
+                    android.util.Log.w("HG.Spider", "op=net okhttp 失败：" + e.getClass().getSimpleName());
                 }
                 // ── 盾后站点的兜底：交给真 WebView ────────────────────────
                 //
@@ -713,7 +725,7 @@ final class SpiderRuntime {
             return out;
         } catch (IOException e) {
             Log.w(TAG, "op=net host=" + host + " ms=" + (System.currentTimeMillis() - began)
-                    + " fail=" + e.getMessage());
+                    + " fail=" + e.getClass().getSimpleName());
             throw e;
         }
     }
@@ -783,7 +795,10 @@ final class SpiderRuntime {
                 @Override
                 public JSONObject call() {
                     try {
-                        gate.acquire();
+                        if (s.catalog == null) gate.acquire();
+                        else if (!gate.tryAcquire(s.catalog.remainingMs(), TimeUnit.MILLISECONDS)) {
+                            return new JSONObject();
+                        }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         // 被打断 = 调用方已经放弃（netAll 等待超时 cancel）。不能无证
@@ -825,8 +840,14 @@ final class SpiderRuntime {
         for (int i = 0; i < futures.size(); i++) {
             try {
                 // 单项超时给得比 net 自己宽 5 秒：先让 net 自己报超时，它那句更具体。
-                results.put(futures.get(i).get(NET_TIMEOUT_S + 5L, TimeUnit.SECONDS));
+                results.put(futures.get(i).get(s.waitMs((NET_TIMEOUT_S + 5L) * 1000), TimeUnit.MILLISECONDS));
             } catch (Throwable e) {
+                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                if (s.catalog != null && (s.catalog.remainingMs() == 0 || e instanceof InterruptedException
+                        || e instanceof java.util.concurrent.TimeoutException)) {
+                    for (Future<?> pending : futures) pending.cancel(true);
+                    throw CatalogBudget.timeout();
+                }
                 // 等不到（或等待被打断）就把任务取消掉：池子一共 8 条线程，
                 // 只放弃等待不 cancel 的话，僵尸任务会把池占满，拖死后续整批请求。
                 // 已完成的 future cancel 是无害空操作。
@@ -870,7 +891,7 @@ final class SpiderRuntime {
         if (s.error == null) {
             Log.i(TAG, "cap=" + s.cap + " ok ms=" + (System.currentTimeMillis() - s.beganAt));
         } else {
-            Log.w(TAG, "cap=" + s.cap + " fail: " + s.error);
+            Log.w(TAG, "cap=" + s.cap + " fail");
         }
         s.done.countDown();
     }
@@ -887,6 +908,7 @@ final class SpiderRuntime {
             @Override
             public void run() {
                 try {
+                    if (session != s || s.finished) return;
                     // 宿主页 cookie 清零。cookie 属于 CookieManager 而不是文档 ——
                     // loadUrl 换作用域、甚至销毁重建 WebView 都清不掉它，上一个源留在
                     // appassets origin 上的 cookie 下一个源用 document.cookie 就能读到，
@@ -923,7 +945,7 @@ final class SpiderRuntime {
                         // 那一两百毫秒。
                         webView.stopLoading();
                         webView.loadUrl(HOST_PAGE);
-                        MAIN.postDelayed(s.watchdog, s.timeoutMs);
+                        MAIN.postDelayed(s.watchdog, s.waitMs(s.timeoutMs));
                         return;
                     }
                     // 上一页不管是超时留下来的还是 shutdown 没清干净的，这里先兜一次。
@@ -994,7 +1016,7 @@ final class SpiderRuntime {
 
                     // 看门狗在建页这一步就上，不能等 onPageFinished —— 卡在加载上的
                     // spider 一样是卡住，一样得杀。
-                    MAIN.postDelayed(s.watchdog, s.timeoutMs);
+                    MAIN.postDelayed(s.watchdog, s.waitMs(s.timeoutMs));
                     wv.loadUrl(HOST_PAGE);
                 } catch (Throwable e) {
                     failed[0] = new IOException("spider 宿主页建不起来：" + e);
@@ -1004,7 +1026,8 @@ final class SpiderRuntime {
             }
         });
 
-        if (!created.await(s.timeoutMs + AWAIT_GRACE_MS, TimeUnit.MILLISECONDS)) {
+        if (!created.await(s.waitMs(s.timeoutMs + AWAIT_GRACE_MS), TimeUnit.MILLISECONDS)) {
+            s.timedOut = true;
             throw new IOException("spider 宿主页建不起来（等主线程超时）。");
         }
         if (failed[0] != null) throw failed[0];
@@ -1247,7 +1270,7 @@ final class SpiderRuntime {
         if (s.timedOut) {
             Log.w(TAG, "cap=" + s.cap + " timeout " + s.timeoutMs + "ms");
         } else {
-            Log.w(TAG, "cap=" + s.cap + " fail: " + message);
+            Log.w(TAG, "cap=" + s.cap + " fail");
         }
         s.done.countDown();
     }

@@ -467,19 +467,12 @@ const searchHistoryClear = document.getElementById('search-history-clear');
 // 「我的」那一栏的搜索框搜的是本机片单，不该往搜索历史里塞。
 const LIBRARY_ROUTES = ['library', 'settings'];
 
-// 网络类错误的判定和展示是两件事，分开。
-const NETWORK_ERROR_RE = /站点连接失败|站点请求失败|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeoutexception|timed? out|network is unreachable|connection reset|connection refused|网络|连接失败|无法连接/i;
-
 const ERROR_ICONS = {
   network: '<svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><path d="m12 24 6-5 6 5 6-5 6 5"/></svg>',
   gone: '<svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><circle cx="18" cy="21" r="1.2" fill="currentColor" stroke="none"/><circle cx="30" cy="21" r="1.2" fill="currentColor" stroke="none"/><path d="M17 31c2-2.4 4.4-3.6 7-3.6s5 1.2 7 3.6"/></svg>',
   slow: '<svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><path d="M24 13v11l7 5"/></svg>',
   alert: '<svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><path d="M24 14v13"/><circle cx="24" cy="33" r="1.2" fill="currentColor" stroke="none"/></svg>'
 };
-
-// 真的会跳的自动重试。原错误页写着「正在自动重试…」其实什么都没重试 —— 用户干等。
-// 只对安全页面（首页/分类/标签这类）补刀；详情和搜索有自己的重试节奏，不掺和。
-const errorAutoRetry = { timer: 0 };
 
 function isRootColumn() { return ['home', 'category', 'library'].includes(state.route); }
 
@@ -587,26 +580,13 @@ window.hgPredictiveBackCommit = () => {
 };
 
 /**
- * 源连不上时的冷却窗口。
- *
- * <p>2026-10-19 实测：手机网络到 {@code api.agedm.io} 的 HTTPS 在 TLS 之后被掐
- * （curl 直接 `Empty reply from server`，同一台机器上百度/GitHub 都是 200）。
- * 这种情况下每次切页都要重新撞一次墙：一个请求 1.8 秒，还带 2s/5s/12s 的退避重试。
- *
- * <p>用户看不到「连不上」，只看到「点了半天没反应」。所以失败之后闭嘴一分钟：
- * 直接用缓存渲染，不再发请求，也不再重试。用户这时换源，下一次正常。
- */
-const NET_COOLDOWN_MS = 60000;
-
-/**
  * 分类页的静默预热。
  *
  * <p>本地实测（2026-10-19 真机）：同一个分类第二次点进来是 **14~25ms**，第一次是
  * **1679ms**。差的全部是 spider 那一趟网络。也就是说「快」和「慢」的唯一区别是
  * 缓存里有没有这份数据。
  *
- * <p>那就提前把它填好：用户停在分类页 2.5 秒不动，后台把当前 tab 下**其他**分类的
- * 第一页各拉一遍，写进同一套缓存。之后点哪个都是十几毫秒。
+ * <p>停留 2.5 秒后只预取相邻两个分类的第一页，避免长分类列表持续占用网络。
  *
  * <p>三条约束：
  * <ul>
@@ -1050,12 +1030,12 @@ document.addEventListener('click', async event => {
     if (!state.detail) return;
     return toggleMark(mark, state.detail.id, state.detail, true).done;
   }
-  if (event.target.closest('[data-retry-category]')) { state.category.error = false; loadMoreCategory(); return; }
+  if (event.target.closest('[data-retry-category]')) { allowCatalogProbe(); state.category.error = false; loadMoreCategory(); return; }
   const more = event.target.closest('[data-more]');
   if (more) { openListing(more.dataset.more); return; }
-  if (event.target.closest('[data-retry-listing]')) { state.listing.error = false; loadMoreListing(); return; }
+  if (event.target.closest('[data-retry-listing]')) { allowCatalogProbe(); state.listing.error = false; loadMoreListing(); return; }
   const retry = event.target.closest('[data-retry]');
-  if (retry) { clearTimeout(errorAutoRetry.timer); performRetry(retry.dataset.retry); return; }
+  if (retry) { performRetry(retry.dataset.retry); return; }
   if (event.target.closest('[data-check-update]')) { checkAppUpdate(); return; }
   if (event.target.closest('[data-download-update]')) { downloadAppUpdate(); return; }
   const backup = event.target.closest('[data-backup]');
@@ -1146,12 +1126,6 @@ if (content) {
   window.addEventListener('resize', fitHome);
   fitHome();
 }
-
-// 首页接口失败后的自动退避重试。
-// 站点入口走 Cloudflare，实测在同一条移动链路上时通时不通（三次里大约一次能通），
-// 所以「失败就停在错误页」等于把偶发故障变成永久故障。这里按 2s / 5s / 12s 退避
-// 重试三次，任何一次成功页面就自动恢复；期间用户也能手动点「重新尝试」。
-const HOME_RETRY_DELAYS = [2000, 5000, 12000];
 
 // 内容缓存跟数据来源绑定：换接口版本时把整批旧缓存丢掉，避免旧结构渲染出错。
 const DATA_SOURCE_VERSION = 'api-v3';

@@ -31,6 +31,10 @@ function cacheScope() {
   return (h >>> 0).toString(36);
 }
 const CACHE_LIMIT = 80;
+function catalogCacheFresh(at) {
+  const age = Date.now() - at;
+  return age >= 0 && age < 120000;
+}
 function cacheKeyOf(key) {
   const scope = cacheScope();
   return CACHE_PREFIX + (scope ? scope + ':' : '') + key;

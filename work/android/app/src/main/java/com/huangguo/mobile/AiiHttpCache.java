@@ -70,7 +70,10 @@ final class AiiHttpCache {
             long waited = System.currentTimeMillis();
             boolean settled = false;
             try {
-                settled = inflight.done.await(WARMUP_WAIT_SECONDS, TimeUnit.SECONDS);
+                CatalogBudget budget = CatalogBudget.current();
+                long wait = TimeUnit.SECONDS.toMillis(WARMUP_WAIT_SECONDS);
+                settled = inflight.done.await(budget == null ? wait : Math.min(wait, budget.remainingMs()),
+                        TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -80,7 +83,7 @@ final class AiiHttpCache {
                 // await 秒回，60 秒内每次 get 都回这份启动快照，前端下拉刷新拿到的
                 // 也是旧字节，PREFETCH 的 remove-on-take 等于白设计。
                 WARMING.remove(hotKey, inflight);
-                log("等到预热结果 " + pathOfUrl(url) + " " + inflight.body.length + " 字节，等了 "
+                log("等到预热结果 " + inflight.body.length + " 字节，等了 "
                         + (System.currentTimeMillis() - waited) + "ms");
                 return inflight.body;
             }
@@ -90,10 +93,10 @@ final class AiiHttpCache {
         Prefetch hot = PREFETCH.remove(hotKey);
         if (hot != null) {
             if (hot.fresh()) {
-                log("预热结果直接命中 " + pathOfUrl(url) + " " + hot.body.length + " 字节");
+                log("预热结果直接命中 " + hot.body.length + " 字节");
                 return hot.body;
             }
-            log("预热结果已过期，照常请求 " + pathOfUrl(url));
+            log("预热结果已过期，照常请求");
         }
         return null;
     }
@@ -123,7 +126,7 @@ final class AiiHttpCache {
                     if (body != null && body.length > 0 && gen == GENERATION.get()) {
                         warm.body = body;
                         PREFETCH.put(hotKey, new Prefetch(body));
-                        log("预热完成 " + path + " " + body.length + " 字节 "
+                        log("预热完成 " + body.length + " 字节 "
                                 + (System.currentTimeMillis() - started) + "ms");
                         // 成功收尾顺手清扫：跨源/跨代次的残留不会自己消失
                         //（take 只按 key 精确摘除），就在这里一并处理。
@@ -132,7 +135,7 @@ final class AiiHttpCache {
                         log("预热作废（期间换过源）" + body.length + " 字节");
                     }
                 } catch (Throwable e) {
-                    log("预热失败（前端会照常发真请求）：" + e.getClass().getSimpleName() + " " + e.getMessage());
+                    log("预热失败（前端会照常发真请求）：" + e.getClass().getSimpleName());
                 } finally {
                     // 无论成败都要放行，否则等在这条上的人会一直等到超时。
                     warm.done.countDown();
@@ -225,10 +228,6 @@ static int[] reset() {
         WARMING.clear();
         PREFETCH.clear();
         return new int[]{wasWarming, wasPrefetch};
-    }
-
-    private static String pathOfUrl(String url) {
-        try { return new java.net.URL(url).getPath(); } catch (Exception e) { return url; }
     }
 
     private static void log(String message) {

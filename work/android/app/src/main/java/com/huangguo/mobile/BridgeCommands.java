@@ -51,7 +51,12 @@ final class BridgeCommands {
             return command.run(args);
         } catch (Exception error) {
             if (!QUIET_COMMANDS.contains(action) && !Report.isOnce(error)) {
-                Report.bridgeFailure(action, error, System.currentTimeMillis() - startedAt);
+                if (CatalogBudget.current() == null) {
+                    Report.bridgeFailure(action, error, System.currentTimeMillis() - startedAt);
+                } else if (!Report.isCancellation(error)) {
+                    AiiHttp.log("stage=bridge action=" + action + " error=" + error.getClass().getSimpleName()
+                            + " ms=" + (System.currentTimeMillis() - startedAt));
+                }
             }
             throw error;
         }
@@ -228,14 +233,16 @@ final class BridgeCommands {
                 } catch (ShieldSignal e) {
                     if (round >= SHIELD_RETRY_MAX) throw e;
                     if (shieldPages.has(e.url)) {
-                        throw new IOException("盾后回填无效（同一地址再次被挡）：" + e.url
+                        throw new IOException("盾后回填无效（同一地址再次被挡）"
                                 + "；原始失败：" + AiiHttp.describe(e), e);
                     }
-                    Log.w("HG.Spider", "cap=" + cap + " 撞盾（" + e.url + "），主进程过盾后重试，第 "
+                    Log.w("HG.Spider", "cap=" + cap + " 撞盾，主进程过盾后重试，第 "
                             + (round + 1) + " 轮");
                     final String html;
                     try {
-                        html = SiteFetchWebView.fetchPage(e.url);
+                        CatalogBudget budget = CatalogBudget.current();
+                        html = budget == null ? SiteFetchWebView.fetchPage(e.url)
+                                : budget.attempt(() -> SiteFetchWebView.fetchPage(e.url));
                     } catch (Throwable fetchError) {
                         throw new IOException("盾后过盾失败（主进程）：" + AiiHttp.describe(fetchError)
                                 + "；原始失败：" + AiiHttp.describe(e), e);

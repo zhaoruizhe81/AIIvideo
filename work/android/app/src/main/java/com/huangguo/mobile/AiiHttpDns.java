@@ -277,12 +277,14 @@ final class AiiHttpDns {
         // 多问一家再合并：实测阿里和腾讯在同一时刻会给不同答案（就近路由），
         // 只信一家的结果集可能不全，漏掉的那个恰好能用就亏了。
         for (int i = 0; i < servers.length(); i++) {
+            CatalogBudget budget = CatalogBudget.current();
+            if (budget != null && budget.remainingMs() == 0) break;
             JSONObject server = servers.optJSONObject(i);
             if (server == null) continue;
             try {
                 merged.addAll(queryOne(server, host, profile));
             } catch (Exception e) {
-                log("DoH " + server.optString("name", "?") + " 失败：" + e);
+                log("DoH 失败：" + e.getClass().getSimpleName());
             }
             if (merged.size() >= 3) break;
         }
@@ -329,7 +331,10 @@ final class AiiHttpDns {
                 .header("accept", "application/dns-json")
                 .build();
 
-        Response response = dohClient.newCall(request).execute();
+        okhttp3.Call call = dohClient.newCall(request);
+        CatalogBudget budget = CatalogBudget.current();
+        if (budget != null) call.timeout().timeout(budget.requireMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        Response response = call.execute();
         try {
             if (!response.isSuccessful()) throw new IOException("DoH HTTP " + response.code());
             ResponseBody body = response.body();

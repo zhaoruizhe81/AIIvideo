@@ -75,7 +75,7 @@ public final class AiiHttp {
         // 预热有结果就直接用（等它、或取已经落下的那份），没有就自己发。
         byte[] hot = AiiHttpCache.take(url);
         if (hot != null) return hot;
-        return fetchUncached(url, pathOfUrl(url), profile);
+        return fetchUncached(url, hostOfUrl(url), profile);
     }
 
     /**
@@ -103,7 +103,7 @@ public final class AiiHttp {
 
     /** 真正的网络取数。get() 负责分流、预热命中、然后调它。 */
     private static byte[] fetchUncached(String url, String userFacingPath, SiteProfile profile) throws Exception {
-        log("GET " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET " + hostOfUrl(url));
         Exception first = null;
         try {
             return getWith(client(profile), url, profile);
@@ -116,7 +116,7 @@ public final class AiiHttp {
             // `cap=home fail: unexpected end of stream`，从来没有「降级 HTTP/1.1」。
             // 快速切页时每个请求都撞一次、每次都直接失败，用户看到的就是卡住。
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             first = e;
         }
         // 降级之后再给两次机会。
@@ -133,10 +133,12 @@ public final class AiiHttp {
                 return getWith(http1Client(profile), url, profile);
             } catch (Exception e) {
                 boolean last = attempt == 1;
-                log("HTTP/1.1 重试 " + (attempt + 1) + " 失败：" + e.getMessage() + (last ? "（放弃）" : ""));
+                log("HTTP/1.1 重试 " + (attempt + 1) + " 失败：" + e.getClass().getSimpleName() + (last ? "（放弃）" : ""));
                 if (first == null) first = e;
                 if (last || !isStreamBreak(e)) throw e;
                 try {
+                    CatalogBudget budget = CatalogBudget.current();
+                    if (budget != null && budget.requireMs() <= 120) throw e;
                     Thread.sleep(120);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
@@ -174,7 +176,7 @@ public final class AiiHttp {
     /** 使用当前源的 DNS 和请求头，可选收集 Set-Cookie。 */
     static byte[] getRaw(String url, java.util.Map<String, String> headers, int timeoutSeconds,
                          SiteProfile profile, java.util.Map<String, String> cookieOut) throws Exception {
-        log("GET " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET " + hostOfUrl(url));
         OkHttpClient http = client(profile);
         if (timeoutSeconds > 0) {
             // 必须从现有 client 派生（newBuilder 继承拦截器/连接池），只覆写超时。
@@ -189,7 +191,7 @@ public final class AiiHttp {
             return getWith(http, url, headers, profile, cookieOut);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             OkHttpClient h1 = http.newBuilder()
                     .connectTimeout(http.connectTimeoutMillis(), TimeUnit.MILLISECONDS)
                     .readTimeout(http.readTimeoutMillis(), TimeUnit.MILLISECONDS)
@@ -248,7 +250,7 @@ public final class AiiHttp {
         if (profile == null || appContext == null) return;
         AiiHttpCache.warmup(profile, new AiiHttpCache.Fetcher() {
             @Override public byte[] fetch(String url, SiteProfile p) throws Exception {
-                return fetchUncached(url, pathOfUrl(url), p);
+                return CatalogBudget.start(0).run(() -> fetchUncached(url, hostOfUrl(url), p));
             }
         });
     }
@@ -290,7 +292,7 @@ public final class AiiHttp {
         if (pinnedAddrs == null || pinnedAddrs.length == 0) {
             throw new IOException("钉死地址为空，拒绝请求：" + hostOfUrl(url));
         }
-        log("GET(pinned) " + hostOfUrl(url) + pathOfUrl(url)
+        log("GET(pinned) " + hostOfUrl(url)
                 + "（钉死 " + pinnedAddrs.length + " 个地址，只走直连、失败即抛）");
         return rawWith(pinnedDirectClient(pinnedAddrs), pinnedRequest(url, extraHeaders), url);
     }
@@ -348,7 +350,7 @@ public final class AiiHttp {
      * 导致探针在 20 秒内永远完不成。直接走 h1 省掉这一轮折腾。
      */
     public static byte[] getRawHttp1(String url, int timeoutSeconds) throws Exception {
-        log("GET(h1) " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET(h1) " + hostOfUrl(url));
         Request request = new Request.Builder()
                 .url(url)
                 .header("Accept-Encoding", "identity")
@@ -357,7 +359,7 @@ public final class AiiHttp {
     }
 
     public static byte[] getRaw(String url, int timeoutSeconds) throws Exception {
-        log("GET " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET " + hostOfUrl(url));
         Request request = new Request.Builder()
                 .url(url)
                 .header("Accept-Encoding", "identity")
@@ -366,7 +368,7 @@ public final class AiiHttp {
             return rawWith(plainClient(timeoutSeconds), request, url);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(plainHttp1Client(timeoutSeconds), request, url);
         }
     }
@@ -377,13 +379,79 @@ public final class AiiHttp {
 
     private static byte[] rawWith(OkHttpClient http, Request request, String url,
                                   java.util.Map<String, String> cookieOut) throws IOException {
-        try (Response response = http.newCall(request).execute()) {
+        CatalogBudget budget = CatalogBudget.current();
+        if (budget == null) return read(http.newCall(request), cookieOut, url, null);
+        budget.requireMs();
+        NetworkTrace trace = new NetworkTrace(request);
+        okhttp3.Call call = http.newBuilder().eventListener(trace).build().newCall(request);
+        java.util.Map<String, String> cookies = cookieOut == null ? null : new java.util.HashMap<>();
+        try {
+            byte[] bytes = budget.attempt(() -> {
+                call.timeout().timeout(CatalogBudget.current().requireMs(), TimeUnit.MILLISECONDS);
+                return read(call, cookies, url, trace);
+            });
+            if (cookies != null) cookieOut.putAll(cookies);
+            trace.record(null);
+            return bytes;
+        } catch (Exception error) {
+            call.cancel();
+            trace.record(error);
+            if (error instanceof java.io.InterruptedIOException) throw CatalogBudget.timeout();
+            if (error instanceof IOException) throw (IOException) error;
+            throw new IOException("内容请求失败", error);
+        }
+    }
+
+    private static byte[] read(okhttp3.Call call, java.util.Map<String, String> cookieOut,
+                               String url, NetworkTrace trace) throws IOException {
+        try (Response response = call.execute()) {
             harvestCookies(response, cookieOut);
             int code = response.code();
-            if (code < 200 || code >= 300) throw new IOException("HTTP " + code + " @ " + url);
+            if (trace != null) {
+                trace.status = code;
+                trace.stage = "response_headers";
+            }
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code + (trace == null ? " @ " + url : ""));
             ResponseBody body = response.body();
+            if (trace != null) trace.stage = "response_body";
             return body == null ? new byte[0] : body.bytes();
         }
+    }
+
+    /** 只记录观测到的阶段。无响应的断流不能据此归因给服务端。 */
+    static final class NetworkTrace extends okhttp3.EventListener {
+        final long started = System.nanoTime();
+        final String host;
+        volatile String stage = "dispatch";
+        volatile String protocol = "-";
+        volatile int status;
+
+        NetworkTrace(Request request) { host = request.url().host(); }
+
+        @Override public void dnsStart(okhttp3.Call call, String name) { stage = "dns"; }
+        @Override public void connectStart(okhttp3.Call call, java.net.InetSocketAddress address, Proxy proxy) {
+            stage = "connect";
+        }
+        @Override public void secureConnectStart(okhttp3.Call call) { stage = "tls"; }
+        @Override public void connectionAcquired(okhttp3.Call call, okhttp3.Connection connection) {
+            protocol = connection.protocol().toString();
+            stage = "request";
+        }
+        @Override public void requestHeadersEnd(okhttp3.Call call, Request request) {
+            stage = request.body() == null ? "response_headers" : "request_body";
+        }
+        @Override public void requestBodyEnd(okhttp3.Call call, long count) { stage = "response_headers"; }
+
+        String summary(Exception error) {
+            String result = error == null ? "ok" : status >= 500 ? "server_http"
+                    : status >= 400 ? "http_rejected" : error instanceof java.io.InterruptedIOException
+                    ? "timeout" : isStreamBreak(error) ? "stream_break" : "transport";
+            return "host=" + host + " protocol=" + protocol + " stage=" + stage + " status=" + status
+                    + " result=" + result + " ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                    + (error == null ? "" : " error=" + error.getClass().getSimpleName());
+        }
+
+        void record(Exception error) { log(summary(error)); }
     }
 
     /**
@@ -418,13 +486,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("GET " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(plainClient(timeoutSeconds), request, url);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(plainHttp1Client(timeoutSeconds), request, url);
         }
     }
@@ -441,13 +509,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("GET " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(plainClient(timeoutSeconds), request, url, cookieOut);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(plainHttp1Client(timeoutSeconds), request, url, cookieOut);
         }
     }
@@ -468,13 +536,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("POST " + hostOfUrl(url) + pathOfUrl(url));
+        log("POST " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(plainClient(timeoutSeconds), request, url);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(plainHttp1Client(timeoutSeconds), request, url);
         }
     }
@@ -503,13 +571,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("POST " + hostOfUrl(url) + pathOfUrl(url));
+        log("POST " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
         }
     }
@@ -525,7 +593,7 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("GET(range) " + hostOfUrl(url) + pathOfUrl(url));
+        log("GET(range) " + hostOfUrl(url));
         return rawWith(plainHttp1Client(timeoutSeconds), builder.build(), url);
     }
 
@@ -545,13 +613,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("POST " + hostOfUrl(url) + pathOfUrl(url));
+        log("POST " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(plainClient(timeoutSeconds), request, url);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(plainHttp1Client(timeoutSeconds), request, url);
         }
     }
@@ -581,13 +649,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("POST " + hostOfUrl(url) + pathOfUrl(url));
+        log("POST " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
         }
     }
@@ -616,13 +684,13 @@ public final class AiiHttp {
         if (headers != null) {
             for (java.util.Map.Entry<String, String> e : headers.entrySet()) builder.header(e.getKey(), e.getValue());
         }
-        log("POST(bytes " + (body == null ? 0 : body.length) + ") " + hostOfUrl(url) + pathOfUrl(url));
+        log("POST(bytes " + (body == null ? 0 : body.length) + ") " + hostOfUrl(url));
         Request request = builder.build();
         try {
             return rawWith(postClient(false, timeoutSeconds, profile), request, url, cookieOut);
         } catch (IOException e) {
             if (!isStreamBreak(e)) throw e;
-            log("HTTP/2 被重置，降级 HTTP/1.1 重试 " + pathOfUrl(url));
+            log("链路中断，尝试 HTTP/1.1 " + hostOfUrl(url));
             return rawWith(postClient(true, timeoutSeconds, profile), request, url, cookieOut);
         }
     }
@@ -666,8 +734,8 @@ public final class AiiHttp {
             public okhttp3.Response intercept(okhttp3.Interceptor.Chain chain) throws java.io.IOException {
                 okhttp3.Response response = chain.proceed(chain.request());
                 if (response.isRedirect()) {
-                    String from = chain.request().url().toString();
-                    String to = response.header("Location", "");
+                    String from = chain.request().url().host();
+                    String to = hostOfUrl(response.header("Location", ""));
                     String hop = from + " → " + to;
                     java.util.ArrayList<String> hops = REDIRECT_CHAIN.get();
                     hops.add(hop);
@@ -776,9 +844,6 @@ public final class AiiHttp {
         return Outbound.hostOf(url);
     }
 
-    private static String pathOfUrl(String url) {
-        try { return new java.net.URL(url).getPath(); } catch (Exception e) { return url; }
-    }
 
 
 

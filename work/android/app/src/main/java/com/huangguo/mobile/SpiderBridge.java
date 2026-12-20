@@ -67,7 +67,7 @@ final class SpiderBridge {
             if ("log".equals(op)) {
                 // 直接用 Log.i 而不是套一层缓冲：spider 的日志就是给 adb logcat 看的，
                 // tag 统一成 HG.Spider 之后 `logcat -s HG.Spider` 一条命令就能跟完整条链路。
-                Log.i(TAG, "cap=" + s.cap + " log: " + args.optString("msg", ""));
+                Log.i(TAG, "cap=" + s.cap + " log: " + CatalogBudget.safeMessage(args.optString("msg", "")));
                 return ok();
             }
             if ("done".equals(op)) {
@@ -84,7 +84,7 @@ final class SpiderBridge {
             // AiiHttp 的异常 message 已经是给人看的那一句（"HTTP 404 @ …" 之类），
             // 原样往回带，页面那边 String(e.message) 出来就是能直接进日志的文本。
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-            Log.w(TAG, "op=" + op + " cap=" + s.cap + " 失败：" + msg);
+            Log.w(TAG, "op=" + op + " cap=" + s.cap + " 失败：" + e.getClass().getSimpleName());
             return error(msg);
         }
     }
