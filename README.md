@@ -124,7 +124,7 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 | 想做什么 | 参考资料 |
 | --- | --- |
-| 编写第一个源 | [站点配置参考](docs/站点配置参考.md) · [Spider 接入规范](docs/spider-接入规范.md) · [示例配置](docs/samples/spiders/) |
+| 编写第一个源 | [站点配置参考](docs/站点配置参考.md) · [Spider 接入规范](docs/spider-接入规范.md) · [离线教学示例](skill/aiivideo-source/examples/) |
 | 打包、分享或维护多个源 | [源文件与二维码](docs/源文件格式.md) · [源市场清单](docs/源市场清单.md) · [项目内制源 Skill](skill/aiivideo-source/SKILL.md) |
 | 本地构建与调试 | [Android 工程](work/android/README.md) · [模块划分](docs/模块划分.md) · [真机 WebView 调试](docs/真机WebView调试.md) |
 | 排查网络或发布新版 | [出站请求](docs/出站请求的两条通道.md) · [维护与发版](docs/开发说明.md) · [文档索引](docs/README.md) |

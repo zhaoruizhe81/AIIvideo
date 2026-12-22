@@ -4,7 +4,7 @@
 
 **适用版本**：App ≥ v1.0.32，spider ABI = `1`（`__spiderSite.requires` 写 `">=1"`）。
 
-**参考实现**：将[配置样例](samples/spiders/)与[同名 JS](../work/android/app/src/test/resources/spiders/) 对照阅读。纯 JSON 接口可从 [xiguaduanju.js](../work/android/app/src/test/resources/spiders/xiguaduanju.js) 入手。改完按 [Android 工程指南](../work/android/README.md)运行离线回归，核对目标能力有无断言和夹具。
+对照阅读[教学配置](../skill/aiivideo-source/examples/demo.json)和[教学脚本](../skill/aiivideo-source/examples/demo.js)。纯 JSON 接口可从 [rest.json](../skill/aiivideo-source/examples/rest.json) 入手。真实站点配置、脚本、回放样本和研究资料在主仓库外维护。
 
 ---
 
@@ -457,19 +457,14 @@ if (!cards.length) throw new Error('分类页没解析到卡片（' + html.lengt
 
 ### 10.1 离线沙箱（最快的回路，不需要手机）
 
+在仓库根目录运行合成数据回放。两个示例都不访问外网。
+
 ```bash
-cd work/android
-node scripts/spider-check.js app/src/test/resources/spiders/my-site.js --list     # 只列能力
-node scripts/spider-check.js app/src/test/resources/spiders/my-site.js --dump home # 看 home 原始输出
-node scripts/spider-check.js app/src/test/resources/spiders/my-site.js             # 跑断言
+node skill/aiivideo-source/examples/check.js
+node skill/aiivideo-source/examples/check-rest.js
 ```
 
-沙箱里**没有 DOM**：`document` / `window` / `DOMParser` 一概不存在。用它们，这里就跑不了，
-也就等于你这个源没有离线回归，只能靠真机点。
-
-夹具放 `app/src/test/resources/<站点>/`，路由和断言写进 `scripts/spider-check.js` 的
-`PROFILES`（`routes` 按正则匹配 URL，`fixtures` 按文件名对 URL）。
-模型转换层可以单独验：`node scripts/model-check.js`。
+Spider 沙箱没有 DOM。为新源编写独立回放时，参照示例提供模拟响应，核对字符串 ID、分页、选集和媒体地址。已有外部站点工作区可按[验收与排错](../skill/aiivideo-source/references/verify.md)使用严格检查，单独记录缺样本和零断言的能力。
 
 ### 10.2 真机看日志
 
@@ -522,13 +517,10 @@ node scripts/market-check.js https://<你的服务器>/market-spider.json
 路径；源配置能 200 拿到、`web.spider` 是完整 https 地址；源码能下载、沙箱里能加载、
 导出 `__spiderSite`、id 与文件名一致、`hosts` 非空、五个能力都在。
 
-改完服务器上任何一份文件都跑一次，比在手机上点八遍快，而且能查出「点进去才知道」
-的那种错。另外三个回归配合着用：
+修改任一层后，核对清单里的所有引用。前端对脚本地址和 ID 的解析还可以离线验证。
 
 ```bash
-node scripts/spider-all-check.js   # 全部源离线回归（有夹具的才断言）
 node scripts/spider-id-check.js    # web.spider 两种写法 → id
-node scripts/model-check.js        # spider 输出 → 前端形状
 ```
 
 市场里的 `desc` 是给人看的，错了一样误导人：2026-10-19 有一条写「播放地址加密（播不了）」，
@@ -567,12 +559,11 @@ node scripts/model-check.js        # spider 输出 → 前端形状
 - [ ] 翻到最后一页 `hasMore: false`，不会无限翻
 - [ ] 断网/站点 5xx 时报错信息能看懂
 
-上线（**做源和上市场是同一次动作**，缺这步用户看不到你的源）：
+如需通过[源市场](源市场清单.md)发布：
 
-- [ ] 配置和 js 都传到 `/srv/cfg/spiders/`，旧文件先备份
-- [ ] 市场清单里加了这条：后台
-      `https://149.104.21.177.sslip.io/admin/sources/market-spider.json/edit`
-- [ ] `node scripts/market-check.js https://149.104.21.177.sslip.io/market-spider.json` 全过
+- [ ] 将配置和 JS 部署到受信任的 HTTPS 地址，保留旧版以便回滚
+- [ ] 更新清单并核对每个条目的名称、描述和配置地址
+- [ ] 在 `work/android` 运行 `node scripts/market-check.js <清单地址>` 检查已授权的 Spider 清单
 - [ ] 真机贴市场地址，勾上这条，能出首页
 
 ---
@@ -710,11 +701,7 @@ __spiderSite = {
 };
 ```
 
-跑一遍：
-
-```bash
-node work/android/scripts/spider-check.js path/to/hello.js --dump home
-```
+为 `hello.js` 编写回放时，参照[教学回放](../skill/aiivideo-source/examples/check.js)模拟对应响应，并用断言核对 `home` 的输出。
 
 ---
 

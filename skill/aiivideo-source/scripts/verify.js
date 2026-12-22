@@ -1,9 +1,16 @@
 'use strict';
 
 const path = require('node:path');
-const { runSpider, FIXTURES, CAPS } = require('../../../work/android/scripts/spider-check.js');
+const fs = require('node:fs');
 
 async function main() {
+  const root = process.env.AII_SITES_DIR;
+  if (!root || !path.isAbsolute(root)) {
+    throw new Error('请用 AII_SITES_DIR 指定可信站点工作区的绝对路径。仅验证教学示例请运行 node skill/aiivideo-source/examples/check.js');
+  }
+  const runner = path.join(root, 'work/android/scripts/spider-check.js');
+  if (!fs.existsSync(runner)) throw new Error(`缺少站点回放脚本 ${runner}`);
+  const { runSpider, FIXTURES, CAPS } = require(runner);
   const [id, ...requested] = process.argv.slice(2);
   const required = requested.length ? requested : ['home', 'detail', 'play'];
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id || '') || required.some(key => !CAPS.includes(key))) {

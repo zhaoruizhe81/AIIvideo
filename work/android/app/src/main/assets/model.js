@@ -8,7 +8,7 @@
  * 三条硬约束，破坏任何一条都会让下游炸：
  *
  *   1. 纯函数。不碰 DOM、不碰网络、不读 window.HG_SITE。
- *      所以 Node 能直接 vm 加载它跑离线回归（scripts/model-check.js），
+ *      所以 Node 能直接用 vm 加载它跑离线回归，
  *      不用真机、不用 WebView、不用等网。
  *   2. **缺的字段给空串/0，绝不给 undefined。** undefined 进了字符串模板就是
  *      字面上的「undefined」五个字母 —— 2026-10-18 的选集格子事故就是这么来的：

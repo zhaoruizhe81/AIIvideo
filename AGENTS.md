@@ -18,12 +18,12 @@
 ./scripts/build.sh jscheck                         # 转译、ES2017 解析、错误钩子、页面交互和更新回归
 ./scripts/build.sh test                            # 强制重跑 JVM 单测，再做前端检查
 ./gradlew :app:testDebugUnitTest --tests '*Library*Test'
-node scripts/spider-all-check.js --only yhdm --verbose  # 去掉 --only yhdm 跑全部源
+node ../../skill/aiivideo-source/examples/check.js     # 合成数据验证 Spider 接口
 ./scripts/build.sh verify                          # 删除 app/build 和 .gradle，重测、打 release 包并检查 APK
 ```
 
 - JVM 单测保留 `org.json:json` 真实现，Android 测试桩会让 JSON 断言失真。
-- Spider 离线回归单独运行，读取 `app/src/test/resources/spiders/`。退出码 0 仍可能有未实现、未配置或缺夹具的项，核对目标列。接源看 `docs/spider-接入规范.md`。
+- 站点 Spider、配置、真实夹具和逆向笔记在仓库外维护。主仓库只保留通用运行时、规范和教学源。外部回归见 `skill/aiivideo-source/references/verify.md`，缺少样本或零断言不能算通过。
 - WebView 远程调试仅在可调试构建开启。用 `./scripts/build.sh debug` 出包，按 `docs/真机WebView调试.md` 转发 9333 后运行 `node scripts/ui.js targets`。`SERIAL=设备号 ./scripts/build.sh install` 装的是 arm64 release 包。
 
 ## 改动边界

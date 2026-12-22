@@ -11,13 +11,20 @@
 /work/rev_cz/
 /work/shots/
 /work/tools/
-/work/re/pie/*.so
-/work/re/pie/*.strings.txt
-/work/re/pie/*.png
+/work/re/
 /work/scripts/.drama_base
 /work/scripts/sources.json
-/docs/agedm-播放层逆向/harness/*.wasm
-/docs/agedm-播放层逆向/harness/khd.js
+
+# 站点实现、抓取样本和研究材料单独维护，防止本地回放时误提交。
+/aiisources/
+*.aiisource
+/docs/samples/spiders/
+/docs/agedm-播放层逆向/
+/docs/history/sources/
+/docs/history/*逆向*.md
+/work/android/scripts/spider-check.js
+/work/android/scripts/spider-all-check.js
+/work/android/scripts/model-check.js
 
 # 发帖原图和导出稿
 帖子/images/

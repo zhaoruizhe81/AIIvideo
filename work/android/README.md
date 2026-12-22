@@ -19,13 +19,13 @@ APK 位于 `app/build/outputs/apk/debug/` 或 `app/build/outputs/apk/release/`�
 ./scripts/build.sh jscheck                          # 转译后检查错误钩子、首启、动效、详情续播、媒体库、设置和更新
 ./gradlew :app:testDebugUnitTest --tests '*Library*Test'
 ./scripts/build.sh test                             # 强制重跑 JVM 单测，再做 jscheck
-node scripts/spider-all-check.js --only yhdm --verbose
+node ../../skill/aiivideo-source/examples/check.js   # 用合成数据验证脚本接口
 ```
 
 - **前端**从 `app/src/main/assets/app.html` 进入。改站点模板时编辑 `site-default.json`，`genWebConfig` 会在同目录生成 `site-web.js`。`transpileAssets` 将前端输出到 `app/build/generated/assets/webview/`。APK 只打包这份产物，页面与源码不一致时先核对生成目录，再重新打包安装。不要手改生成文件或把源码目录再加入 `sourceSets`。
 - **JVM 单测**看汇总中的失败和跳过数，分项结果在 `app/build/test-results/testDebugUnitTest/`。保留 `app/build.gradle.kts` 的 `org.json:json` 测试依赖，Android 测试桩会让 JSON 断言失真。
 - **本地数据**的 Room 和桥接测试使用 Robolectric，首次执行需联网获取 Android 测试依赖。覆盖升级时核对旧片单迁移、切源隔离、逐集续播和备份合并。
-- **Spider 离线回归**需单独运行，夹具在 `app/src/test/resources/spiders/`。去掉 `--only yhdm` 可检查全部源。退出码 0 也要核对目标能力列，`—` 未实现、`⊘` 未配置、`⚠` 缺夹具都不算通过验证。接源见 [Spider 接入规范](../../docs/spider-接入规范.md)。
+- **Spider 离线回归**使用[教学示例](../../skill/aiivideo-source/examples/)。具体站点的脚本、配置和回放样本独立维护，Android 编译和单测不读取外部资料。另有站点工作区时按[验收与排错](../../skill/aiivideo-source/references/verify.md)核对实际断言数。
 
 ## Android 页面切换性能回归
 

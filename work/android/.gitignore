@@ -23,5 +23,5 @@ Thumbs.db
 .idea/
 *.swp
 
-# 本地页面快照。各源已入库的测试资源放在子目录。
-app/src/test/resources/*.html
+# 站点回放数据不进入应用仓库。通用单测使用内存样本。
+app/src/test/resources/

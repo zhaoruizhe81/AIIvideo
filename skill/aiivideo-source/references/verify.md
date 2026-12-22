@@ -18,15 +18,14 @@ node skill/aiivideo-source/examples/check-rest.js
 node skill/aiivideo-source/examples/check.js
 ```
 
-对纳入仓库回归的脚本，以 `yhdm` 为例，执行时替换为目标 ID。
+已有外部站点工作区时，显式指定它的绝对路径。`verify.js` 会加载其中的 Node 脚本，只使用你信任的工作区。将 `my-site` 替换为目标 ID。
 
 ```bash
-node work/android/scripts/spider-all-check.js --only yhdm --verbose
-node skill/aiivideo-source/scripts/verify.js yhdm home detail play
-node work/android/scripts/spider-check.js work/android/app/src/test/resources/spiders/yhdm.js --dump detail
+export AII_SITES_DIR="$(cd ../AIIvideo-sites && pwd)"
+node skill/aiivideo-source/scripts/verify.js my-site home detail play
 ```
 
-汇总脚本退出 0 可能表示跳过。严格检查默认要求 `home detail play`，显式给出能力列表会替换默认值。需要搜索时传 `home detail play search`。它只核对仓库中同 ID 的脚本，交付前确认打包输入与被测 JS 一致。未登记的源应在 `work/android/scripts/spider-check.js` 的 `PROFILES` 配置请求匹配、参数和断言，夹具放 `work/android/app/src/test/resources/` 下对应目录，或交付独立回放测试并注明覆盖范围。
+外部工作区提供 `work/android/scripts/spider-check.js`，按其 `PROFILES` 约定维护请求匹配、参数、样本和断言。严格检查默认要求 `home detail play`，显式给出能力列表会替换默认值。需要搜索时传 `home detail play search`。缺少样本或零断言均不算通过。交付前确认打包输入与被测 JS 一致。没有外部工作区时可交付独立回放测试，并注明覆盖范围。
 
 ## 在 Android 上确认
 

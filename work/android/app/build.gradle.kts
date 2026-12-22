@@ -62,7 +62,7 @@ android {
     // 单测要读 assets/site-default.json —— 那是内置模板，UserSourceTest 里有一条
     // 用例专门断言「模板不该能当用户配置用」。把它并进 test 的 resources。
     sourceSets["test"].apply {
-        resources.srcDirs("src/main/assets", "src/test/resources")
+        resources.setSrcDirs(listOf("src/main/assets"))
     }
 
     // libvlc-all 的 AAR 带四个 ABI，全打进去 200MB 起步。
@@ -132,12 +132,6 @@ android {
             // 而不是抛异常。注意这不会让「真的依赖 Android 的代码」跑通 —— 那种要
             // Robolectric 或仪器测试，见 test/java 下各文件的注释。
             isReturnDefaultValues = true
-            // 联网用例默认不跑（CI 不能依赖外网）。手动验真站：
-            //   ./gradlew :app:testDebugUnitTest --tests '*Mrds66LiveTest*' -Dhg.live=1
-            all {
-                it.systemProperty("hg.live", System.getProperty("hg.live", ""))
-                it.systemProperty("hg.site", System.getProperty("hg.site", ""))
-            }
         }
     }
 }

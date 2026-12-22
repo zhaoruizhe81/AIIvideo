@@ -9,7 +9,7 @@
  *   哪些被过滤、同 id 是否只占一位、首页 hasMore 是否恒 false、分类/搜索续页是否
  *   正确前移 nextPage 并 append。它出问题时你要改的是 app-feed.js。
  *
- * 纯逻辑，不碰 DOM/网络；和 scripts/model-check.js 同款（vm + window 空壳）。
+ * 用 vm 和空的 window 验证纯逻辑，不访问 DOM 或网络。
  *
  * ## 用法
  *

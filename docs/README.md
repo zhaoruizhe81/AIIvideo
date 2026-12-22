@@ -13,8 +13,8 @@
 
 ## 内容源
 
-1. 按[站点配置参考](站点配置参考.md)填写 JSON。单站示例见 [samples/spiders](samples/spiders/)。
-2. 需要脚本时看 [Spider 接入规范](spider-接入规范.md)。按同名文件对照 [JS 实现](../work/android/app/src/test/resources/spiders/)，在 Android 工程运行离线回归。
+1. 按[站点配置参考](站点配置参考.md)填写 JSON。纯接口示例见 [rest.json](../skill/aiivideo-source/examples/rest.json)。
+2. 需要脚本时看 [Spider 接入规范](spider-接入规范.md)，对照[教学配置](../skill/aiivideo-source/examples/demo.json)与[脚本](../skill/aiivideo-source/examples/demo.js)运行[离线回放](../skill/aiivideo-source/examples/check.js)。
 3. 打包 `.aiisource` 文件，或制作静态地址码、离线动态码，见[源文件格式与二维码分享](源文件格式.md)。
 4. 分发多个源时看[源市场清单](源市场清单.md)。清单只列出可选源，不能作为单站配置使用。
 
@@ -22,8 +22,8 @@
 
 [历史记录](history/)保留当时的实现与结论，包括 [2026 年 10 月开发日志](history/2026-10-31-开发日志.md)和[已停用的前端热更新](history/2026-10-19-前端热更新.md)。
 
-源维护脚本在 [work/scripts](../work/scripts/)，图标源文件在 [brand](brand/)。AGE 播放层的[协议笔记与离线工具](agedm-播放层逆向/)单独保留。
+通用维护工具在 [work/scripts](../work/scripts/)，图标源文件在 [brand](brand/)。具体站点的 Spider、配置、采集样本及逆向笔记独立存放，主工程构建不依赖这些资料。
 
-旧版资料包括[网络图](history/network-flow.png)、[验收截图](history/shots/)、[单站配置快照](history/sources/)、[设计预览](history/design/home-mock.html)、[发布帖](history/posts/)和[已停服的 p91](history/p91/)。
+旧版资料包括[网络图](history/network-flow.png)、[验收截图](history/shots/)、[设计预览](history/design/home-mock.html)和[发布帖](history/posts/)。
 
 新排查记录放在 `history/YYYY-MM-DD-主题.md`，长期有效的结论写回对应指南。首页图片放在 [screenshots](screenshots/)，保留已有源码引用的历史路径。

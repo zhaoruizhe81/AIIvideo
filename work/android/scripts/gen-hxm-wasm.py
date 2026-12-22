@@ -4,7 +4,7 @@
     python3 gen-hxm-wasm.py <jx.wuzhoupai.com.wasm>
 
 运行会覆盖 Android 工程中的 app/src/main/assets/hxm/hxm.wasm.js。
-sha256 记在 docs/agedm-播放层逆向/harness/wasm.sha256。
+更新前请与仓库外维护的原始文件摘要核对。
 """
 import base64
 import hashlib
@@ -12,7 +12,7 @@ import pathlib
 import sys
 
 HEAD = """/* 用 work/android/scripts/gen-hxm-wasm.py <wasm> 生成，请勿手改。
- * 原始文件摘要见 docs/agedm-播放层逆向/harness/wasm.sha256。
+ * 原始文件及摘要在站点工作区单独维护。
  */
 """
 
