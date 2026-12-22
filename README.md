@@ -3,7 +3,11 @@
 </h1>
 
 <p align="center">
-  <strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>　·　<a href="#宣传片">宣传片</a>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
+  <strong><a href="https://aiivideo.149.104.21.177.sslip.io/">官方网站</a></strong>　·　<strong><a href="https://aiivideo.149.104.21.177.sslip.io/library">资源库</a></strong>　·　<strong><a href="https://github.com/zhaoruizhe81/AIIvideo/releases/latest">下载 APK</a></strong>
+</p>
+
+<p align="center">
+  <a href="#宣传片">宣传片</a>　·　<a href="#添加内容源">添加内容源</a>　·　<a href="#备份与换机">备份与换机</a>　·　<a href="docs/README.md">开发文档</a>
 </p>
 
 <p align="center">
@@ -33,13 +37,16 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 ## 添加内容源
 
-在 Android 8.0 及以上的 `arm64-v8a` 设备上安装 APK。打开首页，或进入 **我的 → 设置 → 内容源**，按手头的材料选择入口。
+首次使用时，先到[官网下载页](https://aiivideo.149.104.21.177.sslip.io/download)获取 APK，安装到 Android 8.0 及以上的 `arm64-v8a` 设备。打开[官网资源库](https://aiivideo.149.104.21.177.sslip.io/library)，选一个信任的内容源。在手机上可以直接下载源文件，在电脑上可以打开二维码供手机扫描。
+
+首次打开 AIIvideo，在「添加你的片库」页面点「扫码添加（含相册）」或「导入 .aiisource 文件」。以后可以从 **我的 → 设置 → 内容源** 继续添加。详见[官网导入指南](https://aiivideo.149.104.21.177.sslip.io/guide)。
 
 | 你拿到的是 | 在手机上怎么做 |
 | --- | --- |
 | **`.aiisource` 文件** | 选「导入源文件」，核对源名称、作者、访问域名和脚本，确认后切换到新源。 |
 | **二维码图片或 GIF** | 选「扫码（含相册）」。可以对准另一块屏幕，也可以从相册选择原图，无需授予相机权限。 |
-| **HTTPS 链接** | 单站 `.json` 配置粘贴到「通过地址添加」。如果拿到的是多站清单，进入「源市场」挑选要用的源。 |
+| **单个源的 HTTPS 链接** | 选「通过地址添加」，粘贴 `.json` 配置地址。 |
+| **源市场订阅地址** | 在[资源库](https://aiivideo.149.104.21.177.sslip.io/library)点「复制地址」，粘贴到 **我的 → 设置 → 源市场**，点「使用这个市场」，再按需添加源。 |
 
 <details>
 <summary><strong>展开试扫动态二维码 · 离线传输演示</strong></summary>
