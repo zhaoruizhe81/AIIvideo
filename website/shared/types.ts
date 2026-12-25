@@ -15,6 +15,9 @@ export interface SourceItem {
   name: string
   description: string
   category: string
+  coverUrl?: string
   publishedVersionId: string | null
   versions: SourceVersion[]
 }
+
+export type SourceMetadata = Pick<SourceItem, 'name' | 'category' | 'description'> & { cover?: string | null }

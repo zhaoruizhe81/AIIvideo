@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import { History, Package } from 'lucide-vue-next'
-import type { SourceItem } from '#shared/types'
+import type { SourceItem, SourceMetadata } from '#shared/types'
 
-type Metadata = Pick<SourceItem, 'name' | 'category' | 'description'>
 const props = defineProps<{ source: SourceItem, busy: boolean }>()
 const emit = defineEmits<{
-  update: [body: Metadata | { publishedVersionId: string | null }]
+  update: [body: SourceMetadata | { publishedVersionId: string | null }]
   dirty: [value: boolean]
 }>()
 
-function metadata({ name, category, description }: SourceItem): Metadata {
+function metadata({ name, category, description }: SourceItem): SourceMetadata {
   return { name, category, description }
 }
 
 const fields = ref(metadata(props.source))
-const dirty = computed(() => fields.value.name !== props.source.name
+const dirty = computed(() => fields.value.cover !== undefined || fields.value.name !== props.source.name
   || fields.value.category !== props.source.category || fields.value.description !== props.source.description)
 watch(dirty, value => emit('dirty', value))
 
@@ -61,11 +60,12 @@ function fileSize(bytes: number) {
         <label>分类<input v-model="fields.category" class="admin-input" maxlength="40" :disabled="busy"></label>
       </div>
       <label>简介<textarea v-model="fields.description" class="admin-input" rows="3" maxlength="2000" :disabled="busy" /></label>
+      <AdminCover v-model="fields.cover" :saved="source.coverUrl" :category="fields.category" :busy="busy" />
       <div class="row">
         <p class="admin-hint">{{ live ? '所有版本共用这些信息，保存后线上同步更新。' : '保存信息不会发布资源。' }}</p>
         <div class="actions">
           <button v-if="dirty" class="admin-btn" type="button" :disabled="busy" @click="fields = metadata(source)">撤销</button>
-          <button class="admin-btn" type="submit" :disabled="busy || !dirty || !fields.name.trim()">保存信息</button>
+          <button class="admin-btn" :class="{ primary: dirty }" type="submit" :disabled="busy || !dirty || !fields.name.trim()">保存信息</button>
         </div>
       </div>
     </form>

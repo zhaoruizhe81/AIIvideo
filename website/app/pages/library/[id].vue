@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, Copy, Download, FileDown, PackageOpen, ScanLine, ShieldAlert } from 'lucide-vue-next'
+import { ArrowLeft, Download, FileDown, PackageOpen, ShieldAlert } from 'lucide-vue-next'
 import type { SourceItem } from '#shared/types'
 import { fountainLimit } from '~/utils/fountain'
 
@@ -8,19 +8,6 @@ const { data: source, status, error, refresh } = await useFetch<SourceItem & { s
   () => `/api/sources/${encodeURIComponent(String(route.params.id))}`,
 )
 const current = computed(() => source.value?.versions.find(v => v.id === source.value?.publishedVersionId))
-const qrUrl = computed(() => source.value?.siteUrl && current.value && current.value.size > fountainLimit
-  ? `/api/sources/${source.value.id}/qr.png` : '')
-const copyLabel = ref('复制源地址')
-const showAddress = ref(false)
-watch(qrUrl, () => { copyLabel.value = '复制源地址'; showAddress.value = false })
-async function copySite() {
-  const url = source.value?.siteUrl
-  if (!url) return
-  try {
-    await navigator.clipboard.writeText(url)
-    if (source.value?.siteUrl === url) copyLabel.value = '已复制地址'
-  } catch { showAddress.value = true }
-}
 const history = computed(() => [...(source.value?.versions ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
 const missing = computed(() => error.value?.statusCode === 404 || (status.value === 'success' && !current.value))
 if (import.meta.server && (missing.value || error.value)) {
@@ -62,6 +49,7 @@ function fileSize(bytes: number) {
 
     <article v-else-if="source && current" class="layout">
       <div class="overview">
+        <img v-if="source.coverUrl" class="artwork" :src="source.coverUrl" alt="" width="1440" height="720">
         <div class="heading">
           <h1>{{ source.name }}</h1>
           <span class="category">{{ source.category.trim() || '未分类' }}</span>
@@ -96,27 +84,10 @@ function fileSize(bytes: number) {
       </div>
 
       <aside class="import" aria-label="导入内容源">
-        <section v-if="qrUrl" class="scan online">
-          <h2><ScanLine :size="21" aria-hidden="true" />在线扫码导入</h2>
-          <img :src="qrUrl" :alt="`${source.name} 在线导入二维码`" width="260" height="260" @error="showAddress = true">
-          <div class="qr-actions">
-            <a :href="qrUrl" :download="`${source.name}.png`"><Download :size="16" aria-hidden="true"/>保存二维码</a>
-            <button type="button" aria-live="polite" @click="copySite"><Check v-if="copyLabel === '已复制地址'" :size="16" aria-hidden="true"/><Copy v-else :size="16" aria-hidden="true"/>{{ copyLabel }}</button>
-          </div>
-          <p v-if="showAddress" class="manual" role="status">请复制下方地址，在「内容源」中通过地址添加。<code>{{ source.siteUrl }}</code></p>
-          <p>在「我的 → 设置 → 内容源」点「扫码（含相册）」。扫描上方二维码或从相册选取图片，核对地址后联网添加。</p>
-        </section>
-        <section v-else-if="current.size <= fountainLimit" class="scan">
-          <h2><ScanLine :size="21" aria-hidden="true" />动态扫码导入</h2>
-          <FountainCode
-            :key="current.id" :url="downloadUrl(source.id, current.id)"
-            :size="current.size" :name="source.name"
-          />
-          <p>在「我的 → 设置 → 内容源」点「扫码（含相册）」。持续对准动态码，或从相册选择原始 GIF。核对预览后确认安装。</p>
-        </section>
+        <SourceScan v-if="source.siteUrl || current.size <= fountainLimit" :key="current.id" :source="source" :version="current" :site-url="source.siteUrl" />
         <section class="instructions">
           <h2><FileDown :size="21" aria-hidden="true"/>从文件导入</h2>
-          <p v-if="!qrUrl && current.size > fountainLimit">此文件超过动态码的 {{ fileSize(fountainLimit) }} 上限，请下载后导入。</p>
+          <p v-if="!source.siteUrl && current.size > fountainLimit">此文件超过动态码的 {{ fileSize(fountainLimit) }} 上限，请下载后导入。</p>
           <p>在手机上打开「我的 → 设置 → 内容源」，点「导入源文件」，选择下载的 .aiisource 文件。核对名称、作者和域名后确认安装，应用会重启并切换到新源。</p>
           <NuxtLink to="/guide">查看导入指南</NuxtLink>
         </section>
@@ -166,6 +137,7 @@ function fileSize(bytes: number) {
   gap: 40px clamp(32px, 6vw, 80px);
   margin-top: 32px;
 }
+.artwork { display: block; width: 100%; height: auto; border-radius: 18px; margin-bottom: 24px; }
 .heading { gap: 12px 18px; }
 h1 { font-size: clamp(34px, 4vw, 48px); line-height: 1.25; font-weight: 700; letter-spacing: -.04em; }
 h2 { font-size: 20px; line-height: 1.45; font-weight: 600; }
@@ -180,13 +152,8 @@ h2 { font-size: 20px; line-height: 1.45; font-weight: 600; }
 .trust { display: flex; align-items: flex-start; gap: 12px; border-top: 1px solid var(--line); padding-top: 20px; color: var(--muted); font-size: 14px; line-height: 1.8; }
 .trust svg { flex: none; margin-top: 2px; }
 .import { grid-area: 1 / 2 / 3; min-width: 0; align-self: start; border-left: 1px solid var(--line); padding-left: clamp(28px, 3.6vw, 48px); }
-.scan, .instructions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
+.instructions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
 .import h2 { color: white; font-size: 19px; }
-.online img { width: min(100%, 260px); justify-self: center; border-radius: 10px; image-rendering: pixelated; }
-.qr-actions, .qr-actions :is(a, button) { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; }
-.qr-actions :is(a, button) { padding: 0 10px; min-height: 44px; border-radius: 9px; color: var(--gold); cursor: pointer; }
-.qr-actions :is(a, button):hover { background: #ffffff0d; }
-.manual code { display: block; color: #fff; user-select: all; }
 .scan + .instructions { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 22px; }
 .instructions a { justify-self: start; }
 .instructions a:hover { text-decoration: underline; }

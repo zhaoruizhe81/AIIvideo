@@ -27,7 +27,7 @@ export function guardWrite(event: H3Event, maxBytes: number) {
   }
   const size = Number(getHeader(event, 'content-length'))
   if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes || getHeader(event, 'transfer-encoding')) {
-    throw createError({ statusCode: 413, message: '请检查请求大小，单个源包上限 4 MiB' })
+    throw createError({ statusCode: 413, message: '请检查请求长度。单个源包上限 4 MiB，裁剪后的封面上限 1 MiB。' })
   }
 }
 

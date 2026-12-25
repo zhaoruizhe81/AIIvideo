@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { decode, encode } from 'jpeg-js'
+import { coverWidth, coverHeight, maxCoverBytes } from '../../shared/cover'
 import type { SourceItem, SourceVersion } from '../../shared/types'
 import { parsePackage, marketSite } from './package'
 import { publicUrl } from './auth'
@@ -20,7 +22,10 @@ function database() {
       id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id),
       metadata TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, package BLOB NOT NULL,
       released INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS source_versions ON versions(source_id);`)
+    CREATE INDEX IF NOT EXISTS source_versions ON versions(source_id);
+    CREATE TABLE IF NOT EXISTS covers (
+      source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL, image BLOB NOT NULL);`)
   connection = db
   return db
 }
@@ -39,8 +44,9 @@ function write<T>(action: (db: DatabaseSync) => T): T {
 }
 
 export function sources(admin = false, id?: string): SourceItem[] {
-  const rows = database().prepare(`SELECT s.id,s.name,s.category,s.description,s.current_id,v.metadata
+  const rows = database().prepare(`SELECT s.id,s.name,s.category,s.description,s.current_id,v.metadata,c.digest
     FROM sources s JOIN versions v ON v.source_id=s.id
+    LEFT JOIN covers c ON c.source_id=s.id
     WHERE (? OR (s.current_id IS NOT NULL AND v.released=1)) AND (? IS NULL OR s.id=?)
     ORDER BY s.modified DESC,v.rowid DESC`).all(Number(admin), id ?? null, id ?? null)
   const items = new Map<string, SourceItem>()
@@ -48,6 +54,7 @@ export function sources(admin = false, id?: string): SourceItem[] {
     const key = String(row.id)
     if (!items.has(key)) items.set(key, {
       id: key, name: String(row.name), category: String(row.category), description: String(row.description),
+      coverUrl: row.digest ? `/api/${admin ? 'admin/' : ''}sources/${encodeURIComponent(key)}/cover/${row.digest}.jpg` : undefined,
       publishedVersionId: row.current_id as string | null, versions: [],
     })
     items.get(key)!.versions.push(JSON.parse(String(row.metadata)))
@@ -96,7 +103,28 @@ export function addVersion(raw: Buffer, existingId?: string) {
   })
 }
 
+function normalizeCover(value: unknown) {
+  const invalid = () => createError({ statusCode: 422, message: '封面无效，请重新选择图片。' })
+  if (typeof value !== 'string' || !value.startsWith('/9j/') || value.length > Math.ceil(maxCoverBytes / 3) * 4) throw invalid()
+  const raw = Buffer.from(value, 'base64')
+  if (raw.length > maxCoverBytes || raw.toString('base64') !== value || raw.readUInt16BE(raw.length - 2) !== 0xffd9) throw invalid()
+  // 只保留解码后的像素，避免将上传文件中的位置、注释等元数据公开。
+  try {
+    const { width, height, data } = decode(raw, { tolerantDecoding: false, maxResolutionInMP: 1.1, maxMemoryUsageInMB: 48 })
+    if (width !== coverWidth || height !== coverHeight) throw invalid()
+    return encode({ width, height, data }, 88).data
+  } catch { throw invalid() }
+}
+
+export function readCover(id: string, file: string, admin = false) {
+  const row = database().prepare(`SELECT c.image FROM covers c JOIN sources s ON s.id=c.source_id
+    WHERE s.id=? AND c.digest || '.jpg' = ? AND (? OR s.current_id IS NOT NULL)`).get(id, file, Number(admin))
+  if (!row) throw createError({ statusCode: 404, message: '封面不存在或已下架' })
+  return Buffer.from(row.image as Uint8Array)
+}
+
 export function editSource(id: string, updates: Record<string, unknown>) {
+  const cover = updates.cover == null ? updates.cover : normalizeCover(updates.cover)
   return write(db => {
     const item = getSource(id, true)
     for (const field of ['name', 'category', 'description'] as const) {
@@ -117,7 +145,13 @@ export function editSource(id: string, updates: Record<string, unknown>) {
     }
     db.prepare('UPDATE sources SET name=?,category=?,description=?,current_id=?,modified=? WHERE id=?')
       .run(item.name, item.category, item.description, item.publishedVersionId, Date.now(), id)
-    return item
+    if (cover === null) db.prepare('DELETE FROM covers WHERE source_id=?').run(id)
+    else if (cover) {
+      db.prepare(`INSERT INTO covers(source_id,digest,image) VALUES(?,?,?)
+        ON CONFLICT(source_id) DO UPDATE SET digest=excluded.digest,image=excluded.image`)
+        .run(id, createHash('sha256').update(cover).digest('hex'), cover)
+    }
+    return getSource(id, true)
   })
 }
 

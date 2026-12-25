@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { Eye, EyeOff, LockKeyhole, LogOut } from 'lucide-vue-next'
-import type { SourceItem } from '#shared/types'
+import type { SourceItem, SourceMetadata } from '#shared/types'
 
 useHead({ title: '资源管理', meta: [{ name: 'robots', content: 'noindex, nofollow' }] })
 
 type Session = { authenticated: boolean, configured: boolean }
-type Metadata = Pick<SourceItem, 'name' | 'category' | 'description'>
 const headers = { 'x-aii-admin': '1' }
 const session = ref<Session>()
 const password = ref('')
@@ -116,7 +115,7 @@ function upload(file: File, id: string) {
   })
 }
 
-function update(body: Metadata | { publishedVersionId: string | null }) {
+function update(body: SourceMetadata | { publishedVersionId: string | null }) {
   const source = selected.value
   if (!source) return
   const verb = 'publishedVersionId' in body ? (body.publishedVersionId ? '发布' : '下架') : '保存'
