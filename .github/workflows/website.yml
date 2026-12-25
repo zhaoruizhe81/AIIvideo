@@ -1,0 +1,30 @@
+name: 官网
+on:
+  push:
+    paths: ['website/**', 'android-update-v3.json', '.github/workflows/website.yml', 'work/android/scripts/pack-source.py', 'skill/aiivideo-source/examples/**']
+  pull_request:
+    paths: ['website/**', 'android-update-v3.json', '.github/workflows/website.yml', 'work/android/scripts/pack-source.py', 'skill/aiivideo-source/examples/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    env:
+      NUXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm run check:release
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+      - run: npm run build
+      - run: npm run test:api

@@ -1,0 +1,8 @@
+node_modules
+.env*
+.data
+.nuxt
+.output
+.git
+*.log
+test
