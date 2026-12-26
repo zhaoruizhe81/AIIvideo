@@ -153,8 +153,6 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 接口、封面和视频都走设备的系统网络。旧源中的 `net.proxy` 配置已停用。
 
-## 许可与致谢
+## 许可
 
 本仓库的源码以 [GPL-3.0](LICENSE) 许可发布。官网与资源库服务单独维护，后续源码不再随本仓库发布。
-
-项目由已有 Android 应用改造而来，早期以补丁集维护，自 2026 年 10 月 17 日起使用独立的 Gradle 工程。由用户自行添加内容源的设计借鉴了 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC)。
