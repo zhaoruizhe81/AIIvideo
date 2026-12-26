@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 520" role="img" aria-labelledby="title desc">
+<title id="title">应用进程 PSS 采样，单位 MiB</title>
+<desc id="desc">上图按上滑次数排列，含首集。下图按长播经过时间排列。折线连接实测值，未统计采样间隔内的变化。</desc>
+<rect width="800" height="520" rx="14" fill="#101827"/>
+<g font-family="sans-serif" font-size="16" fill="#d5deed">
+<text x="24" y="34" font-size="19" font-weight="bold">连续上滑 · PSS (MiB)</text>
+<path d="M72 210.00h686" stroke="#344359"/><text x="60" y="215" text-anchor="end">105</text>
+<path d="M72 174.00h686" stroke="#344359"/><text x="60" y="179" text-anchor="end">120</text>
+<path d="M72 138.00h686" stroke="#344359"/><text x="60" y="143" text-anchor="end">135</text>
+<path d="M72 102.00h686" stroke="#344359"/><text x="60" y="107" text-anchor="end">150</text>
+<path d="M72 66.00h686" stroke="#344359"/><text x="60" y="71" text-anchor="end">165</text>
+<text x="72.00" y="238" text-anchor="middle">0</text>
+<text x="209.20" y="238" text-anchor="middle">4</text>
+<text x="346.40" y="238" text-anchor="middle">8</text>
+<text x="483.60" y="238" text-anchor="middle">12</text>
+<text x="620.80" y="238" text-anchor="middle">16</text>
+<text x="758.00" y="238" text-anchor="middle">20 次</text>
+<path d="M310 28h28" stroke="#60decc" stroke-width="2.5"/><text x="346" y="34">手机</text>
+<polyline fill="none" stroke="#60decc" stroke-width="2.5" points="72.00,71.49 106.30,69.94 140.60,70.30 174.90,69.88 209.20,69.64 243.50,69.26 277.80,69.27 312.10,69.16 346.40,69.28 380.70,67.84 415.00,68.59 449.30,67.99 483.60,68.42 517.90,67.43 552.20,68.21 586.50,67.79 620.80,67.74 655.10,67.90 689.40,68.18 723.70,67.07 758.00,67.47"/>
+<circle cx="72.00" cy="71.49" r="2.7" fill="#60decc"/>
+<circle cx="106.30" cy="69.94" r="2.7" fill="#60decc"/>
+<circle cx="140.60" cy="70.30" r="2.7" fill="#60decc"/>
+<circle cx="174.90" cy="69.88" r="2.7" fill="#60decc"/>
+<circle cx="209.20" cy="69.64" r="2.7" fill="#60decc"/>
+<circle cx="243.50" cy="69.26" r="2.7" fill="#60decc"/>
+<circle cx="277.80" cy="69.27" r="2.7" fill="#60decc"/>
+<circle cx="312.10" cy="69.16" r="2.7" fill="#60decc"/>
+<circle cx="346.40" cy="69.28" r="2.7" fill="#60decc"/>
+<circle cx="380.70" cy="67.84" r="2.7" fill="#60decc"/>
+<circle cx="415.00" cy="68.59" r="2.7" fill="#60decc"/>
+<circle cx="449.30" cy="67.99" r="2.7" fill="#60decc"/>
+<circle cx="483.60" cy="68.42" r="2.7" fill="#60decc"/>
+<circle cx="517.90" cy="67.43" r="2.7" fill="#60decc"/>
+<circle cx="552.20" cy="68.21" r="2.7" fill="#60decc"/>
+<circle cx="586.50" cy="67.79" r="2.7" fill="#60decc"/>
+<circle cx="620.80" cy="67.74" r="2.7" fill="#60decc"/>
+<circle cx="655.10" cy="67.90" r="2.7" fill="#60decc"/>
+<circle cx="689.40" cy="68.18" r="2.7" fill="#60decc"/>
+<circle cx="723.70" cy="67.07" r="2.7" fill="#60decc"/>
+<circle cx="758.00" cy="67.47" r="2.7" fill="#60decc"/>
+<path d="M465 28h28" stroke="#ffbc62" stroke-width="2.5" stroke-dasharray="8 4"/><text x="501" y="34">平板第一轮</text>
+<polyline fill="none" stroke="#ffbc62" stroke-width="2.5" stroke-dasharray="8 4" points="72.00,124.62 106.30,122.83 140.60,122.37 174.90,146.72 209.20,134.10 243.50,121.75 277.80,121.28 312.10,171.18 346.40,158.89 380.70,121.14 415.00,120.63 449.30,170.51 483.60,169.01 517.90,159.92 552.20,122.19 586.50,121.69 620.80,199.21 655.10,159.03 689.40,161.53 723.70,157.53 758.00,156.24"/>
+<circle cx="72.00" cy="124.62" r="2.7" fill="#ffbc62"/>
+<circle cx="106.30" cy="122.83" r="2.7" fill="#ffbc62"/>
+<circle cx="140.60" cy="122.37" r="2.7" fill="#ffbc62"/>
+<circle cx="174.90" cy="146.72" r="2.7" fill="#ffbc62"/>
+<circle cx="209.20" cy="134.10" r="2.7" fill="#ffbc62"/>
+<circle cx="243.50" cy="121.75" r="2.7" fill="#ffbc62"/>
+<circle cx="277.80" cy="121.28" r="2.7" fill="#ffbc62"/>
+<circle cx="312.10" cy="171.18" r="2.7" fill="#ffbc62"/>
+<circle cx="346.40" cy="158.89" r="2.7" fill="#ffbc62"/>
+<circle cx="380.70" cy="121.14" r="2.7" fill="#ffbc62"/>
+<circle cx="415.00" cy="120.63" r="2.7" fill="#ffbc62"/>
+<circle cx="449.30" cy="170.51" r="2.7" fill="#ffbc62"/>
+<circle cx="483.60" cy="169.01" r="2.7" fill="#ffbc62"/>
+<circle cx="517.90" cy="159.92" r="2.7" fill="#ffbc62"/>
+<circle cx="552.20" cy="122.19" r="2.7" fill="#ffbc62"/>
+<circle cx="586.50" cy="121.69" r="2.7" fill="#ffbc62"/>
+<circle cx="620.80" cy="199.21" r="2.7" fill="#ffbc62"/>
+<circle cx="655.10" cy="159.03" r="2.7" fill="#ffbc62"/>
+<circle cx="689.40" cy="161.53" r="2.7" fill="#ffbc62"/>
+<circle cx="723.70" cy="157.53" r="2.7" fill="#ffbc62"/>
+<circle cx="758.00" cy="156.24" r="2.7" fill="#ffbc62"/>
+<path d="M620 28h28" stroke="#bbadff" stroke-width="2.5" stroke-dasharray="3 4"/><text x="656" y="34">平板第二轮</text>
+<polyline fill="none" stroke="#bbadff" stroke-width="2.5" stroke-dasharray="3 4" points="72.00,124.32 106.30,124.61 140.60,122.64 174.90,122.20 209.20,120.55 243.50,121.51 277.80,121.67 312.10,120.77 346.40,121.21 380.70,121.15 415.00,121.08 449.30,120.81 483.60,121.02 517.90,120.82 552.20,120.45 586.50,120.33 620.80,120.21 655.10,119.15 689.40,119.62 723.70,119.53 758.00,119.33"/>
+<circle cx="72.00" cy="124.32" r="2.7" fill="#bbadff"/>
+<circle cx="106.30" cy="124.61" r="2.7" fill="#bbadff"/>
+<circle cx="140.60" cy="122.64" r="2.7" fill="#bbadff"/>
+<circle cx="174.90" cy="122.20" r="2.7" fill="#bbadff"/>
+<circle cx="209.20" cy="120.55" r="2.7" fill="#bbadff"/>
+<circle cx="243.50" cy="121.51" r="2.7" fill="#bbadff"/>
+<circle cx="277.80" cy="121.67" r="2.7" fill="#bbadff"/>
+<circle cx="312.10" cy="120.77" r="2.7" fill="#bbadff"/>
+<circle cx="346.40" cy="121.21" r="2.7" fill="#bbadff"/>
+<circle cx="380.70" cy="121.15" r="2.7" fill="#bbadff"/>
+<circle cx="415.00" cy="121.08" r="2.7" fill="#bbadff"/>
+<circle cx="449.30" cy="120.81" r="2.7" fill="#bbadff"/>
+<circle cx="483.60" cy="121.02" r="2.7" fill="#bbadff"/>
+<circle cx="517.90" cy="120.82" r="2.7" fill="#bbadff"/>
+<circle cx="552.20" cy="120.45" r="2.7" fill="#bbadff"/>
+<circle cx="586.50" cy="120.33" r="2.7" fill="#bbadff"/>
+<circle cx="620.80" cy="120.21" r="2.7" fill="#bbadff"/>
+<circle cx="655.10" cy="119.15" r="2.7" fill="#bbadff"/>
+<circle cx="689.40" cy="119.62" r="2.7" fill="#bbadff"/>
+<circle cx="723.70" cy="119.53" r="2.7" fill="#bbadff"/>
+<circle cx="758.00" cy="119.33" r="2.7" fill="#bbadff"/>
+<text x="24" y="288" font-size="19" font-weight="bold">持续播放 · PSS (MiB)</text>
+<path d="M72 464.00h686" stroke="#344359"/><text x="60" y="469" text-anchor="end">130</text>
+<path d="M72 428.00h686" stroke="#344359"/><text x="60" y="433" text-anchor="end">134</text>
+<path d="M72 392.00h686" stroke="#344359"/><text x="60" y="397" text-anchor="end">138</text>
+<path d="M72 356.00h686" stroke="#344359"/><text x="60" y="361" text-anchor="end">142</text>
+<path d="M72 320.00h686" stroke="#344359"/><text x="60" y="325" text-anchor="end">146</text>
+<text x="72.00" y="492" text-anchor="middle">0</text>
+<text x="209.20" y="492" text-anchor="middle">2</text>
+<text x="346.40" y="492" text-anchor="middle">4</text>
+<text x="483.60" y="492" text-anchor="middle">6</text>
+<text x="620.80" y="492" text-anchor="middle">8</text>
+<text x="758.00" y="492" text-anchor="middle">10 分钟</text>
+<path d="M310 282h28" stroke="#60decc" stroke-width="2.5"/><text x="346" y="288">手机</text>
+<polyline fill="none" stroke="#60decc" stroke-width="2.5" points="72.05,445.07 89.24,416.69 106.35,418.44 123.60,418.03 140.72,418.93 157.87,419.62 175.08,422.66 192.25,422.52 209.31,422.30 226.48,421.98 243.69,421.91 260.74,421.72 277.87,421.19 295.01,420.57 312.20,420.12 329.33,419.75 346.46,419.55 363.61,419.41 380.81,419.36 397.91,419.50 415.06,419.41 432.31,419.24 449.58,419.06 466.84,419.03 483.96,339.25 501.16,351.10 518.08,345.20 535.12,344.92 552.25,344.07 569.40,344.00 586.55,343.90 603.70,343.80 620.89,343.73 638.00,343.45 655.16,343.41 672.29,347.27 689.45,347.37 706.61,347.44 723.74,347.19 740.90,346.91 758.04,346.91"/>
+<circle cx="72.05" cy="445.07" r="2.7" fill="#60decc"/>
+<circle cx="89.24" cy="416.69" r="2.7" fill="#60decc"/>
+<circle cx="106.35" cy="418.44" r="2.7" fill="#60decc"/>
+<circle cx="123.60" cy="418.03" r="2.7" fill="#60decc"/>
+<circle cx="140.72" cy="418.93" r="2.7" fill="#60decc"/>
+<circle cx="157.87" cy="419.62" r="2.7" fill="#60decc"/>
+<circle cx="175.08" cy="422.66" r="2.7" fill="#60decc"/>
+<circle cx="192.25" cy="422.52" r="2.7" fill="#60decc"/>
+<circle cx="209.31" cy="422.30" r="2.7" fill="#60decc"/>
+<circle cx="226.48" cy="421.98" r="2.7" fill="#60decc"/>
+<circle cx="243.69" cy="421.91" r="2.7" fill="#60decc"/>
+<circle cx="260.74" cy="421.72" r="2.7" fill="#60decc"/>
+<circle cx="277.87" cy="421.19" r="2.7" fill="#60decc"/>
+<circle cx="295.01" cy="420.57" r="2.7" fill="#60decc"/>
+<circle cx="312.20" cy="420.12" r="2.7" fill="#60decc"/>
+<circle cx="329.33" cy="419.75" r="2.7" fill="#60decc"/>
+<circle cx="346.46" cy="419.55" r="2.7" fill="#60decc"/>
+<circle cx="363.61" cy="419.41" r="2.7" fill="#60decc"/>
+<circle cx="380.81" cy="419.36" r="2.7" fill="#60decc"/>
+<circle cx="397.91" cy="419.50" r="2.7" fill="#60decc"/>
+<circle cx="415.06" cy="419.41" r="2.7" fill="#60decc"/>
+<circle cx="432.31" cy="419.24" r="2.7" fill="#60decc"/>
+<circle cx="449.58" cy="419.06" r="2.7" fill="#60decc"/>
+<circle cx="466.84" cy="419.03" r="2.7" fill="#60decc"/>
+<circle cx="483.96" cy="339.25" r="2.7" fill="#60decc"/>
+<circle cx="501.16" cy="351.10" r="2.7" fill="#60decc"/>
+<circle cx="518.08" cy="345.20" r="2.7" fill="#60decc"/>
+<circle cx="535.12" cy="344.92" r="2.7" fill="#60decc"/>
+<circle cx="552.25" cy="344.07" r="2.7" fill="#60decc"/>
+<circle cx="569.40" cy="344.00" r="2.7" fill="#60decc"/>
+<circle cx="586.55" cy="343.90" r="2.7" fill="#60decc"/>
+<circle cx="603.70" cy="343.80" r="2.7" fill="#60decc"/>
+<circle cx="620.89" cy="343.73" r="2.7" fill="#60decc"/>
+<circle cx="638.00" cy="343.45" r="2.7" fill="#60decc"/>
+<circle cx="655.16" cy="343.41" r="2.7" fill="#60decc"/>
+<circle cx="672.29" cy="347.27" r="2.7" fill="#60decc"/>
+<circle cx="689.45" cy="347.37" r="2.7" fill="#60decc"/>
+<circle cx="706.61" cy="347.44" r="2.7" fill="#60decc"/>
+<circle cx="723.74" cy="347.19" r="2.7" fill="#60decc"/>
+<circle cx="740.90" cy="346.91" r="2.7" fill="#60decc"/>
+<circle cx="758.04" cy="346.91" r="2.7" fill="#60decc"/>
+</g></svg>

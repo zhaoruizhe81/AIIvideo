@@ -1,0 +1,258 @@
+{
+  "scenario": "play",
+  "n": 10,
+  "environment": {
+    "android": "14",
+    "api": "34",
+    "model": "sdk_gphone64_arm64",
+    "abi": "arm64-v8a",
+    "size": "1080x2400",
+    "density": "440",
+    "cores": 4,
+    "ramKiB": 2537912,
+    "apkSha256": "568c967edc291e2e4336f43c2117ee2b21ae7ec33c9af543165f844806987c07",
+    "webview": "113.0.5672.136"
+  },
+  "runs": [
+    {
+      "profile": "normal",
+      "outputMs": 378,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-1",
+        "episode": 1,
+        "positionMs": 2920,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4391,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-1",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4400,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-2",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 193,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-2",
+        "episode": 1,
+        "positionMs": 2914,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 194,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-3",
+        "episode": 1,
+        "positionMs": 3150,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4443,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-3",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4539,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-4",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 211,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-4",
+        "episode": 1,
+        "positionMs": 3159,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 283,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-5",
+        "episode": 1,
+        "positionMs": 2914,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4434,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-5",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4427,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-6",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 188,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-6",
+        "episode": 1,
+        "positionMs": 2928,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 222,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-7",
+        "episode": 1,
+        "positionMs": 3164,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4457,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-7",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4388,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-8",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 185,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-8",
+        "episode": 1,
+        "positionMs": 2992,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 196,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-9",
+        "episode": 1,
+        "positionMs": 3208,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4365,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-9",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4404,
+      "success": false,
+      "exit": {
+        "id": "bench-slow-10",
+        "episode": 1,
+        "positionMs": 0,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "normal",
+      "outputMs": 216,
+      "success": true,
+      "exit": {
+        "id": "bench-normal-10",
+        "episode": 1,
+        "positionMs": 3156,
+        "durationMs": 720000,
+        "error": false
+      }
+    }
+  ]
+}

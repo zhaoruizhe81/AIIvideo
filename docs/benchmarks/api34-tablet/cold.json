@@ -1,0 +1,78 @@
+{
+  "scenario": "cold",
+  "n": 10,
+  "environment": {
+    "android": "14",
+    "api": "34",
+    "model": "sdk_gphone64_arm64",
+    "abi": "arm64-v8a",
+    "size": "2560x1600",
+    "density": "320",
+    "cores": 4,
+    "ramKiB": 4016816,
+    "apkSha256": "568c967edc291e2e4336f43c2117ee2b21ae7ec33c9af543165f844806987c07",
+    "webview": "113.0.5672.136"
+  },
+  "runs": [
+    {
+      "activityToFcpMs": 4421,
+      "webFcpMs": 2256,
+      "androidTotalMs": 2506,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 3880,
+      "webFcpMs": 2571,
+      "androidTotalMs": 1725,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 4668,
+      "webFcpMs": 2951,
+      "androidTotalMs": 2526,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 3286,
+      "webFcpMs": 2139,
+      "androidTotalMs": 1515,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 2840,
+      "webFcpMs": 1683,
+      "androidTotalMs": 1370,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 2134,
+      "webFcpMs": 1234,
+      "androidTotalMs": 1114,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 2419,
+      "webFcpMs": 1269,
+      "androidTotalMs": 1335,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 1659,
+      "webFcpMs": 934,
+      "androidTotalMs": 864,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 1831,
+      "webFcpMs": 1022,
+      "androidTotalMs": 974,
+      "webview": "113.0.5672.136"
+    },
+    {
+      "activityToFcpMs": 3992,
+      "webFcpMs": 2798,
+      "androidTotalMs": 1527,
+      "webview": "113.0.5672.136"
+    }
+  ]
+}

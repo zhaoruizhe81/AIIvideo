@@ -1,0 +1,192 @@
+{
+  "scenario": "soak",
+  "n": 600,
+  "environment": {
+    "android": "14",
+    "api": "34",
+    "model": "sdk_gphone64_arm64",
+    "abi": "arm64-v8a",
+    "size": "1080x2400",
+    "density": "440",
+    "cores": 4,
+    "ramKiB": 2537912,
+    "apkSha256": "568c967edc291e2e4336f43c2117ee2b21ae7ec33c9af543165f844806987c07",
+    "webview": "113.0.5672.136"
+  },
+  "soak": {
+    "outputMs": 529,
+    "samples": [
+      {
+        "elapsedMs": 42,
+        "pssKiB": 135274
+      },
+      {
+        "elapsedMs": 15076,
+        "pssKiB": 138503
+      },
+      {
+        "elapsedMs": 30048,
+        "pssKiB": 138304
+      },
+      {
+        "elapsedMs": 45135,
+        "pssKiB": 138350
+      },
+      {
+        "elapsedMs": 60109,
+        "pssKiB": 138248
+      },
+      {
+        "elapsedMs": 75108,
+        "pssKiB": 138170
+      },
+      {
+        "elapsedMs": 90161,
+        "pssKiB": 137824
+      },
+      {
+        "elapsedMs": 105177,
+        "pssKiB": 137839
+      },
+      {
+        "elapsedMs": 120099,
+        "pssKiB": 137865
+      },
+      {
+        "elapsedMs": 135111,
+        "pssKiB": 137901
+      },
+      {
+        "elapsedMs": 150162,
+        "pssKiB": 137909
+      },
+      {
+        "elapsedMs": 165076,
+        "pssKiB": 137931
+      },
+      {
+        "elapsedMs": 180065,
+        "pssKiB": 137991
+      },
+      {
+        "elapsedMs": 195054,
+        "pssKiB": 138061
+      },
+      {
+        "elapsedMs": 210087,
+        "pssKiB": 138113
+      },
+      {
+        "elapsedMs": 225067,
+        "pssKiB": 138155
+      },
+      {
+        "elapsedMs": 240053,
+        "pssKiB": 138177
+      },
+      {
+        "elapsedMs": 255053,
+        "pssKiB": 138193
+      },
+      {
+        "elapsedMs": 270093,
+        "pssKiB": 138199
+      },
+      {
+        "elapsedMs": 285049,
+        "pssKiB": 138183
+      },
+      {
+        "elapsedMs": 300056,
+        "pssKiB": 138193
+      },
+      {
+        "elapsedMs": 315140,
+        "pssKiB": 138213
+      },
+      {
+        "elapsedMs": 330248,
+        "pssKiB": 138233
+      },
+      {
+        "elapsedMs": 345342,
+        "pssKiB": 138237
+      },
+      {
+        "elapsedMs": 360312,
+        "pssKiB": 147314
+      },
+      {
+        "elapsedMs": 375360,
+        "pssKiB": 145965
+      },
+      {
+        "elapsedMs": 390157,
+        "pssKiB": 146637
+      },
+      {
+        "elapsedMs": 405064,
+        "pssKiB": 146669
+      },
+      {
+        "elapsedMs": 420042,
+        "pssKiB": 146765
+      },
+      {
+        "elapsedMs": 435043,
+        "pssKiB": 146773
+      },
+      {
+        "elapsedMs": 450042,
+        "pssKiB": 146785
+      },
+      {
+        "elapsedMs": 465041,
+        "pssKiB": 146796
+      },
+      {
+        "elapsedMs": 480076,
+        "pssKiB": 146804
+      },
+      {
+        "elapsedMs": 495048,
+        "pssKiB": 146836
+      },
+      {
+        "elapsedMs": 510052,
+        "pssKiB": 146840
+      },
+      {
+        "elapsedMs": 525037,
+        "pssKiB": 146401
+      },
+      {
+        "elapsedMs": 540042,
+        "pssKiB": 146390
+      },
+      {
+        "elapsedMs": 555054,
+        "pssKiB": 146382
+      },
+      {
+        "elapsedMs": 570037,
+        "pssKiB": 146410
+      },
+      {
+        "elapsedMs": 585041,
+        "pssKiB": 146442
+      },
+      {
+        "elapsedMs": 600037,
+        "pssKiB": 146442
+      }
+    ],
+    "exit": {
+      "id": "bench-normal-0",
+      "episode": 1,
+      "positionMs": 600400,
+      "durationMs": 720000,
+      "error": false
+    }
+  }
+}

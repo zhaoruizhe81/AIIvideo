@@ -27,6 +27,10 @@ node ../../skill/aiivideo-source/examples/check.js   # 用合成数据验证脚�
 - **本地数据**的 Room 和桥接测试使用 Robolectric，首次执行需联网获取 Android 测试依赖。覆盖升级时核对旧片单迁移、切源隔离、逐集续播和备份合并。
 - **Spider 离线回归**使用[教学示例](../../skill/aiivideo-source/examples/)。具体站点的脚本、配置和回放样本独立维护，Android 编译和单测不读取外部资料。另有站点工作区时按[验收与排错](../../skill/aiivideo-source/references/verify.md)核对实际断言数。
 
+## 启动与播放基准
+
+[性能基准](../../docs/性能基准.md)列出测试环境、设备覆盖、采集命令和每轮数据。直接运行 `node scripts/benchmark-summary.js` 可离线复算仓库中的结果，无需连接设备。实测使用空白模拟器、debug 包和本机合成 MP4，单独记录冷启动、普通与限速起播、连续上滑、持续播放。与下方页面切换回归分开运行。
+
 ## Android 页面切换性能回归
 
 使用同一台未配置源、停在首页的 ARM64 测试模拟器。建议以 `-read-only -no-snapshot -gpu host` 启动，保持分辨率、动画倍率和宿主负载一致。安装 debug 包，打开系统动画，确保 `adb` 在 PATH 中，使用带全局 WebSocket 的 Node.js 22.4 或更新版。脚本会重启应用、重置应用帧统计、占用并释放指定转发端口。测试片单只在当前 WebView 内存中生成。

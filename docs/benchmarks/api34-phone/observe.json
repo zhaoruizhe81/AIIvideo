@@ -1,0 +1,54 @@
+{
+  "scenario": "observe",
+  "n": 3,
+  "environment": {
+    "android": "14",
+    "api": "34",
+    "model": "sdk_gphone64_arm64",
+    "abi": "arm64-v8a",
+    "size": "1080x2400",
+    "density": "440",
+    "cores": 4,
+    "ramKiB": 2537912,
+    "apkSha256": "568c967edc291e2e4336f43c2117ee2b21ae7ec33c9af543165f844806987c07",
+    "webview": "113.0.5672.136"
+  },
+  "runs": [
+    {
+      "profile": "slow",
+      "outputMs": 4431,
+      "success": true,
+      "exit": {
+        "id": "bench-slow-1",
+        "episode": 1,
+        "positionMs": 5161,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4434,
+      "success": true,
+      "exit": {
+        "id": "bench-slow-2",
+        "episode": 1,
+        "positionMs": 5150,
+        "durationMs": 720000,
+        "error": false
+      }
+    },
+    {
+      "profile": "slow",
+      "outputMs": 4481,
+      "success": true,
+      "exit": {
+        "id": "bench-slow-3",
+        "episode": 1,
+        "positionMs": 5165,
+        "durationMs": 720000,
+        "error": false
+      }
+    }
+  ]
+}

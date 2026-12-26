@@ -1,0 +1,113 @@
+{
+  "scenario": "swipe",
+  "n": 20,
+  "environment": {
+    "android": "14",
+    "api": "34",
+    "model": "sdk_gphone64_arm64",
+    "abi": "arm64-v8a",
+    "size": "1080x2400",
+    "density": "440",
+    "cores": 4,
+    "ramKiB": 2537912,
+    "apkSha256": "568c967edc291e2e4336f43c2117ee2b21ae7ec33c9af543165f844806987c07",
+    "webview": "113.0.5672.136"
+  },
+  "swipe": {
+    "beforeKiB": 93950,
+    "samples": [
+      {
+        "swipes": 0,
+        "pssKiB": 166616
+      },
+      {
+        "swipes": 1,
+        "pssKiB": 167281
+      },
+      {
+        "swipes": 2,
+        "pssKiB": 167125
+      },
+      {
+        "swipes": 3,
+        "pssKiB": 167303
+      },
+      {
+        "swipes": 4,
+        "pssKiB": 167405
+      },
+      {
+        "swipes": 5,
+        "pssKiB": 167569
+      },
+      {
+        "swipes": 6,
+        "pssKiB": 167565
+      },
+      {
+        "swipes": 7,
+        "pssKiB": 167610
+      },
+      {
+        "swipes": 8,
+        "pssKiB": 167562
+      },
+      {
+        "swipes": 9,
+        "pssKiB": 168177
+      },
+      {
+        "swipes": 10,
+        "pssKiB": 167853
+      },
+      {
+        "swipes": 11,
+        "pssKiB": 168113
+      },
+      {
+        "swipes": 12,
+        "pssKiB": 167926
+      },
+      {
+        "swipes": 13,
+        "pssKiB": 168348
+      },
+      {
+        "swipes": 14,
+        "pssKiB": 168019
+      },
+      {
+        "swipes": 15,
+        "pssKiB": 168197
+      },
+      {
+        "swipes": 16,
+        "pssKiB": 168217
+      },
+      {
+        "swipes": 17,
+        "pssKiB": 168150
+      },
+      {
+        "swipes": 18,
+        "pssKiB": 168029
+      },
+      {
+        "swipes": 19,
+        "pssKiB": 168502
+      },
+      {
+        "swipes": 20,
+        "pssKiB": 168334
+      }
+    ],
+    "exit": {
+      "id": "bench-normal-0",
+      "episode": 17,
+      "positionMs": 1902,
+      "durationMs": 720000,
+      "error": false
+    },
+    "after5sKiB": 125231
+  }
+}
