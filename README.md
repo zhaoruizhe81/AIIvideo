@@ -126,7 +126,6 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 | --- | --- |
 | 编写第一个源 | [站点配置参考](docs/站点配置参考.md) · [Spider 接入规范](docs/spider-接入规范.md) · [离线教学示例](skill/aiivideo-source/examples/) |
 | 打包、分享或维护多个源 | [源文件与二维码](docs/源文件格式.md) · [源市场清单](docs/源市场清单.md) · [项目内制源 Skill](skill/aiivideo-source/SKILL.md) |
-| 运行官网、上传源或提供市场订阅 | [官网与资源库](website/README.md) |
 | 本地构建与调试 | [Android 工程](work/android/README.md) · [模块划分](docs/模块划分.md) · [真机 WebView 调试](docs/真机WebView调试.md) |
 | 排查网络或发布新版 | [出站请求](docs/出站请求的两条通道.md) · [维护与发版](docs/开发说明.md) · [文档索引](docs/README.md) |
 | 重新剪辑《光迹》 | [Remotion 工程与渲染步骤](work/promo/README.md) · [原创配乐乐谱](work/promo/music/score.yaml) |
@@ -135,4 +134,6 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 ## 许可与致谢
 
-源码以 [GPL-3.0](LICENSE) 许可发布。项目由已有 Android 应用改造而来，早期以补丁集维护，自 2026 年 10 月 17 日起使用独立的 Gradle 工程。由用户自行添加内容源的设计借鉴了 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC)。
+本仓库的源码以 [GPL-3.0](LICENSE) 许可发布。官网与资源库服务单独维护，后续源码不再随本仓库发布。
+
+项目由已有 Android 应用改造而来，早期以补丁集维护，自 2026 年 10 月 17 日起使用独立的 Gradle 工程。由用户自行添加内容源的设计借鉴了 [TVBox](https://github.com/o0HalfLife0o/TVBoxOSC)。
