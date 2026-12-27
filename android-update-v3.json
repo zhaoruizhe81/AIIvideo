@@ -1,14 +1,14 @@
 {
-  "versionName": "3.0.1",
-  "tag": "v3.0.1",
-  "versionCode": 30001,
-  "apk": "AIIvideo-v3.0.1-release.apk",
+  "versionName": "3.0.2",
+  "tag": "v3.0.2",
+  "versionCode": 30002,
+  "apk": "AIIvideo-v3.0.2-release.apk",
   "urls": [
-    "https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.1/AIIvideo-v3.0.1-release.apk",
-    "https://gh-proxy.com/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.1/AIIvideo-v3.0.1-release.apk",
-    "https://gh.dpik.top/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.1/AIIvideo-v3.0.1-release.apk"
+    "https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.2/AIIvideo-v3.0.2-release.apk",
+    "https://gh-proxy.com/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.2/AIIvideo-v3.0.2-release.apk",
+    "https://gh.dpik.top/https://github.com/zhaoruizhe81/AIIvideo/releases/download/v3.0.2/AIIvideo-v3.0.2-release.apk"
   ],
-  "sha256": "d6ad8d73ba151c16ff17bbe0e2aff826f6dc4d2548c2468c3679e486d3b9b501",
-  "size": 27999587,
-  "notes": "修复设置系统代理后播放器可能连不上本机中继的问题，外部请求仍使用系统网络设置。\n\n优先加载你点选的影片详情，减少弱网下的排队和重复请求。优化切换网络后的域名解析，播放地址解析限时 15 秒，代理与网关错误提示更明确。\n\n更新导入源和首次加载片库的等待界面，支持收起进度提示。"
+  "sha256": "55a64691207c0dc948d3218e37bf40c6f4f8ed20748e2bfa03cda141d7430ea9",
+  "size": 28009131,
+  "notes": "新增离线下载。在影片详情页选择要下载的剧集，默认仅通过 Wi-Fi 下载。断网后可在「我的 → 我的下载」播放和续播。支持 MP4 和非加密 HLS 点播。\n\n修复连播时完播状态串集和退到后台后意外起播的问题。使用同一 Spider 的不同片库分别保存记录。\n\n优化分类预加载和返回手势，更新包下载失败时自动尝试其他镜像。"
 }
