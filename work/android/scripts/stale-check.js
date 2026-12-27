@@ -15,7 +15,7 @@ function fixture() {
   const ids = Array.from({length:46}, (_, i) => `c${i}`);
   const state = {route:'home', tab:'home', sub:{demo:22}};
   const w = vm.createContext({state, routeToken:0, categoryObserver:null, listingObserver:null,
-    warming:false, warmupTimer:0, clearTimeout:noop, bannerChanging:false, detailCard:null, detailInflight:new Map(),
+    clearTimeout:noop, detailCard:null, detailInflight:new Map(),
     HG_SOURCE_KEY:'A', HG_CACHE_SCOPE:'A', HGCardTransition:{capture:() => null},
     document:{hidden:false, addEventListener:noop, getElementById:() => null, querySelectorAll:() => []},
     content:{firstElementChild:{}, querySelector:() => null}, scroll:{scrollTop:0},
@@ -34,7 +34,8 @@ function fixture() {
       return new Promise((resolve,reject) => calls.push({action,args,priority,resolve,reject}));
     }});
   w.window = w;
-  for (const file of ['feed-player.js','app-cache.js','app-catalog.js','app-nav.js','app-detail.js']) {
+  for (const file of ['feed-episodes.js','feed-session.js','feed-player.js','app-cache.js','app-reconcile.js',
+    'app-preload.js','app-banner.js','app-catalog.js','app-nav.js','app-detail.js']) {
     vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'), w, {filename:file});
   }
   Object.assign(w, {stopBannerAuto:noop, reconcileCards:noop, refreshMissingImages:noop,
@@ -158,7 +159,6 @@ async function warmup() {
     const expected = {正常:['c23','c21'],首项:['c1'],后台:[],暂停:[],已有缓存:['c21']};
     assert.deepEqual(calls,expected[mode] || ['c23'],mode);
     if (mode === '切页') assert.equal(w.readCache('category:c23:1'),null);
-    assert.equal(w.warming,false);
   }
 }
 

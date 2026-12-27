@@ -317,6 +317,7 @@ public final class MainActivity extends Activity {
             evaluateScript("window.hgResume && window.hgResume()");
         }
         installer.onResume();
+        OfflineStore.recover(this);
     }
 
     @Override
@@ -524,22 +525,18 @@ public final class MainActivity extends Activity {
         sourceFiles.close();
         requests.shutdownNow();
         this.reports.shutdownNow();
-        // 站点侧那个隐藏 WebView（见 SiteFetchWebView）。它挂在 decor 上，
-        // 不销毁的话渲染进程会一直留着，定时器和视频缓冲都不退。
-        SiteFetchWebView.shutdown();
-        // spider 宿主同理：留着渲染进程的话，页面里的定时器和 spider 的
-        // 半截 Promise 都不会退。宿主在 :spider 进程里（SpiderService），
-        // 这里解绑 + 停服务，进程随之回收。
-        SpiderClient.shutdown();
+        // 重建时新界面可能已经接管全局服务。先撤销旧宿主，再释放属于它的视图。
+        if (host == this) {
+            host = null;
+            SpiderClient.shutdown();
+        }
+        SiteFetchWebView.shutdown(this);
         WebView webView = this.webView;
         if (webView != null) {
             root.removeView(webView);
             webView.removeJavascriptInterface("AndroidHost");
             webView.destroy();
             this.webView = null;
-        }
-        if (host == this) {
-            host = null;
         }
         super.onDestroy();
     }

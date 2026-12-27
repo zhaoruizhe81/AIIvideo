@@ -13,7 +13,11 @@ import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -86,68 +90,58 @@ public final class UpdateMirror {
         return e.getClass().getSimpleName() + (message == null ? "" : (": " + message));
     }
 
-    /**
-     * 并发下载前 256KB，返回**真实下载最快**的那条。全部失败返回第一个
-     * （让下载端给出真实错误）。
-     *
-     * 为什么不用 HEAD 探速：GitHub 的 release asset 在边缘节点回 302 很快，
-     * HEAD 一测全是 30ms，但真正的下行被限得厉害（实测 52KB/s，60MB 要下
-     * 二十分钟）；gh 镜像反过来 —— TTFB 慢一点，带宽却够。只探头会把最慢的
-     * 那条选出来，所以这里直接拉一段数据来计时。
-     */
     private static final int PROBE_BYTES = 262144;
 
-    public static String pick(String urlsJson) {
-        final List<String> urls = parse(urlsJson);
-        if (urls.isEmpty()) return "";
-        if (urls.size() == 1) return urls.get(0);
+    interface Opener {
+        HttpURLConnection open(String url, int timeoutSeconds, String range) throws Exception;
+    }
 
+    // 只比较读满同样字节数的耗时，避免把快速返回的短错误页当成最快镜像。
+    private static long probe(String url, int bytes, Opener opener) throws Exception {
+        long started = System.nanoTime();
+        HttpURLConnection conn = opener.open(url, 6, "bytes=0-" + (bytes - 1));
+        if (conn == null) throw new IOException("连不上测速地址");
+        try {
+            int code = conn.getResponseCode();
+            if (code != 200 && code != 206) throw new IOException("HTTP " + code);
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[8192];
+                int left = bytes;
+                while (left > 0) {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    int read = in.read(buf, 0, Math.min(left, buf.length));
+                    if (read <= 0) throw new IOException("测速样本不足");
+                    left -= read;
+                }
+                return System.nanoTime() - started;
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** 只测一轮。不支持 Range 或超时的地址按原顺序留作最后的整包重试。 */
+    static List<String> pick(String urlsJson, long size, Opener opener) throws InterruptedException {
+        List<String> urls = new ArrayList<>(new LinkedHashSet<>(parse(urlsJson)));
+        if (urls.size() < 2) return urls;
+        int bytes = (int) Math.min(size, PROBE_BYTES);
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, urls.size()));
         try {
-            List<Future<Long>> probes = new ArrayList<Future<Long>>();
+            List<Callable<Long>> tasks = new ArrayList<>();
+            for (String url : urls) tasks.add(() -> probe(url, bytes, opener));
+            List<Future<Long>> probes = pool.invokeAll(tasks, 6, TimeUnit.SECONDS);
+            Map<String, Long> times = new HashMap<>();
             for (int i = 0; i < urls.size(); i++) {
-                final String url = urls.get(i);
-                probes.add(pool.submit(new Callable<Long>() {
-                    @Override public Long call() {
-                        long started = System.currentTimeMillis();
-                        HttpURLConnection conn = null;
-                        try {
-                            conn = open(url, 8, "bytes=0-" + (PROBE_BYTES - 1));
-                            if (conn == null) return Long.MAX_VALUE;
-                            int code = conn.getResponseCode();
-                            // 200 是服务器不支持 Range（那就照读），206 是正常分段。
-                            if (code != 200 && code != 206) return Long.MAX_VALUE;
-                            InputStream in = conn.getInputStream();
-                            byte[] buf = new byte[8192];
-                            int total = 0;
-                            int read;
-                            while (total < PROBE_BYTES) {
-                                read = in.read(buf);
-                                if (read <= 0) break;
-                                total += read;
-                            }
-                            if (total <= 0) return Long.MAX_VALUE;
-                            return System.currentTimeMillis() - started;
-                        } catch (Throwable e) {
-                            // 测速失败是常态（挂掉的镜像排到最后），但一个都不留痕的话，
-                            // 「四条全挂、永远选中第一条」这类故障没人能对账。
-                            Log.d("AIIvideo", "[update] 测速失败 " + url + "：" + brief(e));
-                            return Long.MAX_VALUE;
-                        } finally {
-                            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
-                        }
-                    }
-                }));
-            }
-            long best = Long.MAX_VALUE;
-            String bestUrl = urls.get(0);
-            for (int i = 0; i < probes.size(); i++) {
+                Future<Long> result = probes.get(i);
+                if (result.isCancelled()) continue;
                 try {
-                    long cost = probes.get(i).get(6, TimeUnit.SECONDS).longValue();
-                    if (cost < best) { best = cost; bestUrl = urls.get(i); }
-                } catch (Throwable ignored) {}
+                    times.put(urls.get(i), result.get());
+                } catch (java.util.concurrent.ExecutionException error) {
+                    Log.d("AIIvideo", "[update] 测速失败：" + brief(error.getCause()));
+                }
             }
-            return bestUrl;
+            urls.sort(Comparator.comparingLong(url -> times.getOrDefault(url, Long.MAX_VALUE)));
+            return urls;
         } finally {
             pool.shutdownNow();
         }
@@ -204,18 +198,33 @@ public final class UpdateMirror {
         }
     }
 
-    public static File download(String url, File dest, Object sink, String digest)
-            throws Exception {
-        HttpURLConnection conn = open(url, 30, null);
-        if (conn == null) throw new IOException("连不上下载地址");
-        try {
-            int code = conn.getResponseCode();
-            if (code != 200 && code != 206) throw new IOException("HTTP " + code);
-            return copyVerified(conn.getInputStream(), conn.getContentLengthLong(), dest,
-                    pct -> emit(sink, pct), digest);
-        } finally {
-            conn.disconnect();
+    static File download(UpdateManager.Candidate target, File dest, UpdateManager.Progress sink,
+                         Opener opener) throws Exception {
+        if (dest.exists() && !dest.delete()) throw new IOException("旧安装包清理失败");
+        Exception failure = null;
+        for (String url : pick(target.mirrors, target.size, opener)) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (failure != null) sink.onPercent(0);
+            HttpURLConnection conn = null;
+            try {
+                conn = opener.open(url, 30, null);
+                if (conn == null) throw new IOException("连不上下载地址");
+                int code = conn.getResponseCode();
+                if (code != 200 && code != 206) throw new IOException("HTTP " + code);
+                long length = conn.getContentLengthLong();
+                if (length >= 0 && length != target.size) throw new IOException("安装包长度与清单不符");
+                return copyVerified(conn.getInputStream(), target.size, dest, sink, target.digest);
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
+            } catch (Exception error) {
+                failure = error;
+                Log.d("AIIvideo", "[update] 镜像下载失败：" + brief(error));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
         }
+        if (failure != null) throw failure;
+        throw new IOException("没有可用的下载地址");
     }
 
     static File copyVerified(InputStream source, long total, File dest, UpdateManager.Progress sink,
@@ -225,21 +234,23 @@ public final class UpdateMirror {
             byte[] buf = new byte[65536];
             long done = 0;
             int lastPct = -1;
-            int read;
-            while ((read = in.read(buf)) > 0) {
+            while (done < total) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                int read = in.read(buf, 0, (int) Math.min(buf.length, total - done));
+                if (read <= 0) throw new IOException("下载包被截断");
                 out.write(buf, 0, read);
                 md.update(buf, 0, read);
                 done += read;
-                if (total > 0) {
-                    int pct = (int) Math.min(99, done * 100 / total);
-                    if (pct != lastPct) {
-                        lastPct = pct;
-                        sink.onPercent(pct);
-                    }
+                int pct = (int) Math.min(99, done * 100.0 / total);
+                if (pct != lastPct) {
+                    lastPct = pct;
+                    sink.onPercent(pct);
                 }
             }
-        } catch (IOException failure) {
-            dest.delete();
+            // 即使没有 Content-Length，也只多看一个字节，绝不写入超限内容。
+            if (total <= 0 || in.read() != -1) throw new IOException("下载包超过清单大小");
+        } catch (Exception failure) {
+            deletePartial(dest);
             throw failure;
         }
         StringBuilder hex = new StringBuilder("sha256:");
@@ -249,24 +260,16 @@ public final class UpdateMirror {
         if (digest == null || !MessageDigest.isEqual(
                 digest.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8),
                 hex.toString().getBytes(StandardCharsets.UTF_8))) {
-            dest.delete();
-            throw new IOException("下载包的 sha256 不对，可能被截断了");
+            deletePartial(dest);
+            throw new IOException("下载包的 SHA-256 与清单不符");
         }
         sink.onPercent(100);
         return dest;
     }
 
-    private static void emit(Object sink, int pct) {
-        if (sink == null) return;
-        try {
-            if (sink instanceof UpdateManager.Progress) {
-                ((UpdateManager.Progress) sink).onPercent(pct);
-                return;
-            }
-            java.lang.reflect.Method method = sink.getClass().getMethod("onPercent", int.class);
-            method.invoke(sink, Integer.valueOf(pct));
-        } catch (Exception error) {
-            Log.d("AIIvideo", "[update] 进度通知失败：" + brief(error));
+    private static void deletePartial(File dest) {
+        if (dest.exists() && !dest.delete()) {
+            Log.d("AIIvideo", "[update] 残包删除失败：" + dest.getName());
         }
     }
 

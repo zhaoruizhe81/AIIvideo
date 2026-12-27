@@ -22,19 +22,19 @@ import org.junit.Test;
  */
 public class VlcEpisodeResolutionTest {
     @Test public void proxyRejectionStopsPollingAndNeverBecomesAUrl() {
-        VlcPlayerActivity.EpisodeResolution failure = VlcPlayerActivity.parseEpisodeResolution("{\"error\":\"proxy\"}");
+        VlcPageBridge.EpisodeResolution failure = VlcPageBridge.parseEpisodeResolution("{\"error\":\"proxy\"}");
         assertNotNull(failure);
         assertEquals("", failure.url);
-        assertEquals("系统代理连接失败，请检查代理设置后重试。", VlcPlayerActivity.resolutionError(2, failure));
+        assertEquals("系统代理连接失败，请检查代理设置后重试。", VlcPageBridge.resolutionError(2, failure));
     }
 
     @Test public void 单集主线失败后按序换线且全部失败不回绕() throws Exception {
         JSONObject payload = new JSONObject("{\"eps\":[7],\"url\":\"https://cdn/main\",\"alts\":["
                 + "\"https://cdn/main\",null,\"ftp://bad\",\"http:///bad\",\"https://cdn/a\","
                 + "\"https://cdn/a\",\"https://cdn/b\",\"https://cdn/c\",\"https://cdn/d\",\"https://cdn/e\"]}");
-        assertEquals(VlcPlayerActivity.SHAPE_SINGLE, VlcPlayerActivity.classifyShape(payload));
+        assertEquals(VlcPlaylist.SHAPE_SINGLE, VlcPlaylist.classifyShape(payload));
         VlcSession session = new VlcSession();
-        VlcPlayerActivity.seedEpisode(session, 0, payload);
+        VlcPageBridge.seedEpisode(session, 0, payload);
         assertEquals("https://cdn/main", session.urlOf(0));
         for (String line : new String[]{"a", "b", "c", "d"}) {
             assertEquals("https://cdn/" + line, session.failOver(0));
@@ -46,29 +46,29 @@ public class VlcEpisodeResolutionTest {
     @Test public void 单集替换多集不沿用旧备选也不启用过期表() throws Exception {
         VlcSession session = new VlcSession();
         JSONObject payload = new JSONObject("{\"url\":\"https://cdn/old\",\"alts\":[\"https://cdn/alt\"]}");
-        VlcPlayerActivity.seedEpisode(session, 3, payload);
+        VlcPageBridge.seedEpisode(session, 3, payload);
         assertEquals("https://cdn/old", session.urlOf(3));
         session.reset();
         payload.put("at", System.currentTimeMillis() - VlcSession.URL_TTL_MS);
-        VlcPlayerActivity.seedEpisode(session, 0, payload);
+        VlcPageBridge.seedEpisode(session, 0, payload);
         assertNull(session.failOver(0));
         assertNull(session.failOver(3));
     }
 
     @Test public void 单集换线早期时钟不覆盖续播点且允许用户回退() {
         long start = 63_000;
-        long saved = VlcPlayerActivity.singlePosition(start, start, 220);
+        long saved = VlcProgress.singlePosition(start, start, 220);
         assertEquals(start, saved);
-        assertEquals(start, VlcPlayerActivity.singlePosition(start, saved, -1));
-        saved = VlcPlayerActivity.singlePosition(0, saved, 81_200);
-        assertEquals(81_200, VlcPlayerActivity.singlePosition(0, saved, 0));
-        assertEquals(81_200, VlcPlayerActivity.singlePosition(saved, saved, 100));
-        assertEquals(12_000, VlcPlayerActivity.singlePosition(0, saved, 12_000));
+        assertEquals(start, VlcProgress.singlePosition(start, saved, -1));
+        saved = VlcProgress.singlePosition(0, saved, 81_200);
+        assertEquals(81_200, VlcProgress.singlePosition(0, saved, 0));
+        assertEquals(81_200, VlcProgress.singlePosition(saved, saved, 100));
+        assertEquals(12_000, VlcProgress.singlePosition(0, saved, 12_000));
     }
 
     /** 新契约：对象解析出主地址与备选列表（非字符串/非 http(s)/主地址自身都被剔除）。 */
     @Test public void 解析对象结果并剔除主地址与无效备选() {
-        VlcPlayerActivity.EpisodeResolution r = VlcPlayerActivity.parseEpisodeResolution(
+        VlcPageBridge.EpisodeResolution r = VlcPageBridge.parseEpisodeResolution(
                 "{\"url\":\"https://cdn/ep2-main.m3u8\",\"alts\":["
                         + "\"https://cdn/ep2-main.m3u8\","
                         + "\"ftp://cdn/bad.m3u8\","
@@ -84,18 +84,18 @@ public class VlcEpisodeResolutionTest {
 
     /** 旧契约：裸 http(s) URL 字符串照样可用，备选为空表。 */
     @Test public void 兼容旧URL字符串() {
-        VlcPlayerActivity.EpisodeResolution r = VlcPlayerActivity.parseEpisodeResolution("https://cdn/legacy.m3u8");
+        VlcPageBridge.EpisodeResolution r = VlcPageBridge.parseEpisodeResolution("https://cdn/legacy.m3u8");
         assertNotNull(r);
         assertEquals("https://cdn/legacy.m3u8", r.url);
         assertArrayEquals(new String[0], r.alts);
-        assertNotNull(VlcPlayerActivity.parseEpisodeResolution("http://cdn/legacy.m3u8"));
+        assertNotNull(VlcPageBridge.parseEpisodeResolution("http://cdn/legacy.m3u8"));
     }
 
     /** 防御：JSON 字符串字面量包着的对象也能解开。 */
     @Test public void 解析带引号的对象文本() {
         String inner = "{\"url\":\"https://cdn/a.m3u8\",\"alts\":[\"https://cdn/b.m3u8\"]}";
-        VlcPlayerActivity.EpisodeResolution r =
-                VlcPlayerActivity.parseEpisodeResolution(org.json.JSONObject.quote(inner));
+        VlcPageBridge.EpisodeResolution r =
+                VlcPageBridge.parseEpisodeResolution(org.json.JSONObject.quote(inner));
         assertNotNull(r);
         assertEquals("https://cdn/a.m3u8", r.url);
         assertArrayEquals(new String[] {"https://cdn/b.m3u8"}, r.alts);
@@ -103,15 +103,15 @@ public class VlcEpisodeResolutionTest {
 
     /** 空串、空白、坏 JSON、非字符串/非 http(s) 地址都返回 null，让调用方继续轮询。 */
     @Test public void 无效结果返回null() {
-        assertNull(VlcPlayerActivity.parseEpisodeResolution(null));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution(""));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("   "));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("not-json"));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("ftp://cdn/nope.m3u8"));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("{\"url\":\"\",\"alts\":[\"https://cdn/a\"]}"));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("{\"url\":123}"));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("{\"url\":[\"https://cdn/a\"]}"));
-        assertNull(VlcPlayerActivity.parseEpisodeResolution("{bad json"));
+        assertNull(VlcPageBridge.parseEpisodeResolution(null));
+        assertNull(VlcPageBridge.parseEpisodeResolution(""));
+        assertNull(VlcPageBridge.parseEpisodeResolution("   "));
+        assertNull(VlcPageBridge.parseEpisodeResolution("not-json"));
+        assertNull(VlcPageBridge.parseEpisodeResolution("ftp://cdn/nope.m3u8"));
+        assertNull(VlcPageBridge.parseEpisodeResolution("{\"url\":\"\",\"alts\":[\"https://cdn/a\"]}"));
+        assertNull(VlcPageBridge.parseEpisodeResolution("{\"url\":123}"));
+        assertNull(VlcPageBridge.parseEpisodeResolution("{\"url\":[\"https://cdn/a\"]}"));
+        assertNull(VlcPageBridge.parseEpisodeResolution("{bad json"));
     }
 
     /** 非首集没有 payload 备选时，解析回来的备选必须生效（本次 bug 的核心）。 */
@@ -140,7 +140,7 @@ public class VlcEpisodeResolutionTest {
     @Test public void 第二集换线链路可复现() {
         VlcSession session = new VlcSession();
         int pos = 1;
-        VlcPlayerActivity.EpisodeResolution r = VlcPlayerActivity.parseEpisodeResolution(
+        VlcPageBridge.EpisodeResolution r = VlcPageBridge.parseEpisodeResolution(
                 "{\"url\":\"https://cdn/ep2-main\",\"alts\":[\"https://cdn/ep2-a1\"]}");
         assertNotNull(r);
         session.accept(pos, r.url, r.alts, r.at);
@@ -153,9 +153,9 @@ public class VlcEpisodeResolutionTest {
     @Test public void 拒绝空主机与非法端口() {
         for (String bad : new String[]{"https://", "http:///abc", "https://?q=a", "http://:8888/x",
                 "https://a:99999/b", "http://a b/c", "http://\\a"}) {
-            assertNull(bad, VlcPlayerActivity.parseEpisodeResolution(bad));
+            assertNull(bad, VlcPageBridge.parseEpisodeResolution(bad));
         }
-        assertNotNull(VlcPlayerActivity.parseEpisodeResolution("https://[::1]:443/a?b=1"));
+        assertNotNull(VlcPageBridge.parseEpisodeResolution("https://[::1]:443/a?b=1"));
     }
 
     @Test public void 换线保留进度且刷新不能重复尝试坏线路() {

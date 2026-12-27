@@ -282,14 +282,22 @@ final class PlayerControl {
      * 拉起内置播放器（libVLC）。
      *
      * payload 是一份 JSON：{url, id, episode, title, cover, source, start, referer,
-     * ua, decode, cache, rate}。字段全部可选，缺的按默认值走 —— 页面那边写这份
-     * payload 的地方就一处（feed-player.js 的 nativePayload()）。
+     * ua, decode, cache, rate}。单集和剧内列表可传 HTTP(S) 地址或下载编号。
      *
      * 返回里带一个 fallback 标记：这台设备上没有内置播放器（32 位包没打进 so，
      * 或者装的是精简过的包）时，页面要能退回网页播放器而不是什么都不发生。
      */
     static JSONObject nativePlayer(Context context, String raw, JSONObject out) throws Exception {
         if (raw == null || raw.length() == 0) return UserSource.fail(out, "内置播放器没有收到参数");
+        JSONObject config = new JSONObject(raw);
+        String url = config.optString("url", "");
+        // 跨片列表按页取址，只有包含有效视频 ID 的列表可省略首条地址。
+        if (OfflinePlayback.isUrl(url)) {
+            if (OfflinePlayback.media(context, url) == null) return UserSource.fail(out, OfflinePlayback.MISSING);
+        } else if (!VlcPageBridge.isHttpUrl(url)
+                && !(url.isEmpty() && VlcPlaylist.classifyShape(config) == VlcPlaylist.SHAPE_FEED_LIST)) {
+            return UserSource.fail(out, "没有有效的播放地址");
+        }
         if (!VlcPlayerActivity.available(context)) {
             out.put("ok", false);
             out.put("fallback", true);
@@ -297,14 +305,6 @@ final class PlayerControl {
                     + " 的 so），可以继续用网页播放器");
             return out;
         }
-        JSONObject config = new JSONObject(raw);
-        String url = config.optString("url", "");
-        // 刷视频（FEED_LIST）形态首条可以不带 url（H-1：地址由原生 __hgNativeEpisode(id,1)
-        // 现取），所以 url 必填校验要放行非空 feedList。真正的空列表保护在
-        // VlcPlayerActivity.readPayloadShape：feedList 过滤后为空会退回单集。
-        org.json.JSONArray feedList = config.optJSONArray("feedList");
-        boolean hasFeedList = feedList != null && feedList.length() > 0;
-        if (!hasFeedList && !VlcPlayerActivity.isHttpUrl(url)) return UserSource.fail(out, "没有有效的播放地址");
         VlcPlayerActivity.start(context, config);
         out.put("ok", true);
         return out;
@@ -312,6 +312,9 @@ final class PlayerControl {
     /** 内置播放器退出时写下的那一次现场。读到就清，避免同一条记录被算两次。 */
     static JSONObject lastNativeSession(Context context, JSONObject out) throws Exception {
         JSONObject record = VlcPlayerActivity.takeLastSession(context);
+        // 下载进度独立保存。来源缺失时避免页面把这条历史归到当前源。
+        if (record != null && OfflinePlayback.isUrl(record.optString("url"))
+                && LibraryData.sourceOf(record, "").isEmpty()) record = null;
         out.put("ok", true);
         out.put("session", record == null ? JSONObject.NULL : record);
         return out;

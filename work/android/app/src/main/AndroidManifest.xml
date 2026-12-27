@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
@@ -54,6 +57,8 @@
             android:launchMode="singleTask"
             android:screenOrientation="user"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"/>
+
+        <service android:name=".OfflineService" android:exported="false" android:foregroundServiceType="dataSync"/>
 
         <!-- spider 宿主，独立进程。Android WebView 全 app 共享渲染主线程，
              spider 抓取解析会把主页面的动画/滚动冻住 —— 进程隔离是根治

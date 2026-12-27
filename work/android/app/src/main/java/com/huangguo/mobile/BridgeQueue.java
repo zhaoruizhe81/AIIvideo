@@ -40,7 +40,12 @@ final class BridgeQueue {
             case "cached":
             case "clear-content-cache":
             case "library":
+            case "offline-list":
+            case "offline-add":
+            case "offline-action":
             case "library-delete":
+            case "library-legacy":
+            case "library-claim":
             case "episode-progress":
             case "export-data":
             case "import-data":

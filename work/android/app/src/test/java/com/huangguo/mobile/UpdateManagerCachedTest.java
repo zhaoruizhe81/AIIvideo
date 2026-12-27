@@ -49,13 +49,17 @@ public class UpdateManagerCachedTest {
     }
 
     @Test public void 下载期间可回放且重复下载立即报忙异常后释放() throws Exception {
-        for (String method : new String[]{"cached", "isDownloading"}) {
+        for (String method : new String[]{"cached", "isDownloading", "downloadStatus"}) {
             assertFalse(Modifier.isSynchronized(UpdateManager.class.getDeclaredMethod(method).getModifiers()));
         }
         assertFalse(Modifier.isSynchronized(UpdateManager.class.getDeclaredMethod("download",
                 UpdateManager.Progress.class).getModifiers()));
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
-        FutureTask<File> active = new FutureTask<>(() -> UpdateManager.exclusiveDownload(() -> {
+        UpdateManager.Candidate target = UpdateManager.parseCandidate(validManifest(10025, "1.0.25"));
+        UpdateManager.Candidate newer = UpdateManager.parseCandidate(validManifest(10026, "1.0.26"));
+        AtomicLong received = new AtomicLong();
+        FutureTask<File> active = new FutureTask<>(() -> UpdateManager.exclusiveDownload(target, received::set, progress -> {
+            progress.onPercent(42);
             started.countDown();
             release.await(5, TimeUnit.SECONDS);
             throw new IOException("下载中断");
@@ -63,16 +67,42 @@ public class UpdateManagerCachedTest {
         new Thread(active).start();
         try {
             assertTrue(started.await(2, TimeUnit.SECONDS));
+            JSONObject snapshot = UpdateManager.downloadStatus(newer, 10024, "1.0.24");
+            assertTrue(snapshot.getBoolean("downloading"));
+            assertEquals(42, snapshot.getInt("progress"));
+            assertEquals(42, received.get());
+            assertEquals("1.0.25", snapshot.getString("version"));
             assertEquals("available", replay(validManifest(10025, "1.0.25")).getString("status"));
             IllegalStateException busy = assertThrows(IllegalStateException.class,
-                    () -> UpdateManager.exclusiveDownload(() -> null));
+                    () -> UpdateManager.exclusiveDownload(newer, received::set, progress -> null));
             assertEquals("已有更新在下载中", busy.getMessage());
         } finally {
             release.countDown();
         }
         assertTrue(assertThrows(java.util.concurrent.ExecutionException.class,
                 () -> active.get(2, TimeUnit.SECONDS)).getCause() instanceof IOException);
+        JSONObject stopped = UpdateManager.downloadStatus(newer, 10024, "1.0.24");
+        assertFalse(stopped.getBoolean("downloading"));
+        assertFalse(stopped.has("progress"));
+        assertEquals("1.0.26", stopped.getString("version"));
         File next = new File("next.apk");
-        assertSame(next, UpdateManager.exclusiveDownload(() -> next));
+        assertSame(next, UpdateManager.exclusiveDownload(newer, received::set, progress -> {
+            assertEquals(0, UpdateManager.downloadStatus(null, 10024, "1.0.24").getInt("progress"));
+            return next;
+        }));
+        assertFalse(UpdateManager.downloadStatus(null, 10024, "1.0.24").getBoolean("downloading"));
+    }
+
+    @Test public void 旧页面进度通知失败不影响新页面查询和换源归零() throws Exception {
+        UpdateManager.Candidate target = UpdateManager.parseCandidate(validManifest(10025, "1.0.25"));
+        UpdateManager.exclusiveDownload(target, pct -> {
+            throw new IllegalStateException("页面已销毁");
+        }, progress -> {
+            for (int pct : new int[]{42, 0, 17}) {
+                progress.onPercent(pct);
+                assertEquals(pct, UpdateManager.downloadStatus(null, 10024, "1.0.24").getInt("progress"));
+            }
+            return null;
+        });
     }
 }

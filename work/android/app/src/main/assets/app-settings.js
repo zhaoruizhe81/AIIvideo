@@ -122,6 +122,7 @@ async function readLocalData() {
   // 恢复可能先于首次读取结束，旧请求不得解锁清空按钮。
   const pending = Promise.all([refreshLibrary(), readSearchCount()]);
   page.loading = pending;
+  page.legacy = null;
   page.error = '';
   page.searchCount = null;
   renderSettingsKeepScroll();
@@ -149,7 +150,73 @@ function localReadError() {
 
 function localCount(list) {
   if (localPage.loading || state.libraryLoading || localReadError()) return null;
+  if (list === 'progress' && Number.isSafeInteger(state.library.progressCount)) return state.library.progressCount;
   return list ? state.library[list]?.length : localPage.searchCount;
+}
+
+function legacySection(disabled) {
+  const count = state.library?.legacyCount;
+  if (!count || window.HGSetup?.unconfigured || localCount('progress') == null) return '';
+  const review = localPage.legacy;
+  const labels = {bookmarks:'收藏', likes:'喜欢', progress:'观看进度', search:'搜索词'};
+  const rows = review ? review.items.map((item, index) => {
+    const ep = item.episode ? ` · 第 ${item.episode} 集` : '';
+    const id = item.id ? ` · 编号 ${esc(item.id)}` : '';
+    const date = item.at > 1000 ? ` · ${esc(new Date(item.at).toLocaleDateString())}` : '';
+    return `<label class="settings-row"><input type="checkbox" data-legacy-row="${index}" ${disabled}>
+      <span class="settings-body"><strong>${esc(item.title || '未命名作品')}</strong><small>${labels[item.kind]}${ep}${id}${date}</small></span></label>`;
+  }).join('') : '';
+  return `<section class="settings-card" aria-label="旧记录归属">
+    <div class="local-heading"><strong>有 ${count} 条旧记录待确认</strong>
+      <small>旧版未区分共用脚本的片库。只勾选属于「${esc(localSourceName())}」的记录，其余记录会保留，可切换内容源后再处理。</small></div>
+    ${rows}<div class="local-actions">
+      <button type="button" class="settings-mini" data-legacy-review ${disabled}>${review ? '收起' : '查看旧记录'}</button>
+      ${review ? `<button type="button" class="settings-mini" data-legacy-claim ${disabled}>迁入所选</button>` : ''}
+    </div></section>`;
+}
+
+async function reviewLegacy(claim) {
+  const page = localPage, target = state.library?.source;
+  const active = () => page === localPage && window.localDataPageOpen() && target === window.HG_SOURCE_KEY
+    && target === state.library?.source && localCount('progress') != null;
+  if (localOperation || !target || !active()) return;
+  const review = page.legacy;
+  if (!claim && review) {
+    page.legacy = null;
+    renderSettingsKeepScroll();
+    return;
+  }
+  let keys;
+  if (claim) {
+    if (review?.target !== target) return;
+    keys = Array.from(content.querySelectorAll('[data-legacy-row]:checked'), input => review.items[input.dataset.legacyRow].key);
+    if (!keys.length) return toast('请勾选属于当前内容源的旧记录');
+    const message = `将所选 ${keys.length} 条记录迁入「${localSourceName()}」。同一记录保留较新版本，最多保留最近 50 部作品和 20 条搜索词。建议先导出备份。`;
+    if (!await askConfirmation('确认旧记录归属', message, '确认迁入', true)
+        || localOperation || !active() || page.legacy !== review) return;
+  }
+  setLocalOperation(claim ? 'library-claim' : 'library-legacy');
+  try {
+    if (!claim) {
+      const result = await api('library-legacy', {target});
+      if (!active()) return;
+      if (!Array.isArray(result?.items)) throw new Error('旧记录读取失败');
+      page.legacy = {target, items:result.items};
+      return;
+    }
+    const result = await api('library-claim', {target, keys}, 0);
+    if (!Number.isSafeInteger(result?.moved) || result.moved < 0 || result.moved > keys.length) throw new Error('未收到迁移结果');
+    if (target !== window.HG_SOURCE_KEY) return;
+    hideSearchHistory();
+    invalidateLibrary();
+    if (window.localDataPageOpen()) await readLocalData(); else await refreshLibrary();
+    if (page === localPage && window.localDataPageOpen()) {
+      const kept = keys.length - result.moved;
+      toast(`已迁入 ${result.moved} 条` + (kept ? `，${kept} 条因冲突或容量限制保留在旧记录中` : ''));
+    }
+  } catch (error) {
+    if (page === localPage && window.localDataPageOpen()) toast(error.message || '旧记录处理失败', true);
+  } finally { setLocalOperation(''); }
 }
 
 function localDataSection() {
@@ -168,12 +235,13 @@ function localDataSection() {
       const count = localCount(list);
       return `<div class="settings-row is-static">
         <span class="settings-icon">${icon(symbol)}</span>
-        <span class="settings-body"><strong>${esc(label)}</strong></span>
+        <span class="settings-body"><strong>${esc(label)}</strong>${list === 'progress' && count > state.library?.progress?.length ? '<small>含未在历史列表显示的短进度</small>' : ''}</span>
         <span class="settings-tail"><small>${count == null ? '—' : `${count} ${list ? '部' : '条'}`}</small>
           <button type="button" class="settings-mini" data-clear="${tab}" aria-label="清空${esc(label)}" ${count > 0 ? disabled : 'disabled'}>清空</button></span>
       </div>`;
     }).join('')}
     </section>`}
+    ${legacySection(disabled)}
     <section class="settings-card" aria-label="备份与恢复">
       <div class="local-heading"><strong>备份与恢复</strong>
         <small>${backupScope}。明文 JSON，最大 16 MiB，请妥善保管。恢复时保留较新的记录。</small></div>
@@ -193,7 +261,7 @@ function localDataSection() {
     <section class="settings-card is-danger" aria-label="恢复出厂设置">
       <div class="settings-row is-static">
         <span class="settings-icon">${icon('reset')}</span>
-        <span class="settings-body"><strong>恢复出厂设置</strong><small>删除全部内容源、片单、搜索历史、偏好和缓存。此操作不可撤销。</small></span>
+        <span class="settings-body"><strong>恢复出厂设置</strong><small>删除全部内容源、离线视频、片单、搜索历史、偏好和缓存。此操作不可撤销。</small></span>
       </div>
       <div class="settings-row is-action">
         <button type="button" class="settings-danger-button" data-factory-reset="1" ${disabled}>${localOperation === 'reset' ? '正在重置…' : '恢复出厂设置'}</button>
@@ -256,14 +324,15 @@ async function clearLocalData(tab) {
   setLocalOperation(tab);
   try {
     if (tab === 'search') {
-      await writeSearchHistory('clear-search');
+      await writeSearchHistory('clear-search', {target:source});
       if (page) page.searchCount = 0;
       hideSearchHistory();
     } else if (cache) {
       await api('clear-content-cache');
       clearContentCache();
     } else if (section) {
-      if (await api('clear-' + tab) !== true) throw new Error('记录未更新');
+      if (await api('clear-' + tab, {target:source}) !== true) throw new Error('记录未更新');
+      if (tab === 'history' && state.library) state.library.progressCount = 0;
       invalidateLibrary(section.list);
       repaintLibrary();
       await refreshLibrary();
@@ -278,6 +347,10 @@ function renderSettings() {
     content.innerHTML = localDataSection();
     const retry = content.querySelector('[data-local-retry]');
     if (retry) retry.onclick = readLocalData;
+    const review = content.querySelector('[data-legacy-review]');
+    if (review) review.onclick = () => reviewLegacy(false);
+    const claim = content.querySelector('[data-legacy-claim]');
+    if (claim) claim.onclick = () => reviewLegacy(true);
     return;
   }
   localPage = null;
@@ -500,7 +573,7 @@ async function runFactoryReset() {
   if (localOperation || !window.localDataPageOpen()) return;
   const page = localPage;
   const accepted = await askConfirmation('恢复出厂设置',
-    '将删除全部内容源、观看历史、喜欢、收藏、搜索历史、偏好和缓存。重启后需要重新配置内容源。',
+    '将删除全部内容源、下载任务、离线视频、观看历史、喜欢、收藏、搜索历史、偏好和缓存。重启后需要重新配置内容源。',
     '确认重置', true);
   if (!accepted || localOperation || page !== localPage || !window.localDataPageOpen()) return;
   setLocalOperation('reset');

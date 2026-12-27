@@ -1,82 +1,59 @@
 package com.huangguo.mobile;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-
+import org.json.JSONObject;
 import org.junit.Test;
 
-/**
- * feed 末集「已看完」落盘判据的回归（H-2）。
- *
- * ── 这段为什么必须有测试 ──────────────────────────────────────────────
- * feed 模式 {@code EndReached} 是这么写的：
- *
- * <pre>
- *   ended = true; sawEnd = true;
- *   persistFeedProgress();   // 想把「看完了」写进 prefs
- *   ended = false;           // 立刻置回：紧接着要自动滑下一集
- * </pre>
- *
- * 而退出/退后台时 {@code onDestroy} 还会再调一次 {@code persistFeedProgress()}。
- * 如果落盘只读 {@code ended}，这一次读到的就是已经复位的 false ——
- * 「看完最后一集」在观看历史里永远记成「没看完」（真机上极难二分，因为要正好
- * 看完末集再退出）。
- *
- * <p>修复把 {@code record.put("finished", ended)} 换成
- * {@code record.put("finished", feedFinished(ended, sawEnd))}，用 {@code sawEnd}
- * 留住「本场播完过一整集」这个事实。这里钉住那条判据，并用真实的事件顺序模拟
- * 「末集 EndReached → 退出 onDestroy 再落盘」两拍，证明第二拍不会被覆盖成 false。
- */
+import static org.junit.Assert.*;
+
+/** 用实际返回记录检查逐集完播状态，覆盖同一会话内的切集和重播。 */
 public class VlcFeedFinishedTest {
+    private final VlcSession session = new VlcSession();
 
-    /** 判据本身：ended 或 sawEnd 任一为真即算看完。 */
-    @Test public void 判据_ended为真算看完() {
-        assertTrue(VlcPlayerActivity.feedFinished(true, false));
+    private JSONObject record(int pos, long time) throws Exception {
+        VlcPlaylist list = new VlcPlaylist(new JSONObject("{\"id\":\"001\",\"eps\":[1,2,7]}"));
+        return VlcProgress.feedRecord(list, session, pos, "", time, 120_000);
     }
 
-    /** 末集 EndReached 复位 ended 之后，靠 sawEnd 仍算看完 —— 这是 H-2 的核心。 */
-    @Test public void 判据_ended已复位但sawEnd为真仍算看完() {
-        assertTrue(VlcPlayerActivity.feedFinished(false, true));
+    @Test public void 连播第二集三十秒退出保留续播点() throws Exception {
+        session.beginPlayback(0);
+        session.finished(0);
+        assertTrue(record(0, 120_000).getBoolean("finished"));
+        session.beginPlayback(1);
+        session.progress(1, 30_000);
+        JSONObject next = record(1, session.resume(1, 0));
+        assertEquals("feed", next.getString("mode"));
+        assertEquals(2, next.getInt("episode"));
+        assertEquals(30_000, next.getLong("position"));
+        assertFalse(next.getBoolean("finished"));
+        assertTrue(session.isFinished(0));
     }
 
-    /** 两者都为假才是没看完。 */
-    @Test public void 判据_两者皆假才算没看完() {
-        assertFalse(VlcPlayerActivity.feedFinished(false, false));
+    @Test public void 手动滑回已完播起始集从零重播且不丢邻集进度() throws Exception {
+        assertEquals(45_000, session.resume(0, 45_000));
+        session.finished(0);
+        session.progress(0, 119_900);
+        session.progress(1, 30_000);
+        assertEquals(0, session.resume(0, 45_000));
+        session.beginPlayback(0);
+        assertEquals(0, session.resume(0, 45_000));
+        session.progress(0, 12_000);
+        assertFalse(record(0, session.resume(0, 0)).getBoolean("finished"));
+        assertEquals(12_000, session.resume(0, 45_000));
+        assertEquals(30_000, session.resume(1, 0));
     }
 
-    /**
-     * 端到端模拟真实时序（feed 末集）：
-     *
-     * <ol>
-     *   <li>EndReached：ended=true; sawEnd=true; 落盘（应 finished=true）; ended=false;</li>
-     *   <li>onDestroy 退出：再落一次盘（ended 已是 false）——</li>
-     * </ol>
-     * 断言第二拍落盘仍然是 finished=true，不被覆盖成 false。
-     */
-    @Test public void 末集看完后退出再落盘不被覆盖成没看完() {
-        boolean ended = false;
-        boolean sawEnd = false;
-
-        // 第 1 拍：EndReached 分支（对照 VlcPlayerActivity:2028-2032）
-        ended = true;
-        sawEnd = true;
-        boolean firstWrite = VlcPlayerActivity.feedFinished(ended, sawEnd);
-        ended = false;   // 自动滑下一集，立即复位
-
-        // 第 2 拍：退出 onDestroy 再落盘（对照 :674 再调 persistFeedProgress）
-        boolean secondWrite = VlcPlayerActivity.feedFinished(ended, sawEnd);
-
-        assertTrue("末集 EndReached 那一拍应写 finished=true", firstWrite);
-        assertTrue("退出再落盘不能把已看完覆盖成 false", secondWrite);
-    }
-
-    /**
-     * 反例护栏：换集（onNewIntent）会把 sawEnd 清掉（:726），
-     * 所以「上一部看完」不会串到「下一部没看完」上 —— 清掉后两者皆假。
-     */
-    @Test public void 换集清sawEnd后新一轮为未看完() {
-        boolean sawEnd = false;   // onNewIntent :726 sawEnd = false
-        boolean ended = false;
-        assertFalse(VlcPlayerActivity.feedFinished(ended, sawEnd));
+    @Test public void 末集看完后退出再落盘不被覆盖成没看完() throws Exception {
+        session.finished(2);
+        assertTrue(record(2, 120_000).getBoolean("finished"));
+        JSONObject last = record(2, 0);
+        assertEquals(7, last.getInt("episode"));
+        assertTrue(last.getBoolean("finished"));
+        session.beginPlayback(2);
+        assertFalse(record(2, 0).getBoolean("finished"));
+        assertEquals(0, session.resume(2, 60_000));
+        session.finished(2);
+        session.reset();
+        assertFalse(record(2, 0).getBoolean("finished"));
+        assertEquals(60_000, session.resume(2, 60_000));
     }
 }

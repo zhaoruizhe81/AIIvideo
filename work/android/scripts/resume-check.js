@@ -4,8 +4,92 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const file = path.join(process.argv[2] || path.join(__dirname, '../app/src/main/assets'), 'feed-player.js');
+const root = process.argv[2] || path.join(__dirname, '../app/src/main/assets');
+function loadPlayer(globals, extra = []) {
+  const context = vm.isContext(globals) ? globals : vm.createContext(globals);
+  for (const name of ['feed-episodes.js', 'feed-session.js', 'feed-player.js', ...extra]) {
+    vm.runInContext(fs.readFileSync(path.join(root, name), 'utf8'), context, {filename:name});
+  }
+}
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+// 原生切集后，返回记录的集号可能与首播不同。用同一份假片单贯穿写回和再次起播。
+async function checkNativeRoundTrip() {
+  const id = '001_样片', source = 'hgsrc:roundtrip', title = '样片', cover = '图';
+  const detail = {id, title, cover, episodes:[{number:9}, {ep:2}, {episode:40}, {number:2}]};
+  const state = {detail}, opened = [], reads = [], writes = [], warm = [], commands = [];
+  const rows = new Map(), back = {}, content = {querySelector:s => s === '[data-play-back]' ? back : null};
+  let session, latest, delay;
+  const window = {HG_SOURCE_KEY:source, HG_PLAYER:{
+    prefs:() => ({decode:'sw', cache:3000}),
+    command:async cmd => opened.push(JSON.parse(decodeURIComponent(cmd.split('payload=')[1]))),
+    last:async () => { const result = {session}; session = null; return result; }
+  }};
+  loadPlayer({window, console, URL, performance, setTimeout, clearTimeout,
+    document:{querySelector:() => null}, localStorage:{getItem:key => key === 'hgpref:feedrate' ? '1.5' : null, setItem() {}}});
+  const player = window.HGFeedPlayer.create({state, content, asArray:x => x, esc:String,
+    playerCommand:async cmd => { commands.push(cmd); return {value:0.6}; },
+    renderDetail() { content.innerHTML = '选集'; }, updateBackEnabled() {},
+    api:async (action, args) => ({url:`https://media.invalid/${args.episode}`}),
+    async bridgeCall(action, args) {
+      if (action === 'progress') {
+        latest = JSON.parse(decodeURIComponent(args.id.split('payload=')[1]));
+        writes.push(latest);
+        rows.set(latest.episode, latest);
+        return;
+      }
+      reads.push([action, args.id, args.episode]);
+      if (delay) return delay;
+      return action === 'get-latest-progress' ? latest : rows.get(args.episode);
+    }
+  });
+  const record = {id, source, title, cover, duration:60001};
+  const options = {decode:'sw', cache:3000, rate:1.5};
+  async function returnFrom(mode, episode, position, finished) {
+    session = {...record, mode, episode, position, finished};
+    const pending = player.resume();
+    player.cleanup();
+    await pending;
+    await player.resume();
+  }
+  await returnFrom('single', 2, 30007, false);
+  await returnFrom('feed', 9, 60001, true);
+  assert.deepEqual(writes, [{...record, episode:2, position:30007, completed:false},
+    {...record, episode:9, position:60001, completed:true}]);
+  player.open(id); player.open(id); await tick();
+  assert.deepEqual(reads, [['get-latest-progress',id,undefined], ['get-progress',id,2]]);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(opened[0], {...options, id, source, title, cover, eps:[9,2,40], index:1, episode:2,
+    start:30007, url:'https://media.invalid/2', alts:[], at:opened[0].at});
+  await returnFrom('feed', 40, 30123, false);
+  player.open(id); await tick();
+  assert.equal(opened[1].index, 2);
+  assert.equal(opened[1].start, 30123);
+  await returnFrom('feed', 40, 60001, true);
+  player.open(id); await tick();
+  assert.equal(opened[2].episode, 40);
+  assert.equal(opened[2].start, 0);
+
+  let finish;
+  delay = new Promise(resolve => { finish = resolve; });
+  player.open(id, 9); await tick();
+  back.onclick();
+  assert.equal(content.innerHTML, '选集');
+  assert.deepEqual(commands, ['brightness', 'brightness?value=-1']);
+  const items = [id,'002'].map(id => ({id, source, title, cover}));
+  for (const key of ['Likes','Bookmarks','Covers']) window['__hgFeedWarm' + key] = (list, index) => warm.push([key,list,index]);
+  const context = {items, listToken:'列表', hasMore:true};
+  await player.openFeedList(context, 1);
+  finish(rows.get(9)); await tick();
+  assert.deepEqual(warm, ['Likes','Bookmarks','Covers'].map(key => [key,items,1]));
+  assert.equal(state.feedContext, context);
+  assert.equal(state.feedListMode, true);
+  assert.equal(opened.length, 4);
+  assert.deepEqual(opened[3], {...options, ...items[1], feedList:items, episode:1, index:1, listToken:'列表', hasMore:true});
+  await returnFrom('feedList', 1, 24000, false);
+  assert.equal(state.feedListMode, false);
+  assert.equal(writes.length, 4);
+}
 
 // 真实页面入口、假源和假时钟。只模拟桥回包，所有网络调用都留在进程内。
 async function checkPlaybackDeadline() {
@@ -26,9 +110,7 @@ async function checkPlaybackDeadline() {
     clearTimeout(key) { timers.delete(key); },
     localStorage:{getItem:() => null, setItem() {}}, document:{querySelector:() => null}
   });
-  for (const name of ['feed-player.js','app-data.js','app-api.js','app-playback.js','hxm/http.js','hxm/agedm-play.js']) {
-    vm.runInContext(fs.readFileSync(path.join(path.dirname(file), name), 'utf8'), context, {filename:name});
-  }
+  loadPlayer(context, ['app-data.js','app-api.js','app-playback.js','hxm/http.js','hxm/agedm-play.js']);
   async function advance(ms) {
     now += ms;
     for (const [key, {fn, at}] of timers) if (at <= now) { timers.delete(key); fn(); }
@@ -140,9 +222,7 @@ async function checkNativeEpisodeLines() {
       getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key)
     }});
-    for (const name of [file, path.join(path.dirname(file), 'app-playback.js')]) {
-      vm.runInContext(fs.readFileSync(name, 'utf8'), context, { filename: name });
-    }
+    loadPlayer(context, ['app-playback.js']);
     return window;
   }
   const expected = (ep, at = start) => JSON.stringify({ url: main(ep), alts: [backup(ep), ...extras], at });
@@ -302,7 +382,7 @@ async function run() {
     last:async () => ({session}),
     command:async cmd => opened.push(JSON.parse(decodeURIComponent(cmd.split('payload=')[1])))
   }};
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {window, console, URL, performance, setTimeout, clearTimeout,
+  loadPlayer({window, console, URL, performance, setTimeout, clearTimeout,
     document:{querySelector:() => null}, localStorage:{getItem:key => {
       assert.notEqual(key, 'hgpref:progress'); return null;
     }, setItem:() => {}}
@@ -349,8 +429,10 @@ async function run() {
   window.HGFeedPlayer.resetEpisodeUrls();
   assert.equal(window.HGFeedPlayer.recallEpisode(otherKey), null);
   await checkPlaybackFailure(window, opened);
+  await checkNativeRoundTrip();
   await checkNativeEpisodeLines();
   await checkPlaybackDeadline();
+  await require('./age-playback-check.js')(root);
   console.log('本地续播、播放失败重试、返回取消、刷视频、逐集缓存、播放总时限、AGE 二阶段及目录隔离检查通过');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

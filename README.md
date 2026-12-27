@@ -88,6 +88,14 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 <p align="center"><sub>播放截图取自本地播放的 <a href="https://media.w3.org/2010/05/bunny/trailer.mp4">Big Buck Bunny 预告片</a>，© 2008 Blender Foundation · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>。</sub></p>
 
+### 离线下载（3.0.2 起）
+
+在详情页点「选集」旁的「下载」，勾选一集或多集。默认仅通过 Wi-Fi 下载视频，解析剧集地址仍需联网。内容源提供多档清晰度时可以选择画质。
+
+打开「我的 → 我的下载」可暂停、继续或重试。点「管理」后可以按集删除，也可以先勾选一集，再点「选中整部」。切换或移除内容源后，已下载的剧集仍可从这里离线播放和续播。清理内容缓存会保留视频，恢复出厂设置或卸载应用会删除视频。
+
+支持 MP4 和非加密 HLS 点播（TS、fMP4）。直播、加密清单和需要单独下载音轨或字幕的清单暂不支持。MP4 续传需要服务器支持分段请求并提供强 ETag，否则会从头下载。
+
 ## 备份与换机
 
 **2.x 升级到 3.x** 请先另存源地址，截图或手动记下片单和进度。卸载会删除本机记录，3.x 不再提供旧账号登录和云同步。

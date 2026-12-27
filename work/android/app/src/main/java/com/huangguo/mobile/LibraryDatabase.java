@@ -73,6 +73,18 @@ abstract class LibraryDatabase extends RoomDatabase {
         @Insert(onConflict = OnConflictStrategy.IGNORE)
         void mark(MigrationFlag migration);
 
+        @Query("DELETE FROM migrations WHERE name LIKE 'claim-v1:%'")
+        void resetClaims();
+
+        @Query("SELECT COUNT(DISTINCT id) FROM entries WHERE source=:source AND kind='progress'")
+        int progressCount(String source);
+
+        @Query("SELECT (SELECT COUNT(*) FROM entries WHERE source=:source) + (SELECT COUNT(*) FROM searches WHERE source=:source)")
+        int legacyCount(String source);
+
+        @Query("SELECT * FROM entries WHERE source=:source ORDER BY kind, at DESC, id, episode")
+        List<Entry> entries(String source);
+
         @Query("SELECT * FROM entries WHERE source=:source AND kind=:kind AND id=:id AND episode=:episode")
         Entry find(String source, String kind, String id, int episode);
 
@@ -103,6 +115,12 @@ abstract class LibraryDatabase extends RoomDatabase {
         @Query("DELETE FROM entries WHERE source=:source AND kind=:kind AND id=:id")
         int remove(String source, String kind, String id);
 
+        @Query("DELETE FROM entries WHERE source=:source AND kind=:kind AND id=:id AND episode=:episode")
+        void removeEntry(String source, String kind, String id, int episode);
+
+        @Query("DELETE FROM searches WHERE source=:source AND normalized=:normalized")
+        void removeSearch(String source, String normalized);
+
         @Query("DELETE FROM entries WHERE source=:source AND kind=:kind")
         void clear(String source, String kind);
 
@@ -121,6 +139,9 @@ abstract class LibraryDatabase extends RoomDatabase {
 
         @Query("SELECT COALESCE(MAX(at),0) FROM searches WHERE source=:source AND normalized=:normalized")
         long searchTime(String source, String normalized);
+
+        @Query("SELECT * FROM searches WHERE source=:source AND normalized=:normalized")
+        Search findSearch(String source, String normalized);
 
         @Insert(onConflict = OnConflictStrategy.REPLACE)
         void put(Search search);

@@ -19,16 +19,33 @@ REQUIRED = [
     "assets/app.css",
     "assets/site-default.json",
     "assets/site-web.js",
-    # app.js 拆出来的分片。少一个不会编译失败 —— index.html 里那条 <script src>
+    # app.js 拆出来的分片。少一个不会编译失败 —— app.html 里那条 <script src>
     # 指向不存在的文件只在运行时 404，页面照常起来，坏的是某个二级页面里的一整块。
     # 即使入口同时漏挂分片，也在出包时拦下来。
     "assets/app-api.js",
     "assets/app-cache.js",
     "assets/app-bookmarks.js",
     "assets/app-playback.js",
+    "assets/app-offline.js",
+    "assets/app-downloads.js",
+    "assets/downloads.css",
+    "assets/feed-episodes.js",
+    "assets/feed-session.js",
+    "assets/feed-player.js",
+    "assets/app-predictive-back.js",
+    "assets/app-reconcile.js",
+    "assets/app-preload.js",
+    "assets/app-banner.js",
     "assets/app-catalog.js",
     "assets/app-settings.js",
     "assets/app-update.js",
+    # 这些脚本按需加载，静态检查 app.html 时看不到。
+    "assets/hxm/hxm-exec.js",
+    "assets/hxm/hxm.wasm.js",
+    "assets/hxm/md5.js",
+    "assets/hxm/hxm.js",
+    "assets/hxm/http.js",
+    "assets/hxm/agedm-play.js",
     "assets/source-market.js",
     "assets/source-landscape.svg",
     # 未捕获异常的钩子。漏了它页面照常跑、一个字都不报错，只是所有 JS 异常
@@ -142,6 +159,10 @@ def main():
     # 这里直接读包里那份 app.html，把 src 抽出来逐个对账，一次把两种情况都堵住。
     import re
     html = z.read("assets/app.html").decode("utf-8", "replace")
+    scripts = re.findall(r'<script\b[^>]*\bsrc="([^"]+)"', html)
+    for req in REQUIRED:
+        if req.endswith('.js') and not req.startswith('assets/hxm/') and scripts.count(req[len('assets/'):]) != 1:
+            problems.append(f"app.html 应恰好加载一次 {req}")
     for src in re.findall(r'<(?:script[^>]+src|link[^>]+rel="stylesheet"[^>]+href)="([^"]+)"', html):
         if not src.startswith(("http:", "https:", "//")):
             if "assets/" + src not in names:

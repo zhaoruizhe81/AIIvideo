@@ -13,7 +13,7 @@
 ## 编译方式
 
 ```bash
-GR=$(ls -d ~/.gradle/wrapper/dists/gradle-8.7-bin/*/gradle-8.7 | head -1)
+GR=$(ls -d ~/.gradle/wrapper/dists/gradle-8.11.1-bin/*/gradle-8.11.1 | head -1)
 export ANDROID_HOME=$HOME/Library/Android/sdk
 cd /Users/zhaoruizhe/Desktop/project/T/hg/work/android
 "$GR/bin/gradle" -p . :app:compileDebugJavaWithJavac 2>&1 | grep -A3 '你的文件'

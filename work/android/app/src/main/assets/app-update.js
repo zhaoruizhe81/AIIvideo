@@ -7,6 +7,8 @@ const UPDATE_PROMPT_KEY = 'hgupd:prompted';
 const UPDATE_STALL_MS = 600000;
 let updateTimer;
 let updateRequest = 0;
+let progressRevision = 0;
+let ownsDownload = false;
 
 function renderUpdateCheck() {
   const tail = document.getElementById('update-check-tail');
@@ -20,39 +22,52 @@ function renderUpdateCheck() {
 
 function clearUpdateProgress() {
   clearTimeout(updateTimer);
+  ownsDownload = false;
   updateCheck.progress = 0;
   Object.assign(updateSpeed, { pct: null, at: 0, bps: 0 });
   try { localStorage.removeItem(UPDATE_STATE_KEY); } catch (error) {}
 }
 
-// 只恢复有活动迹象的下载。安装器的生命周期由原生回调结束。
-function trackDownload(at) {
+function trackDownload() {
   updateCheck.phase = 'downloading';
   try {
     localStorage.setItem(UPDATE_STATE_KEY, JSON.stringify({
-      phase: 'downloading', progress: updateCheck.progress, at
+      phase: 'downloading', progress: updateCheck.progress, at: Date.now()
     }));
   } catch (error) {}
   clearTimeout(updateTimer);
+  // 重载后原下载请求的异常只会回到旧页面，进度停更时主动核对任务是否还在。
   updateTimer = setTimeout(() => {
-    if (updateCheck.phase === 'downloading') finishUpdate('下载长时间没有进度，请重试。');
-  }, UPDATE_STALL_MS - Math.max(0, Date.now() - at));
+    if (updateCheck.phase === 'downloading') restoreUpdatePhase();
+  }, ownsDownload ? UPDATE_STALL_MS : 5000);
 }
 
-function restoreUpdatePhase() {
+async function restoreUpdatePhase() {
+  if (!['idle', 'downloading'].includes(updateCheck.phase)) return;
+  const request = updateRequest;
+  const revision = progressRevision;
+  let interrupted = updateCheck.phase === 'downloading';
   try {
-    const saved = JSON.parse(localStorage.getItem(UPDATE_STATE_KEY) || 'null');
-    if (!saved) return;
-    const at = Number(saved.at);
-    if (saved.phase !== 'downloading' || !(at > Date.now() - UPDATE_STALL_MS && at <= Date.now())) {
-      clearUpdateProgress();
-      return;
-    }
-    updateCheck.progress = Math.max(0, Math.min(99, Number(saved.progress) || 0));
-    trackDownload(at);
-  } catch (error) { clearUpdateProgress(); }
+    interrupted = interrupted || JSON.parse(localStorage.getItem(UPDATE_STATE_KEY) || 'null')?.phase === 'downloading';
+  } catch (error) { /* 存储不可用时仍以原生任务为准。 */ }
+  let result;
+  try {
+    result = await api('cached-update', {}, 3000);
+  } catch (error) { /* 查询失败也要释放旧页面留下的进度条。 */ }
+  if (request !== updateRequest || revision !== progressRevision) return;
+  if (result?.downloading) {
+    updateCheck.info = result;
+    window.hgUpdateProgress(result.progress);
+    return;
+  }
+  clearUpdateProgress();
+  if (!interrupted) return;
+  if (result) updateCheck.info = result.status === 'available' ? result : null;
+  updateCheck.phase = updateCheck.info ? 'available' : 'error';
+  renderUpdateCheck();
 }
-restoreUpdatePhase();
+// app-update.js 先于 app-api.js 和 app.js 加载，等桥和页面回调均已注册。
+document.addEventListener('DOMContentLoaded', restoreUpdatePhase);
 
 // 启动检查保持静默，手动检查、下载或安装回调优先于晚到的结果。
 async function autoCheckUpdate() {
@@ -107,13 +122,18 @@ async function downloadAppUpdate() {
   const request = ++updateRequest;
   clearUpdateProgress();
   updateCheck.message = '';
-  trackDownload(Date.now());
+  ownsDownload = true;
+  trackDownload();
   renderUpdateCheck();
   try {
     // 下载可能持续数分钟，终态由校验进度和安装回调决定。
     await api('download-update', {}, 0);
   } catch (error) {
-    if (request !== updateRequest || error.message === '已有更新在下载中') return;
+    if (request !== updateRequest) return;
+    if (error.message === '已有更新在下载中') {
+      ownsDownload = false;
+      return restoreUpdatePhase();
+    }
     finishUpdate(error.message || '下载失败，请重试。');
   }
 }
@@ -126,6 +146,7 @@ function fmtSpeed(bps) {
 }
 
 window.hgUpdateProgress = percent => {
+  ++progressRevision;
   if (updateCheck.phase !== 'downloading') ++updateRequest;
   if (percent >= 100) {
     // 原生仅在文件关闭且摘要匹配后发送 100。
@@ -137,6 +158,7 @@ window.hgUpdateProgress = percent => {
     const now = Date.now();
     const size = Number(updateCheck.info?.size) || 0;
     const dp = percent - updateSpeed.pct;
+    if (dp < 0) updateSpeed.bps = 0;
     const dt = (now - updateSpeed.at) / 1000;
     if (updateSpeed.pct != null && size > 0 && dp > 0 && dt > 0.2) {
       const bps = (dp / 100) * size / dt;
@@ -145,7 +167,7 @@ window.hgUpdateProgress = percent => {
     updateSpeed.pct = percent;
     updateSpeed.at = now;
     updateCheck.progress = percent;
-    trackDownload(now);
+    trackDownload();
   }
   renderUpdateCheck();
 };

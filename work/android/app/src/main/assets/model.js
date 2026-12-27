@@ -194,7 +194,7 @@
       var one = line(raw);
       // 只滤掉「url 是空」的条目。**不按协议过滤** —— agedm 降级的线路是
       // `agedm-wasm:xxx` 的密文标记，前端那段 wasm 解析器认的就是这个前缀
-      // （app.js 的 hgNativeResolve）。按 http 开头筛等于把它唯一剩下的线索扔掉。
+      // （见 feed-episodes.js）。按 http 开头筛会丢掉这个标记。
       if (!one.url) return;
       if (!str(raw && raw.line)) one.line = 'LINE' + (index + 1);
       list.push(one);

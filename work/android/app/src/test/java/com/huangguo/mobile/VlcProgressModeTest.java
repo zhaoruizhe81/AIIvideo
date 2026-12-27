@@ -12,7 +12,7 @@ import org.junit.Test;
  *
  * <ul>
  *   <li>{@code persist(boolean)} —— 单集模式（feedMode=false 才走）；</li>
- *   <li>{@code persistFeedProgress()} —— 整部剧 feed 模式。</li>
+ *   <li>{@code VlcFeedPlayback.persist()} —— 剧集翻页或刷视频模式。</li>
  * </ul>
  *
  * 之前两条记录都没写 mode，前端 {@code checkNativeReturn}（feed-player.js）拿到
@@ -22,29 +22,28 @@ import org.junit.Test;
  * 某页），就会把用户正在看的 feed 页带跑。
  *
  * <p>修复：两条落盘都给 record 加 {@code mode}（{@code feed} / {@code single}），
- * 前端按 mode 区分来源，单集只回收进度、不碰 feed 页。这里钉住取值口径，
- * 与 play_start / play_end 埋点一致。
+ * 前端按 mode 区分来源，单集只回收进度、不碰 feed 页。
  */
 public class VlcProgressModeTest {
 
     /** feed 模式落盘恒为 "feed"。 */
     @Test public void 形态_feed模式落feed() {
-        assertEquals("feed", VlcPlayerActivity.progressMode(true));
+        assertEquals("feed", VlcProgress.progressMode(true));
     }
 
     /** 单集落盘恒为 "single"。 */
     @Test public void 形态_单集落single() {
-        assertEquals("single", VlcPlayerActivity.progressMode(false));
+        assertEquals("single", VlcProgress.progressMode(false));
     }
 
     /**
      * 两侧落盘用同一个判据：persist()（单集，feedMode=false）落 "single"，
-     * persistFeedProgress()（feed，feedMode=true）落 "feed" —— 二者必不相同，
+     * VlcFeedPlayback.persist()（feed，feedMode=true）落 "feed" —— 二者必不相同，
      * 前端才能可靠区分，不会把单集误当 feed。
      */
     @Test public void 形态_两份落盘可区分() {
-        String single = VlcPlayerActivity.progressMode(false);   // persist() 的调用场景
-        String feed = VlcPlayerActivity.progressMode(true);      // persistFeedProgress() 的调用场景
+        String single = VlcProgress.progressMode(false);   // persist() 的调用场景
+        String feed = VlcProgress.progressMode(true);
         assertEquals("single", single);
         assertEquals("feed", feed);
         org.junit.Assert.assertNotEquals("单集与 feed 的 mode 不能相同，否则前端无法区分", single, feed);
@@ -54,11 +53,11 @@ public class VlcProgressModeTest {
 
     /** 刷视频（feedList）落 "feedList"，与 feed / single 三者互不相同。 */
     @Test public void 形态_刷视频落feedList() {
-        assertEquals("feedList", VlcPlayerActivity.progressMode(true, true));
-        assertEquals("feed", VlcPlayerActivity.progressMode(true, false));       // SERIES
-        assertEquals("single", VlcPlayerActivity.progressMode(false, false));    // 单集
+        assertEquals("feedList", VlcProgress.progressMode(true, true));
+        assertEquals("feed", VlcProgress.progressMode(true, false));       // SERIES
+        assertEquals("single", VlcProgress.progressMode(false, false));    // 单集
         // feedList 与 feed 必须能区分：否则前端「刷走不记历史」会把整部剧连播也吞了。
-        org.junit.Assert.assertNotEquals(VlcPlayerActivity.progressMode(true, true),
-                VlcPlayerActivity.progressMode(true, false));
+        org.junit.Assert.assertNotEquals(VlcProgress.progressMode(true, true),
+                VlcProgress.progressMode(true, false));
     }
 }

@@ -1,5 +1,5 @@
 /**
- * 导航动作：首页 / 类型 / 搜索 / 详情 / 设置，以及分类胶囊与预热。
+ * 导航动作：首页 / 类型 / 搜索 / 详情 / 设置，以及分类切换。
  *
  * <p>2026-10-23 从 app.js 拆出。app.js 4280 行、236 个顶层声明，其中 2435 行没有
  * 一条分节线，改一处得全文搜。这里只搬**顶层函数声明** —— 它们靠提升生效，
@@ -9,49 +9,6 @@
  * app.html 里这七块排在 app.js 之前。
  */
 'use strict';
-
-function scheduleCategoryWarmup() {
-  clearTimeout(warmupTimer);
-  const token = routeToken;
-  warmupTimer = setTimeout(() => {
-    if (token === routeToken) runCategoryWarmup();
-  }, 2500);
-}
-
-async function runCategoryWarmup() {
-  const token = routeToken, source = window.HG_SOURCE_KEY;
-  const active = () => token === routeToken && source === window.HG_SOURCE_KEY
-    && state.route === 'category' && !document.hidden && !netCoolingDown();
-  if (warming || !active() || !state.category) return;
-  warming = true;
-  const tab = state.tab;
-  try {
-    const ids = (siteUi().categoryIds || {})[tab] || [];
-    const sub = subIndex(tab);
-    const neighbors = new Set([ids[sub + 1], ids[sub - 1]]);
-    let requested = false;
-    for (const id of neighbors) {
-      if (!active()) return;
-      if (id == null || id === ids[sub]) continue;
-      const cacheKey = `category:${id}:1`;
-      const cached = readCache(cacheKey);
-      if (cached?.data && catalogCacheFresh(cached.at)) continue;
-      if (requested) await new Promise(resolve => setTimeout(resolve, 400));
-      if (!active()) return;
-      requested = true;
-      try {
-        const data = await api('category', { id, page: 1 }, undefined, 'background');
-        if (!active() || !asArray(data?.items).length) return;
-        writeCache(cacheKey, data);
-      } catch (error) {
-        console.warn('[category] 预热停止');
-        return;
-      }
-    }
-  } finally {
-    warming = false;
-  }
-}
 
 function applySubSelection(sub) {
   const page = content.querySelector('.category-page');
@@ -379,9 +336,9 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
   // 那中间有一次多余的骨架屏：缓存明明在手，用户还是要先看见一屏闪白，再被内容
   // 替换掉。`readCache` 是同步读 localStorage，几十微秒的事，放在骨架屏之前没有代价。
   const id = categoryId();
-  const source = window.HG_SOURCE_KEY;
+  const source = window.HG_SOURCE_KEY, scope = window.HG_CACHE_SCOPE;
   const active = () => token === routeToken && state.route === 'category' && categoryId() === id
-    && source === window.HG_SOURCE_KEY;
+    && source === window.HG_SOURCE_KEY && scope === window.HG_CACHE_SCOPE;
   const cached = readCache(`category:${id}:1`);
   if (token !== routeToken) return;
   // 缓存够新就直接用，不发请求。
@@ -423,7 +380,7 @@ async function goCategory(tab, sub = subIndex(tab), keepCompact = false) {
     if (initialCount && !asArray(fresh?.items).length) throw new Error('分类刷新为空');
   } catch (error) {
     if (!active()) return;
-    clearTimeout(warmupTimer);
+    cancelCategoryWarmup();
     setCategoryBusy(false);
     if (!state.category) renderError(error, 'category');
     else console.warn('[category] 刷新失败，保留缓存');

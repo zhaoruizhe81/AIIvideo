@@ -32,7 +32,8 @@ final class VlcSession {
 
     private static final class Episode {
         long at;
-        long position;
+        long position = -1; // 尚无进度时才允许使用启动参数里的续播点。
+        boolean finished;
         boolean refreshed;
         final Set<String> broken = new HashSet<>();
     }
@@ -41,17 +42,35 @@ final class VlcSession {
     private Episode episode(int pos) { return episodes.computeIfAbsent(pos, key -> new Episode()); }
 
     void progress(int pos, long time) {
-        if (time > 0) episode(pos).position = time;
+        if (time > 0 && !isFinished(pos)) episode(pos).position = time;
     }
 
     long resume(int pos, long fallback) {
         Episode entry = episodes.get(pos);
-        return entry != null && entry.position > 0 ? entry.position : fallback;
+        return entry != null && entry.position >= 0 ? entry.position : fallback;
     }
 
-    void finished(int pos) { episode(pos).position = 0; }
+    void finished(int pos) {
+        Episode entry = episode(pos);
+        entry.finished = true;
+        entry.position = 0;
+    }
+
+    boolean isFinished(int pos) {
+        Episode entry = episodes.get(pos);
+        return entry != null && entry.finished;
+    }
+
+    /** 只在正片起播时清除完播标记。预热和滑到别的页都不算重播。 */
+    void beginPlayback(int pos) { episode(pos).finished = false; }
 
     boolean accept(int pos, String url, String[] alts, long at) {
+        // 下载编号不受临时线路时限约束。每次装载都由下载仓库重新核对文件。
+        if (OfflinePlayback.isUrl(url)) {
+            invalidate(pos);
+            rememberUrl(pos, url);
+            return true;
+        }
         Episode entry = episode(pos);
         if (expired(at, System.currentTimeMillis())) return false;
         ArrayList<String> usable = new ArrayList<>();
@@ -81,7 +100,8 @@ final class VlcSession {
     // 只在重新装载时检查，正常播放超过两分钟不会中断。
     String reusableUrl(int pos) {
         Episode entry = episodes.get(pos);
-        if (entry != null && hasUrl(pos) && expired(entry.at, System.currentTimeMillis())) {
+        if (entry != null && hasUrl(pos) && !OfflinePlayback.isUrl(urlOf(pos))
+                && expired(entry.at, System.currentTimeMillis())) {
             invalidate(pos);
             entry.broken.clear();
             entry.refreshed = false;
@@ -92,7 +112,7 @@ final class VlcSession {
     String failOver(int pos) {
         Episode entry = episode(pos);
         String current = urlOf(pos);
-        if (current == null) return null;
+        if (current == null || OfflinePlayback.isUrl(current)) return null;
         entry.broken.add(current);
         String[] alts = altCache.get(pos);
         int next = alts == null || expired(entry.at, System.currentTimeMillis())
@@ -106,6 +126,7 @@ final class VlcSession {
     }
 
     boolean requestRefresh(int pos) {
+        if (OfflinePlayback.isUrl(urlOf(pos))) return false;
         Episode entry = episode(pos);
         if (entry.refreshed) return false;
         entry.refreshed = true;
@@ -134,9 +155,6 @@ final class VlcSession {
 
     /** 页码 → 已经试到第几条备选线路。换线重试的游标。 */
     private final Map<Integer, Integer> altTried = new HashMap<Integer, Integer>();
-
-    /** 退到后台那一刻是不是正在播。回来时只在这条为真才自动续播。 */
-    private boolean wasPlaying;
 
     /** payload 会话代际；reset 递增，后台解析回包用来丢弃上一场的迟到结果。 */
     private int generation;
@@ -207,6 +225,13 @@ final class VlcSession {
 
     boolean hasFailed(int pos) { return failed.contains(pos); }
 
+    /** 自动跳页只选未失败的邻居。手动滑入和点击重试仍可清除该页的失败记录。 */
+    int skipTarget(int pos, int count) {
+        if (pos + 1 < count) return hasFailed(pos + 1) ? -1 : pos + 1;
+        if (pos > 0 && !hasFailed(pos - 1) && !isFinished(pos - 1)) return pos - 1;
+        return -1;
+    }
+
     // ── player ↔ 地址 ─────────────────────────────────────────────────
 
     String playingUrlOf(Object player) { return playingUrl.get(player); }
@@ -249,12 +274,6 @@ final class VlcSession {
 
     void resetAlt(int pos) { altTried.remove(pos); }
 
-    // ── 续播 ──────────────────────────────────────────────────────────
-
-    boolean wasPlaying() { return wasPlaying; }
-
-    void setWasPlaying(boolean value) { wasPlaying = value; }
-
     // ── 整体 ──────────────────────────────────────────────────────────
 
     /** 当前会话代际，只在主线程读写。 */
@@ -276,6 +295,5 @@ final class VlcSession {
         resolving.clear();
         failed.clear();
         altTried.clear();
-        wasPlaying = false;
     }
 }

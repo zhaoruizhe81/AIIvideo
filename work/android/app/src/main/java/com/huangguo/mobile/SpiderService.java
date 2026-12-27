@@ -139,9 +139,9 @@ public class SpiderService extends Service {
 
     @Override
     public void onDestroy() {
-        // 进程回收前的收尾：销毁宿主 WebView，渲染进程随进程退出一起消失。
-        // 不做这一步的话，被主进程 stopService 时 WebView 的渲染线程可能多活几秒。
+        // 停服务后进程仍可能存活，显式释放沙箱与不挂窗口的站点页面。
         SpiderRuntime.shutdown();
+        SiteFetchWebView.init(null);
         super.onDestroy();
     }
 }

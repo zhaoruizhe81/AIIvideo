@@ -19,7 +19,7 @@ function page(document) {
   const calls = [], opened = [], notices = [];
   const w = vm.createContext({ state, content, scroll:{scrollTop:0}, console, URL,
     performance, setTimeout, clearTimeout,
-    routeToken:0, bannerChanging:false, detailCard:null, detailInflight:new Map(),
+    routeToken:0, detailCard:null, detailInflight:new Map(),
     listingObserver:null, categoryObserver:null, HG_SOURCE_KEY:'hgsrc:demo',
     HGCardTransition:{capture:() => null}, cover:{hydrate:noop}, document:document || {addEventListener:noop, querySelector:() => null},
     localStorage:{getItem:() => null, setItem:noop}, asArray:x => Array.isArray(x) ? x : [],
@@ -44,7 +44,8 @@ function page(document) {
     }
   });
   w.window = w;
-  for (const file of ['feed-player.js','app-bookmarks.js','app-catalog.js','app-render.js','app-nav.js','app-detail.js']) {
+  for (const file of ['feed-episodes.js','feed-session.js','feed-player.js','app-bookmarks.js','app-reconcile.js',
+    'app-preload.js','app-banner.js','app-catalog.js','app-render.js','app-nav.js','app-detail.js']) {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), w, {filename:file});
   }
   w.updateCompact = noop;

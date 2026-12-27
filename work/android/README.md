@@ -4,7 +4,7 @@
 
 ## 首次构建
 
-准备 JDK 17、Android SDK Platform 36、Python 3 和 Node.js。在 `local.properties` 中填写 `sdk.dir`，例如 `sdk.dir=/Users/master/Library/Android/sdk`，按本机 SDK 绝对路径替换。`scripts/build.sh` 会检查这个文件，单设 `ANDROID_HOME` 仍会报缺文件。
+准备 JDK 17、Android SDK Platform 36、Build Tools 35.0.0、Python 3 和 Node.js。使用仓库的 Gradle 8.11.1 Wrapper 与 Android Gradle 插件 8.10.1。在 `local.properties` 中填写 `sdk.dir`，例如 `sdk.dir=/Users/master/Library/Android/sdk`，按本机 SDK 绝对路径替换。`scripts/build.sh` 会检查这个文件，单设 `ANDROID_HOME` 仍会报缺文件。
 
 ```bash
 ./scripts/build.sh check    # 编译 debug Java、处理资源、合并 assets

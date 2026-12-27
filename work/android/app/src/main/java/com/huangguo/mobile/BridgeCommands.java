@@ -1,5 +1,6 @@
 package com.huangguo.mobile;
 
+import android.net.ConnectivityManager;
 import android.util.Log;
 import java.io.IOException;
 import java.util.HashMap;
@@ -74,9 +75,18 @@ final class BridgeCommands {
         registerWindow();
         registerContent();
         registerLibrary();
+        commands.put("offline-list", args -> OfflineStore.list(activity));
+        commands.put("offline-add", args -> OfflineStore.add(activity, args));
+        commands.put("offline-action", args -> OfflineStore.action(activity, args));
+        commands.put("offline-qualities", args -> {
+            if (!OfflineService.allowed(activity.getSystemService(ConnectivityManager.class),
+                    args.optBoolean("wifi", true))) return new JSONArray();
+            return OfflineTransfer.qualities(OfflineStore.address(args),
+                    SiteProfile.candidate(activity, OfflineStore.source(activity, args)));
+        });
         registerDiagnostics();
         commands.put("check-update", args -> updates.check(args.optBoolean("manual")));
-        commands.put("cached-update", args -> updates.cached());
+        commands.put("cached-update", args -> updates.downloadStatus());
         commands.put("download-update", args -> {
             installer.download(updates);
             return true;
@@ -132,23 +142,25 @@ final class BridgeCommands {
     private void registerLibrary() {
         commands.put("library", args -> store.library());
         commands.put("library-delete", args -> store.deleteLibraryItems(args));
+        commands.put("library-legacy", args -> store.legacyLibrary(args));
+        commands.put("library-claim", args -> store.claimLibrary(args));
         commands.put("episode-progress", args -> store.episodeProgress(args.optString(Text.ATTR_ID)));
         commands.put("bookmark-state", args -> store.hasBookmark(args.optString(Text.ATTR_ID)));
         commands.put("get-progress", args -> store.getProgress(args.optString(Text.ATTR_ID), args.optInt("episode", 1)));
         commands.put("get-latest-progress", args -> store.latestProgress(args.optString(Text.ATTR_ID)));
         commands.put("bookmark", args -> store.toggleBookmark(args));
         commands.put("clear-history", args -> {
-            store.clearHistory();
+            store.clearHistory(args);
             return true;
         });
         commands.put("clear-bookmarks", args -> {
-            store.clearBookmarks();
+            store.clearBookmarks(args);
             return true;
         });
         commands.put("like", args -> store.toggleLike(args));
         commands.put("like-state", args -> store.hasLike(args.optString(Text.ATTR_ID)));
         commands.put("clear-likes", args -> {
-            store.clearLikes();
+            store.clearLikes(args);
             return true;
         });
         commands.put("search-history", args -> store.searchHistory());
@@ -161,7 +173,7 @@ final class BridgeCommands {
             return true;
         });
         commands.put("clear-search", args -> {
-            store.clearSearch();
+            store.clearSearch(args);
             return true;
         });
     }

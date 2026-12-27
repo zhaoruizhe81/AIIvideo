@@ -10,13 +10,6 @@ async function playerCommand(command) {
 }
 
 // ── 播放器设置 ────────────────────────────────────────────────────────
-// 两条播放路径：WebView 里的 <video>（默认）和原生 libVLC（1.0.18 起）。
-//
-// 为什么需要第二条：<video> 用哪个解码器由系统 WebView 决定，页面上没有任何
-// 旋钮。于是同一部片在 A 机上能放、B 机上 MediaError 4（SRC_NOT_SUPPORTED）——
-// 差别只有那台设备有没有这个硬解、WebView 版本里带没带这个解码器，而软件解码
-// 这条路在 WebView 里根本不存在。走内置播放器之后解码链在 App 里，和设备硬解、
-// WebView 版本都脱钩。
 const PLAYER_PREF_KEY = 'hgpref:player';
 // 2026-10-17 起只用内置播放器（libVLC）。core 和 autoFallback 两个开关
 // 留着是为了兼容老设备上存过的偏好键，逻辑上已经不起作用 —— 播放一律走原生。
@@ -122,20 +115,6 @@ function nativePlayerInfo() {
     .catch(() => { state.nativeInfo = { native: false, abi: '' }; return state.nativeInfo; });
 }
 
-// 内置播放器（VlcPlayerActivity）按需向页面要播放地址的口子。
-// 成功返回 { url, alts, at }，解析中返回空串，超时或代理拒绝立即结束轮询。
-//
-// 两条硬约束：
-//   1) 必须是**同步**函数。原生用的是 evaluateJavascript，它不等 Promise ——
-//      返回 Promise 的话那边收到的是字符串 "{}"，等于永远拿不到地址。
-//   2) 结果要落在 window.__hgNativeEps 这个表里（外加 localStorage 缓存）。
-//      原生每 0.8 秒问一次，靠这张表把「正在解」和「解出来了」区分开。
-// feed-player.js 统一维护缓存、在途请求和同步失效入口 __hgForgetEpisode。
-/** 解析失败后的冷却期：期内 __hgNativeEpisode 不再触发新的解析。 */
-const RESOLVE_FAIL_TTL_MS = 45000;
-
-function hgNativeEpKey(id, ep) { return window.HGFeedPlayer.episodeKey(id, ep); }
-
 // 播放地址解析失败按阶段、类型和消息去重，每次会话最多写 10 条本地日志。
 const PLAY_RESOLVE_SEEN = new Set();
 function trackPlayResolveError(stage, code, message) {
@@ -153,31 +132,10 @@ function trackPlayResolveError(stage, code, message) {
   } catch (ignored) {}
 }
 
-function hgNativeResolve(id, ep) {
-  const key = hgNativeEpKey(id, ep);
-  if (window.__hgNativeEpsBusy[key]) return;   // 已经在解了，别重复打接口
-  const failure = window.__hgNativeEpsFailed[key];
-  const age = Date.now() - failure?.at;
-  if (age >= 0 && age < RESOLVE_FAIL_TTL_MS) {
-    if (failure.proxy) return { error: 'proxy' };
-    return failure.timeout ? { error: 'timeout' } : '';
-  }
-  window.HGFeedPlayer.resolveEpisode(api, id, ep).catch(error => {
-    if (!window.__hgNativeEpsFailed[key]) return;
-    trackPlayResolveError('resolve', (error && error.name) || 'error',
-      (error && error.message) || String(error));
-  });
-}
+window.__hgNativeEpisode = (id, ep) => window.HGOffline?.local(id, ep) || window.HGFeedEpisodes.pollEpisode(api, id, ep, error => {
+  trackPlayResolveError('resolve', error?.name || 'error', error?.message || String(error));
+});
 
-window.__hgNativeEpisode = (id, ep) => {
-  const key = hgNativeEpKey(id, ep);
-  const hit = window.HGFeedPlayer.recallEpisode(key);
-  if (hit) return hit;
-  return hgNativeResolve(id, ep) || '';
-};
-
-// 播放器模块（feed-player.js）从这里取设置和两条桥指令。挂 window 而不是加参数，
-// 是因为那块代码已经有一份 deps 列表，再加三个字段要动整个 create() 的签名。
 window.HG_PLAYER = {
   prefs: playerPrefs,
   save: savePlayerPrefs,
@@ -193,9 +151,7 @@ window.HG_PLAYER = {
 // H-2 续页：原生滑近尾且 hasMore 时调 __hgNativeFeedMore(listToken, fromIndex)。
 //   前端按 listToken 找到当前 feedContext，拉下一页 → appendFeedItems 追加（去重）
 //   → 调 __hgNativeFeedAppend(listToken, itemsJson, hasMore) 把增量交回原生。
-//   原生校验 listToken 仍一致才 append（防串台）。同一 listToken 的续页请求做去重，
-//   避免原生反复触发时并发拉同一页。
-const feedMoreInflight = new Set();
+//   原生校验 listToken，页面按会话区分使用相同 listToken 的两次续刷。
 
 // 拉下一页原始 items[]（按来源调对应 api）。返回 { raw, nextPage }。
 async function fetchFeedNextPage(context) {
@@ -218,8 +174,9 @@ async function fetchFeedNextPage(context) {
 
 window.__hgNativeFeedMore = (listToken, fromIndex) => {
   const context = state.feedContext;
+  const resources = state.feedResources;
   // listToken 对不上 = 已经不是这次会话了（换过列表/退出过），丢弃。
-  if (!context || String(context.listToken) !== String(listToken)) return;
+  if (!context || !resources || resources.loading || String(context.listToken) !== String(listToken)) return;
   if (!context.hasMore || context.nextPage == null) {
     // 没有更多了：明确告诉原生 hasMore=false，让它停止再触发。
     if (typeof window.__hgNativeFeedAppend === 'function') {
@@ -227,12 +184,9 @@ window.__hgNativeFeedMore = (listToken, fromIndex) => {
     }
     return;
   }
-  const guard = String(listToken) + ':' + context.nextPage;
-  if (feedMoreInflight.has(guard)) return;   // 同一页已在拉，别并发重复
-  feedMoreInflight.add(guard);
+  resources.loading = true;
   fetchFeedNextPage(context).then(({ raw, nextPage }) => {
-    // 回包期间会话可能已被替换 —— 再核一次 listToken。
-    if (!state.feedContext || String(state.feedContext.listToken) !== String(listToken)) return;
+    if (state.feedResources !== resources) return;
     const added = window.HGFeed.appendFeedItems(context, raw, nextPage);
     const itemsJson = JSON.stringify(added);
     if (typeof window.__hgNativeFeedAppend === 'function') {
@@ -243,7 +197,7 @@ window.__hgNativeFeedMore = (listToken, fromIndex) => {
   }).catch(error => {
     console.log('[feed] 续页失败：' + (error && error.message ? error.message : error));
   }).then(() => {
-    feedMoreInflight.delete(guard);
+    resources.loading = false;
   });
 };
 
@@ -263,46 +217,24 @@ window.__hgNativeFeedAppend = function (listToken, itemsJson, hasMore) {
   }
 };
 
-// ── 迭代2-C：原生圆形封面头像的解密数据钩子（与 rev-m2m3 约定，同步返回字符串）──
-// 原生 askPageOnce 同步取值，所以 __hgFeedCoverData(id) **必须同步返回字符串**：
-//   已就绪 → 'data:image/...;base64,...'；未就绪/无封面/解密失败 → ''（原生兜纯色圆）。
-// 解密是异步（cover.get(url) → api('cover') → Java 解密），故用缓存：
-//   window.__hgFeedCoverCache[id] = 'data:...' | ''（只存有效 data: 串）
-//   window.__hgFeedCoverReadySet[id] = true（该 id 已解过一次，命中即用）
-// 拉起竖滑时后台预热起点+后几条，尽量让原生首次 activate 即命中。
-window.__hgFeedCoverCache = window.__hgFeedCoverCache || {};    // id → dataStr
-window.__hgFeedCoverReadySet = window.__hgFeedCoverReadySet || {}; // id → 是否已解过
-
-// 从 feedContext 取某 id 的封面 url（找不到返回 ''）。
-function feedCoverUrlOf(id) {
-  const list = state.feedContext && Array.isArray(state.feedContext.items) ? state.feedContext.items : [];
-  const item = list.find(entry => String(entry.id) === String(id));
-  return item ? String(item.cover || '') : '';
-}
-
-// 后台解一条封面写缓存。返回 Promise（调用方可不 await）。
+// 原生同步读取头像。加载中用 null 占位，失败记空串，旧会话的回包只接触旧表。
 function warmFeedCover(id) {
+  const covers = state.feedResources?.covers;
   const key = String(id);
-  if (window.__hgFeedCoverReadySet[key]) return Promise.resolve(window.__hgFeedCoverCache[key] || '');
-  const url = feedCoverUrlOf(key);
-  if (!url) { window.__hgFeedCoverReadySet[key] = true; window.__hgFeedCoverCache[key] = ''; return Promise.resolve(''); }
-  // 复用 cover.js 的解密实例：内部 api('cover',{url}) → Java 解密 → data:；带去重与重试。
-  const p = (typeof cover !== 'undefined' && cover && typeof cover.get === 'function')
-    ? cover.get(url)
-    : api('cover', { url });
-  return p.then(data => {
-    const text = String(data || '');
-    // 只认 data: 开头的（Java 解密成功产物）；兜底原址 http(s) 原生解不了，当未就绪存 ''。
-    const ok = /^data:image\//i.test(text) ? text : '';
-    window.__hgFeedCoverCache[key] = ok;
-    window.__hgFeedCoverReadySet[key] = true;
-    return ok;
-  }).catch(() => {
-    window.__hgFeedCoverCache[key] = '';
-    window.__hgFeedCoverReadySet[key] = true;   // 失败也算解过一次，别每次 activate 都重解
-    return '';
-  });
+  if (!covers || covers.has(key)) return;
+  const url = state.feedContext.items.find(item => String(item.id) === key)?.cover;
+  if (!url) { covers.set(key, ''); return; }
+  covers.set(key, null);
+  const request = typeof cover !== 'undefined' && cover?.get ? cover.get(url) : api('cover', { url });
+  request.then(data => covers.set(key, /^data:image\//i.test(data) ? String(data) : ''))
+    .catch(() => covers.set(key, ''));
 }
+
+window.__hgFeedCoverData = id => {
+  warmFeedCover(id);
+  return state.feedResources?.covers.get(String(id)) || '';
+};
+window.__hgFeedCoverReady = id => state.feedResources?.covers.get(String(id)) != null;
 
 // 预热：起点及后若干条的封面（与 __hgFeedWarmLikes 同一起点节奏）。
 window.__hgFeedWarmCovers = function (items, startIndex) {
@@ -312,19 +244,6 @@ window.__hgFeedWarmCovers = function (items, startIndex) {
   for (let i = start; i < end; i += 1) {
     if (list[i] && list[i].id != null) warmFeedCover(list[i].id);
   }
-};
-
-// 原生进入某条时同步取封面 data；未就绪返回 '' 并后台补解（下次复读命中）。
-window.__hgFeedCoverData = function (id) {
-  const key = String(id);
-  if (window.__hgFeedCoverReadySet[key]) return String(window.__hgFeedCoverCache[key] || '');
-  warmFeedCover(key);                                  // 补解，不阻塞本次同步返回
-  return String(window.__hgFeedCoverCache[key] || ''); // 未就绪 → ''
-};
-
-// 该 id 封面缓存是否已就绪：'true'/'false' 字符串（原生据此决定是否 300ms 复读）。
-window.__hgFeedCoverReady = function (id) {
-  return Boolean(window.__hgFeedCoverReadySet[String(id)]);
 };
 
 // H-4 进详情：原生调 hgFeedOpenDetail(id)。前端进详情，并记下来源上下文以便返回续刷。

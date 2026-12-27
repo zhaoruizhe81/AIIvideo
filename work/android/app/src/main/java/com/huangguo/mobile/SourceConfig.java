@@ -15,6 +15,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.TreeSet;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -73,13 +76,30 @@ final class SourceConfig {
     static String identity(JSONObject config) {
         if (config == null) return "";
 
-        // spider 源（只有 web.spider、没有 origin/paths）：id 空间就是 spider 的 id。
-        // 不加这一段会掉到最下面那条 cfg| 分支 —— 手工写在本地的 spider 配置没有
-        // __url，于是恒为 "hgsrc:cfg|"，两个不同的 spider 源共用一份观看历史：
-        // 点开历史播的是另一部片子。静默张冠李戴，比报错糟得多。
         JSONObject spiderWeb = config.optJSONObject("web");
         String spiderId = spiderWeb == null ? "" : spiderWeb.optString("spider", "").trim();
-        if (spiderId.length() > 0) return "hgsrc:spider|" + spiderId;
+        if (!spiderId.isEmpty()) {
+            // 通用脚本可按站点参数切换片库。参数可能含令牌，备份里只保留摘要。
+            TreeSet<String> keys = new TreeSet<>();
+            keys.add("api");
+            JSONArray args = spiderWeb.optJSONArray("spiderArgs");
+            for (int i = 0; args != null && i < args.length(); i++) {
+                Object key = args.opt(i);
+                if (key instanceof String && !((String) key).isEmpty()) keys.add((String) key);
+            }
+            JSONArray namespace = new JSONArray().put(spiderId);
+            for (String key : keys) {
+                Object value = spiderWeb.opt(key);
+                if (value == null || value == JSONObject.NULL || "".equals(value)) continue;
+                namespace.put(key).put(stableArgument(value));
+            }
+            if (namespace.length() == 1) return "hgsrc:spider|" + spiderId;
+            try {
+                return "hgsrc:spider-v2|" + SourcePackage.digest(namespace.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception error) {
+                throw new IllegalStateException("内容源身份计算失败", error);
+            }
+        }
 
         String origin = config.optString("origin", "").trim();
         if (origin.length() > 0) {
@@ -91,6 +111,30 @@ final class SourceConfig {
 
         // 说不出 id 往哪儿翻（配置没配全），就退回配置地址 —— 至少不会和别的源撞上。
         return "hgsrc:cfg|" + config.optString("__url", "");
+    }
+
+    // 对象键顺序不影响片库身份，数组仍保留顺序。类型标记防止对象与数组混同。
+    private static Object stableArgument(Object value) {
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            JSONArray result = new JSONArray().put("object");
+            TreeSet<String> keys = new TreeSet<>();
+            Iterator<String> names = object.keys();
+            while (names.hasNext()) keys.add(names.next());
+            for (String key : keys) result.put(key).put(stableArgument(object.opt(key)));
+            return result;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value, result = new JSONArray().put("array");
+            for (int i = 0; i < array.length(); i++) result.put(stableArgument(array.opt(i)));
+            return result;
+        }
+        return value;
+    }
+
+    static String legacyIdentity(JSONObject config, String source) {
+        if (!source.startsWith("hgsrc:spider-v2|")) return source;
+        return "hgsrc:spider|" + config.optJSONObject("web").optString("spider", "").trim();
     }
     /**
      * 源的短名字，只给埋点用：spider 取地址最后一段（51cg / mrds66），REST 取主机名。
@@ -842,6 +886,11 @@ final class SourceConfig {
         CoverParamMemory.resetAll(context);
 
         // ② 先清数据库，再清所有版本留下的偏好文件。
+        try {
+            OfflineStore.reset(context, failed);
+        } catch (Exception e) {
+            failed.append("offline ");
+        }
         try {
             AppStore.resetAll(context);
         } catch (Exception e) {

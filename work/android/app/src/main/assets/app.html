@@ -23,8 +23,7 @@
          WebSocket / EventSource / sendBeacon 零使用（唯一命中在 spider-host.html
          的注释里，那是另一份文档、自带自己的 CSP）；hxm/http.js 走 HG_BRIDGE，
          数据面全走 AndroidHost 桥（JS 接口对象，不是 CSP 管的网络原语）。
-       · media-src 'none'：唯一的 <video> 在 feed-player.js 的 render() 里，那段
-         状态机不可达（播放全程在原生 VLC）；没有 <audio>/new Audio。
+       · media-src 'none'：播放全程在原生 VLC，主页面不加载媒体。
        · form-action 'none'：全部表单 preventDefault 后走桥，没有 .submit() 调用。
        · frame-src / object-src / base-uri：无 iframe、无 object/embed、无 <base>。
        spider-host.html 有自己的 meta CSP，与本页互不影响。 -->
@@ -56,6 +55,7 @@
   <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="detail-local.css">
+  <link rel="stylesheet" href="downloads.css">
   <link rel="stylesheet" href="settings-local.css">
   <link rel="stylesheet" href="setup-local.css">
   <link rel="stylesheet" href="motion.css">
@@ -170,6 +170,7 @@
       <button type="button" data-nav="ai"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8zM19 17l.6 1.4L21 19l-1.4.6L19 21l-.6-1.4L17 19l1.4-.6z"/></svg></span><span>AI</span></button>
       <button type="button" data-nav="library"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 21c.5-4.3 3-6.5 7.5-6.5s7 2.2 7.5 6.5"/></svg></span><span>我的</span></button>
     </nav>
+    <div id="downloads-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="downloads-title"></div>
     <div id="toast-host" role="status" aria-live="polite"></div>
     <div id="unlock-overlay" hidden>
       <section class="unlock-panel" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
@@ -226,17 +227,12 @@
   <script src="card-transition.js"></script>
   <script src="site-web.js"></script>
   <script src="setup.js"></script>
+  <!-- 首次解析 agedm-wasm: 地址时，feed-episodes.js 按依赖顺序加载本地 hxm 脚本。 -->
+  <script src="feed-episodes.js"></script>
+  <script src="feed-session.js"></script>
   <script src="feed-player.js"></script>
   <script src="cover.js"></script>
   <script src="adapters.js"></script>
-  <!-- AGE动漫 播放层：wasm 加解密 + 走 Java 桥的 HTTP。顺序不能换 ——
-       hxm-exec 定义 Go，hxm.wasm 提供字节，md5 推导密钥，http 是网络出口，agedm-play 串起来。 -->
-  <script src="hxm/hxm-exec.js"></script>
-  <script src="hxm/hxm.wasm.js"></script>
-  <script src="hxm/md5.js"></script>
-  <script src="hxm/hxm.js"></script>
-  <script src="hxm/http.js"></script>
-  <script src="hxm/agedm-play.js"></script>
   <!-- 从 app.js 拆出来的三块。都只在被调用时才碰 DOM 和状态，加载顺序只需要在
        app.js 之前，和 cover.js / adapters.js 一个做法：靠全局作用域通信。 -->
   <script src="model.js"></script>
@@ -250,16 +246,22 @@
   <script src="app-cache.js"></script>
   <script src="app-bookmarks.js"></script>
   <script src="app-playback.js"></script>
+  <script src="app-reconcile.js"></script>
+  <script src="app-preload.js"></script>
+  <script src="app-banner.js"></script>
   <script src="app-catalog.js"></script>
   <script src="app-settings.js"></script>
   <script src="app-library.js"></script>
   <script src="app-search.js"></script>
   <script src="app-render.js"></script>
   <script src="app-route.js"></script>
+  <script src="app-predictive-back.js"></script>
   <script src="app-nav.js"></script>
   <script src="app-detail.js"></script>
   <script src="app-list.js"></script>
   <script src="app-data.js"></script>
+  <script src="app-offline.js"></script>
+  <script src="app-downloads.js"></script>
   <script src="app.js"></script>
 
 </body>

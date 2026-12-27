@@ -79,7 +79,9 @@ function detailEpisodeMark(episode, row) {
   const status = row?.completed ? '已看完' : percent ? `已看 ${percent}%` : '';
   const progress = row?.completed ? '<span class="episode-done" aria-hidden="true">✓</span>'
     : percent ? `<span class="episode-progress" aria-hidden="true"><i style="width:${percent}%"></i></span>` : '';
-  return { label: `第 ${episode} 集${status ? '，' + status : ''}`, progress };
+  const downloaded = window.HGDownloads?.lookup(state.detail.id, episode);
+  return { label: `第 ${episode} 集${status ? '，' + status : ''}${downloaded ? '，已下载' : ''}`,
+    progress: progress + (downloaded ? `<span class="episode-downloaded" aria-hidden="true">${icon('check')}</span>` : '') };
 }
 
 function detailEpisodeButton(episode, selected) {
@@ -95,7 +97,22 @@ function detailChoices(loading, episodes, target) {
   if (loading) return '<div class="detail-loading" role="status">正在获取选集…</div>';
   if (!target) return '';
   const completed = episodes.reduce((sum, number) => sum + (state.detailProgress?.get(number)?.completed ? 1 : 0), 0);
-  return `<h2>选集<span class="episode-summary">${detailEpisodeSummary(episodes.length, completed)}</span></h2><div class="episode-grid">${episodes.map(number => detailEpisodeButton(number, number === target.episode)).join('')}</div>`;
+  return `<h2>选集<span class="episode-summary">${detailEpisodeSummary(episodes.length, completed)}</span>
+    <button type="button" class="detail-download" data-download="choose" aria-label="下载选集">${icon('update')}下载</button></h2>
+    <div class="episode-grid">${episodes.map(number => detailEpisodeButton(number, number === target.episode)).join('')}</div>`;
+}
+
+function patchDetailDownloads() {
+  if (state.route !== 'detail' || !state.detail) return;
+  const grid = content.querySelector('.episode-grid');
+  if (!grid) return;
+  for (const button of grid.children) {
+    const number = Number(button.dataset.episode);
+    if (!!button.querySelector('.episode-downloaded') === !!window.HGDownloads.lookup(state.detail.id, number)) continue;
+    const mark = detailEpisodeMark(number, state.detailProgress?.get(number));
+    button.setAttribute('aria-label', mark.label);
+    button.innerHTML = number + mark.progress;
+  }
 }
 
 function patchDetailChoices(page, previous, next) {
@@ -132,6 +149,7 @@ function renderDetail() {
   const loading = Boolean(state.detailLoading);
   const page = content.firstElementChild;
   const previous = page?.detailView;
+  if (!previous || previous.loading && !loading) window.HGDownloads?.refresh();
   const progress = state.detailProgress;
   // 片单回包只改变按钮。详情和逐集进度都按整份替换，复用上次的集序和续播目标。
   const episodes = previous && previous.rows === data.episodes ? previous.episodes : detailEpisodes(data);

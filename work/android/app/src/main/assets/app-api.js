@@ -289,8 +289,7 @@ function spiderErrorOf(action, error) {
  *
  *   ready    → 直链。agedm-wasm: 标记照旧留在 lines 里（老路径还认它）。
  *   declined → 源说了播不了（agedm 的 age_ 密文）。url 空是它刻意的，但 alts 里的
- *              `agedm-wasm:` 标记必须递上去 —— app-playback.js 的 hgNativeResolve 那段
- *              wasm 解析器就靠它工作，提前判失败等于把本来能播的那批也关掉。
+ *              `agedm-wasm:` 标记须保留，供 feed-episodes.js 按需加载解析器。
  *   empty    → 源什么都没给。这时候才抛，而且文案和 declined 分开写。
  */
 function episodeShapeOf(out, proxyStatus) {
@@ -386,7 +385,7 @@ function contentFallback(action, caps, args, deadline, priority) {
 }
 
 // 目录自行分配预算。episode 由逐集解析入口传入剩余时间，其他非内容动作沿用桥超时。
-const localDataActions = new Set(['library', 'library-delete', 'episode-progress', 'bookmark', 'bookmark-state', 'like', 'like-state',
+const localDataActions = new Set(['library', 'library-delete', 'library-legacy', 'library-claim', 'episode-progress', 'bookmark', 'bookmark-state', 'like', 'like-state',
   'get-progress', 'get-latest-progress', 'clear-history', 'clear-likes', 'clear-bookmarks',
   'search-history', 'migrate-search', 'save-search', 'clear-search', 'export-data', 'import-data',
   'source-file-open', 'source-file-install', 'source-file-cancel', 'source-file-export',
@@ -409,8 +408,10 @@ function remainingBudget(deadline) {
 }
 
 function catalogState() {
-  if (!catalogHealth || catalogHealth.source !== window.HG_SOURCE_KEY) {
-    catalogHealth = { source: window.HG_SOURCE_KEY, failures: 0, until: 0, probe: false, last: 0, generation: 0, pending: new Map() };
+  // 同一源更换地址后，旧地址的在途请求和冷却状态都要隔离。
+  const source = window.HG_SOURCE_KEY, scope = window.HG_CACHE_SCOPE;
+  if (!catalogHealth || catalogHealth.source !== source || catalogHealth.scope !== scope) {
+    catalogHealth = { source, scope, failures: 0, until: 0, probe: false, last: 0, generation: 0, pending: new Map() };
   }
   return catalogHealth;
 }

@@ -1,5 +1,5 @@
 /**
- * 页面栈、返回手势和路由。
+ * 页面栈、返回目标和路由。预测返回的预览与清理由 app-predictive-back.js 管理。
  *
  * <p>2026-10-23 从 app.js 拆出。app.js 4280 行、236 个顶层声明，其中 2435 行没有
  * 一条分节线，改一处得全文搜。这里只搬**顶层函数声明** —— 它们靠提升生效，
@@ -88,11 +88,12 @@ function updateBackEnabled() {
   // 在首页打开添加源面板时，也要让系统返回先关闭面板。
   const modalOpen = [unlockOverlay, confirmOverlay, document.getElementById('setup-overlay'), document.getElementById('search-history')]
     .some(overlay => overlay && !overlay.hidden);
-  window.AndroidHost?.setBackEnabled(modalOpen || !!document.getElementById('source-wait')?.open || !!window.libraryManaging?.() || !isRootColumn());
+  window.AndroidHost?.setBackEnabled(modalOpen || !!window.HGDownloads?.visible() || !!document.getElementById('source-wait')?.open || !!window.libraryManaging?.() || !isRootColumn());
 }
 
 function setRoute(route, returningNode) {
   stopBannerAuto();
+  if (state.route === 'category') cancelCategoryWarmup();
   // 换页就收起历史面板。留着的话从搜索结果退回来它还悬在半空，
   // 而且底下的页面已经换了 —— 一眼看去像是搜索框卡住了。
   hideSearchHistory();
@@ -148,19 +149,6 @@ function backDestination() {
   if (state.route === 'tags') return state.tagsReturn?.route || 'home';
   if (state.route === 'listing' && state.listing?.kind === 'tag-list') return state.listingReturn?.route || 'home';
   return state.route === 'home' ? null : 'home';
-}
-
-function clearPredictivePreview() {
-  clearTimeout(predictiveTimer);
-  if (predictiveFrame) cancelAnimationFrame(predictiveFrame);
-  predictiveFrame = null;
-  if (predictiveSourceNode && predictivePreview?.contains(predictiveSourceNode)) predictiveSourceNode.remove();
-  predictiveSourceNode = null;
-  predictivePreview?.remove();
-  predictivePreview = null;
-  document.getElementById('app').classList.remove('predictive-active');
-  scroll.style.removeProperty('transition');
-  scroll.style.removeProperty('transform');
 }
 
 // ── 刷视频态（抖音式竖滑）的 WebView 配合层 ──────────────────────────────

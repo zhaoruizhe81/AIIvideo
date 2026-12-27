@@ -60,6 +60,230 @@ public class AppStoreLibraryTest {
         return item(id).put("episode", episode).put("position", position).put("duration", 20000);
     }
 
+    private static JSONObject cms(String site) throws Exception {
+        return new JSONObject().put("name", site).put("web", new JSONObject().put("spider", "cms")
+                .put("spiderArgs", new JSONArray().put("api")).put("api", "https://" + site + ".test/vod"));
+    }
+
+    // 固定旧版键和版本，避免通过新版 identity/export 生成样本而掩盖兼容问题。
+    private static JSONObject oldBackup() throws Exception {
+        String old = "hgsrc:spider|cms";
+        return new JSONObject().put("version", 1)
+                .put("bookmarks", new JSONArray().put(item("001").put("source", old).put("addedAt", 10)))
+                .put("likes", new JSONArray().put(item("002").put("source", old).put("addedAt", 11)))
+                .put("progress", new JSONArray().put(progress("001", 2, 12000).put("source", old)
+                        .put("episodeCount", 4).put("completed", false).put("updatedAt", 12)))
+                .put("searchHistory", new JSONArray().put(new JSONObject().put("source", old)
+                        .put("word", "旧词").put("updatedAt", 13)));
+    }
+
+    @Test public void 旧库按勾选归属且重复导入不复活() throws Exception {
+        background(() -> {
+            LibraryDatabase.Records records = LibraryDatabase.get(context).records();
+            JSONObject old = oldBackup();
+            for (String kind : new String[]{"bookmarks", "likes", "progress"}) {
+                records.put(LibraryData.entry(old.getJSONArray(kind).getJSONObject(0), kind, "hgsrc:spider|cms"));
+            }
+            records.put(LibraryData.search("hgsrc:spider|cms", "旧词", 13));
+            records.mark(new LibraryDatabase.MigrationFlag("preferences-v1"));
+            SourceConfig.save(context, cms("a"));
+            JSONObject snapshot = store.library();
+            assertEquals(4, snapshot.getInt("legacyCount"));
+            assertFalse(store.hasBookmark("001"));
+            assertNull(store.latestProgress("001"));
+            assertEquals(0, store.searchHistory().length());
+            store.clearHistory();
+            store.clearLikes();
+            assertEquals(4, store.importData(old).getInt("skipped"));
+            JSONObject request = new JSONObject().put("target", snapshot.getString("source"));
+            JSONArray rows = store.legacyLibrary(request).getJSONArray("items");
+            JSONArray keys = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                if (!"likes".equals(row.getString("kind"))) keys.put(row.getString("key"));
+            }
+            assertEquals(3, keys.length());
+            request.put("keys", keys);
+            SourceConfig.save(context, cms("b"));
+            assertThrows(IllegalStateException.class, () -> store.claimLibrary(request));
+            SourceConfig.save(context, cms("a"));
+            assertEquals(3, store.claimLibrary(request).getInt("moved"));
+            assertThrows(IllegalStateException.class, () -> store.claimLibrary(request));
+            AppStore fresh = new AppStore(context);
+            assertTrue(fresh.hasBookmark("001"));
+            assertEquals(12000, fresh.getProgress("001", 2).getLong("position"));
+            assertEquals("旧词", fresh.searchHistory().getString(0));
+            assertEquals(4, fresh.importData(old).getInt("skipped"));
+            assertEquals(1, fresh.library().getInt("legacyCount"));
+            SourceConfig.save(context, cms("b"));
+            JSONObject second = new JSONObject().put("target", SourceConfig.identity(cms("b")));
+            JSONObject remaining = fresh.legacyLibrary(second).getJSONArray("items").getJSONObject(0);
+            assertEquals("likes", remaining.getString("kind"));
+            second.put("keys", new JSONArray().put(remaining.getString("key")));
+            assertEquals(1, fresh.claimLibrary(second).getInt("moved"));
+            assertTrue(fresh.hasLike("002"));
+            assertFalse(fresh.hasBookmark("001"));
+            JSONObject exported = fresh.exportData();
+            AppStore.resetAll(context);
+            assertEquals(4, fresh.importData(exported).getInt("added"));
+            assertTrue(fresh.hasLike("002"));
+            assertEquals(0, fresh.library().getInt("legacyCount"));
+            AppStore.resetAll(context);
+            assertEquals(4, fresh.importData(old).getInt("added"));
+            assertEquals(4, fresh.library().getInt("legacyCount"));
+        });
+    }
+
+    @Test public void 参数顺序和空值不影响来源身份() throws Exception {
+        JSONObject a = cms("a"), b = cms("a");
+        String original = SourceConfig.identity(a);
+        b.getJSONObject("web").remove("spiderArgs");
+        assertEquals(original, SourceConfig.identity(b));
+        a.getJSONObject("web").put("spiderArgs", new JSONArray().put("api").put("site"))
+                .put("site", new JSONObject().put("lang", "中文").put("code", 1));
+        b.getJSONObject("web").put("spiderArgs", new JSONArray().put("site").put("api").put("missing").put("api"))
+                .put("site", new JSONObject().put("code", 1).put("lang", "中文"));
+        assertEquals(SourceConfig.identity(a), SourceConfig.identity(b));
+        assertNotEquals(original, SourceConfig.identity(b));
+        b.getJSONObject("web").put("api", "").put("site", JSONObject.NULL);
+        assertEquals("hgsrc:spider|cms", SourceConfig.identity(b));
+    }
+
+    @Test public void 旧偏好无归属先保留且已知来源直接可见() throws Exception {
+        background(() -> {
+            SourceConfig.save(context, cms("a"));
+            String key = SourceConfig.identity(cms("a"));
+            prefs.edit().putString("bookmarks", new JSONObject().put("unknown", item("unknown"))
+                    .put("known", item("known").put("source", key)).toString()).commit();
+            assertEquals(0, store.migrateSearch(new JSONArray().put("旧词")).length());
+            assertTrue(store.hasBookmark("known"));
+            assertFalse(store.hasBookmark("unknown"));
+            assertEquals(2, store.library().getInt("legacyCount"));
+            assertEquals(2, new AppStore(context).library().getInt("legacyCount"));
+            JSONObject backup = store.exportData();
+            assertEquals(2, backup.getJSONArray("bookmarks").length());
+            assertEquals(1, backup.getJSONArray("searchHistory").length());
+            assertEquals(3, store.importData(backup).getInt("skipped"));
+        });
+    }
+
+    @Test public void 旧记录迁移失败全部回滚且冲突原件保留() throws Exception {
+        background(() -> {
+            SourceConfig.save(context, cms("a"));
+            store.importData(oldBackup());
+            JSONObject request = new JSONObject().put("target", SourceConfig.identity(cms("a")));
+            JSONArray rows = store.legacyLibrary(request).getJSONArray("items");
+            JSONArray keys = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) keys.put(rows.getJSONObject(i).getString("key"));
+            request.put("keys", keys);
+            store.recordProgress(progress("001", 2, 9000));
+            store.saveSearch("旧词");
+            androidx.sqlite.db.SupportSQLiteDatabase db = LibraryDatabase.get(context).getOpenHelper().getWritableDatabase();
+            db.execSQL("CREATE TRIGGER fail_claim BEFORE DELETE ON entries WHEN OLD.kind='likes' BEGIN SELECT RAISE(ABORT, 'fail_claim'); END");
+            try {
+                assertThrows(android.database.sqlite.SQLiteException.class, () -> store.claimLibrary(request));
+                assertFalse(store.hasBookmark("001"));
+                assertFalse(store.hasLike("002"));
+                assertEquals(4, store.library().getInt("legacyCount"));
+            } finally {
+                db.execSQL("DROP TRIGGER fail_claim");
+            }
+            assertEquals(2, store.claimLibrary(request).getInt("moved"));
+            assertEquals(2, store.library().getInt("legacyCount"));
+            assertEquals(9000, store.latestProgress("001").getLong("position"));
+            assertEquals(4, store.importData(oldBackup()).getInt("skipped"));
+        });
+    }
+
+    @Test public void 同脚本不同接口隔离且无参数身份不变() throws Exception {
+        background(() -> {
+            source("cms");
+            assertEquals("hgsrc:spider|cms", store.library().getString("source"));
+            JSONObject a = cms("a"), b = cms("b");
+            String key = SourceConfig.identity(a);
+            assertNotEquals("hgsrc:spider|cms", key);
+            assertNotEquals(key, SourceConfig.identity(b));
+            assertFalse(key.contains("a.test"));
+            assertEquals(key, SourceConfig.identity(cms("a").put("name", "别名").put("__url", "other")));
+            SourceConfig.save(context, a);
+            store.toggleBookmark(item("001"));
+            store.toggleLike(item("001"));
+            store.recordProgress(progress("001", 1, 7000));
+            store.recordProgress(progress("001", 2, 8000));
+            store.saveSearch("甲");
+            SourceConfig.save(context, b);
+            assertFalse(store.hasBookmark("001"));
+            assertFalse(store.hasLike("001"));
+            assertNull(store.latestProgress("001"));
+            assertEquals(0, store.searchHistory().length());
+            store.toggleBookmark(item("001"));
+            store.toggleLike(item("001"));
+            store.recordProgress(progress("001", 1, 9000));
+            store.saveSearch("乙");
+            store.recordProgress(progress("001", 2, 10000).put("source", key));
+            assertNull(store.getProgress("001", 2));
+            assertThrows(IllegalStateException.class, () -> store.deleteLibraryItems(new JSONObject()
+                    .put("source", key).put("kind", "likes").put("ids", new JSONArray().put("001"))));
+            JSONObject stale = new JSONObject().put("target", key);
+            assertThrows(IllegalStateException.class, () -> store.clearHistory(stale));
+            assertThrows(IllegalStateException.class, () -> store.clearBookmarks(stale));
+            assertThrows(IllegalStateException.class, () -> store.clearLikes(stale));
+            assertThrows(IllegalStateException.class, () -> store.clearSearch(stale));
+            assertTrue(store.hasBookmark("001"));
+            assertTrue(store.hasLike("001"));
+            assertEquals(9000, store.getProgress("001", 1).getLong("position"));
+            assertEquals("乙", store.searchHistory().getString(0));
+            store.clearHistory();
+            store.clearBookmarks();
+            store.clearLikes();
+            store.clearSearch();
+            SourceConfig.save(context, a);
+            AppStore fresh = new AppStore(context);
+            assertTrue(fresh.hasBookmark("001"));
+            assertTrue(fresh.hasLike("001"));
+            assertEquals(7000, fresh.getProgress("001", 1).getLong("position"));
+            assertEquals(10000, fresh.getProgress("001", 2).getLong("position"));
+            assertEquals("甲", fresh.searchHistory().getString(0));
+        });
+    }
+
+    @Test public void 纯短进度可统计清空且不再导出() throws Exception {
+        background(() -> {
+            store.recordProgress(progress("短", 1, 4000));
+            store.recordProgress(progress("短", 2, 5000));
+            assertEquals(0, store.library().getJSONArray("progress").length());
+            assertEquals(1, store.library().getInt("progressCount"));
+            assertEquals(2, store.exportData().getJSONArray("progress").length());
+            store.clearHistory();
+            assertEquals(0, store.library().getInt("progressCount"));
+            assertEquals(0, store.episodeProgress("短").length());
+            assertEquals(0, store.exportData().getJSONArray("progress").length());
+        });
+    }
+
+    @Test public void 满容量仅统计裁剪后保留的恢复记录() throws Exception {
+        background(() -> {
+            source("cms");
+            for (int i = 0; i < 50; i++) store.recordProgress(progress("v" + i, 1, 6000));
+            for (int i = 0; i < 20; i++) store.saveSearch("词" + i);
+            JSONObject backup = oldBackup();
+            backup.put("bookmarks", new JSONArray()).put("likes", new JSONArray());
+            JSONObject result = store.importData(backup);
+            assertEquals(0, result.getInt("added"));
+            assertEquals(0, result.getInt("imported"));
+            assertEquals(2, result.getInt("skipped"));
+            assertNull(store.latestProgress("001"));
+            assertFalse(store.searchHistory().toString().contains("旧词"));
+            JSONArray rows = backup.getJSONArray("progress");
+            rows.put(new JSONObject(rows.getJSONObject(0).toString()).put("updatedAt", System.currentTimeMillis() + 5000));
+            result = store.importData(backup);
+            assertEquals(1, result.getInt("added"));
+            assertEquals(0, result.getInt("updated"));
+            assertEquals(2, result.getInt("skipped"));
+            assertEquals(3, store.importData(backup).getInt("skipped"));
+        });
+    }
+
     @Test public void 缓存独立且主线程禁止访问片单() throws Exception {
         store.saveCache("home", item("cache"));
         assertEquals("cache", store.cached("home").getJSONObject("data").getString("id"));

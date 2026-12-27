@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// 只替换内存中的片单读取。进程重启后还原，绝不向设备写测试记录。
+// 仅在 WebView 内存中模拟已配置源和片单读取，进程重启后还原。
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 // 多轮同环境报告按轮取中位数，卡顿率按实际帧数加权。
@@ -45,6 +45,8 @@ try {
   const env = evaluate(async () => {
     document.querySelector('#setup-overlay').hidden = true;
     document.body.classList.remove('setup-open');
+    window.HGSetup.unconfigured = false;
+    document.getElementById('app').classList.remove('no-source');
     const source = window.HG_SOURCE_KEY || 'hongguo';
     const fixture = JSON.stringify({source, sourceName:'回归测试', likes:[],progress:[],
       bookmarks:Array.from({length:300}, (_,i)=>({source,id:'perf-'+i,title:'测试影片 '+i}))});

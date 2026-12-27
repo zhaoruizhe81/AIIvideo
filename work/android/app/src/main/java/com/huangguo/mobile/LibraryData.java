@@ -4,17 +4,21 @@ import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.huangguo.mobile.LibraryDatabase.Entry;
+import com.huangguo.mobile.LibraryDatabase.MigrationFlag;
 import com.huangguo.mobile.LibraryDatabase.Records;
 import com.huangguo.mobile.LibraryDatabase.Search;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** 备份只包含所有来源的可用记录。历史由逐集进度派生，缓存、偏好、账号和迁移标记不出库。 */
@@ -155,26 +159,118 @@ final class LibraryData {
     JSONObject merge(Records records) throws Exception {
         Set<String> progressSources = new HashSet<>();
         Set<String> searchSources = new HashSet<>();
-        int added = 0, updated = 0;
+        Map<String, Entry> written = new HashMap<>();
+        Map<String, Search> words = new HashMap<>();
+        Set<String> addedKeys = new HashSet<>();
         for (Entry entry : entries) {
             Entry old = records.find(entry.source, entry.kind, entry.id, entry.episode);
             if (old != null && old.at >= entry.at) continue;
+            if (entry.source.startsWith("hgsrc:spider|") && records.migrated(claimKey(entry))) continue;
             records.put(entry);
             if (entry.kind.equals("progress")) progressSources.add(entry.source);
-            if (old == null) added++; else updated++;
+            String key = new JSONArray().put(entry.source).put(entry.kind).put(entry.id).put(entry.episode).toString();
+            written.put(key, entry);
+            if (old == null) addedKeys.add(key);
         }
         for (Search search : searches) {
             long previous = records.searchTime(search.source, search.normalized);
             if (previous >= search.at) continue;
+            if (search.source.startsWith("hgsrc:spider|") && records.migrated(claimKey(search))) continue;
             records.put(search);
             searchSources.add(search.source);
-            if (previous == 0) added++; else updated++;
+            String key = new JSONArray().put(search.source).put(search.normalized).toString();
+            words.put(key, search);
+            if (previous == 0) addedKeys.add(key);
         }
         for (String source : progressSources) records.trimProgress(source);
         for (String source : searchSources) records.trimSearch(source);
+        // 裁剪可能淘汰刚写入的整部作品。同一主键多次出现也只计最后留下的一条。
+        int added = 0, updated = 0;
+        for (Map.Entry<String, Entry> row : written.entrySet()) {
+            Entry entry = row.getValue();
+            if (entry.kind.equals("progress") && records.find(entry.source, entry.kind, entry.id, entry.episode) == null) continue;
+            if (addedKeys.contains(row.getKey())) added++; else updated++;
+        }
+        for (Map.Entry<String, Search> row : words.entrySet()) {
+            Search search = row.getValue();
+            if (records.searchTime(search.source, search.normalized) == 0) continue;
+            if (addedKeys.contains(row.getKey())) added++; else updated++;
+        }
         return new JSONObject().put("version", VERSION).put("imported", added + updated)
                 .put("added", added).put("updated", updated)
                 .put("skipped", entries.size() + searches.size() - added - updated);
+    }
+
+    static LibraryData legacy(Records records, String source) {
+        LibraryData data = new LibraryData();
+        data.entries.addAll(records.entries(source));
+        data.searches.addAll(records.searches(source));
+        return data;
+    }
+
+    // 只标记用户确认过的具体版本。再导入旧备份时跳过该行，同 ID 的其他版本仍待确认。
+    private static String claimKey(Entry row) throws Exception {
+        JSONArray fields = new JSONArray().put(row.source).put(row.kind).put(row.id).put(row.episode)
+                .put(row.title).put(row.cover).put(row.episodeCount).put(row.position).put(row.duration)
+                .put(row.completed).put(row.at);
+        return "claim-v1:" + SourcePackage.digest(fields.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String claimKey(Search row) throws Exception {
+        JSONArray fields = new JSONArray().put(row.source).put(row.word).put(row.at);
+        return "claim-v1:" + SourcePackage.digest(fields.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    JSONObject preview() throws Exception {
+        JSONArray items = new JSONArray();
+        for (Entry row : entries) {
+            items.put(new JSONObject().put("key", claimKey(row)).put("kind", row.kind).put("title", row.title)
+                    .put("id", row.id).put("episode", row.episode).put("at", row.at));
+        }
+        for (Search row : searches) {
+            items.put(new JSONObject().put("key", claimKey(row)).put("kind", "search").put("title", row.word).put("at", row.at));
+        }
+        return new JSONObject().put("items", items);
+    }
+
+    JSONObject claim(Records records, String previous, String target, JSONArray keys) throws Exception {
+        Set<String> pending = new HashSet<>();
+        for (int i = 0; i < keys.length(); i++) {
+            Object key = keys.opt(i);
+            if (!(key instanceof String)) throw new IllegalArgumentException("无效的旧记录");
+            pending.add((String) key);
+        }
+        if (pending.isEmpty()) throw new IllegalArgumentException("请选择旧记录");
+        LibraryData selected = new LibraryData();
+        for (Entry row : entries) {
+            if (pending.remove(claimKey(row))) selected.entries.add(row);
+        }
+        for (Search row : searches) {
+            if (pending.remove(claimKey(row))) selected.searches.add(row);
+        }
+        if (!pending.isEmpty()) throw new IllegalStateException("旧记录已变化，请重新选择");
+        for (Entry row : selected.entries) row.source = target;
+        for (Search row : selected.searches) row.source = target;
+        selected.merge(records);
+        // 同刻冲突、已有更新记录或超出容量时保留旧件，绝不只因尝试了写入就移除。
+        int moved = 0;
+        for (Entry row : selected.entries) {
+            Entry saved = records.find(target, row.kind, row.id, row.episode);
+            if (saved == null || !claimKey(row).equals(claimKey(saved))) continue;
+            row.source = previous;
+            records.mark(new MigrationFlag(claimKey(row)));
+            records.removeEntry(previous, row.kind, row.id, row.episode);
+            moved++;
+        }
+        for (Search row : selected.searches) {
+            Search saved = records.findSearch(target, row.normalized);
+            if (saved == null || !claimKey(row).equals(claimKey(saved))) continue;
+            row.source = previous;
+            records.mark(new MigrationFlag(claimKey(row)));
+            records.removeSearch(previous, row.normalized);
+            moved++;
+        }
+        return new JSONObject().put("moved", moved);
     }
 
     private static JSONObject read(SharedPreferences prefs, String key) {

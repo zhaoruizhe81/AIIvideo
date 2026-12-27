@@ -89,6 +89,35 @@ public class LibraryManagementTest {
         assertNotNull(call("get-latest-progress", video));
     }
 
+    @Test public void 桥接按确认的源迁入单集并拦截旧清空请求() throws Exception {
+        JSONObject old = (JSONObject) call("library", new JSONObject());
+        SourceConfig.save(context, new JSONObject().put("web", new JSONObject().put("spider", "a")
+                .put("api", "https://a.test/vod").put("spiderArgs", new JSONArray().put("api"))));
+        JSONObject snapshot = (JSONObject) call("library", new JSONObject());
+        assertEquals(5, snapshot.getInt("legacyCount"));
+        JSONObject args = new JSONObject().put("target", snapshot.getString("source")).put("source", "hongguo");
+        JSONArray items = ((JSONObject) call("library-legacy", args)).getJSONArray("items");
+        JSONArray keys = new JSONArray();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject row = items.getJSONObject(i);
+            if (row.optInt("episode") == 8) keys.put(row.getString("key"));
+        }
+        assertEquals(1, keys.length());
+        assertEquals(1, ((JSONObject) call("library-claim", args.put("keys", keys))).getInt("moved"));
+        JSONObject stale = new JSONObject().put("target", old.getString("source"));
+        for (String action : new String[]{"clear-history", "clear-likes", "clear-bookmarks", "clear-search"}) {
+            java.util.concurrent.ExecutionException failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> call(action, stale));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+        }
+        assertEquals(8, ((JSONObject) call("get-latest-progress", video)).getInt("episode"));
+        assertEquals(1, ((JSONArray) call("episode-progress", video)).length());
+        assertEquals(true, call("clear-history", args));
+        snapshot = (JSONObject) call("library", new JSONObject());
+        assertEquals(0, snapshot.getInt("progressCount"));
+        assertEquals(4, snapshot.getInt("legacyCount"));
+    }
+
     @Test public void 无效批次回滚且切源后旧请求失效() throws Exception {
         JSONObject args = selection("likes");
         FutureTask<Void> task = new FutureTask<>(() -> {

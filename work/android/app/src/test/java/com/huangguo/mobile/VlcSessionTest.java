@@ -60,6 +60,21 @@ public class VlcSessionTest {
         assertFalse("滑回来必须重新给机会，上一次可能只是网络抖了", s.hasFailed(4));
     }
 
+    @Test public void 自动翻页不回到失败或刚播完的邻居() {
+        VlcSession s = new VlcSession();
+        assertEquals(-1, s.skipTarget(0, 1));
+        assertEquals(1, s.skipTarget(2, 3));
+        s.markFailed(1);
+        assertEquals(2, s.skipTarget(1, 3));
+        s.markFailed(2);
+        assertEquals(-1, s.skipTarget(2, 3));
+        assertEquals(-1, s.skipTarget(1, 3));
+        s.clearFailed(1);
+        s.finished(1);
+        assertEquals(-1, s.skipTarget(2, 3));
+        assertEquals(3, s.skipTarget(2, 4));
+    }
+
     /**
      * 换线游标：每次取下一条就前进一格，到上限收手。
      *
@@ -104,7 +119,7 @@ public class VlcSessionTest {
         s.markFailed(2);
         s.takeNextAlt(3, 5);
         s.setPlayingUrl(player, "https://cdn/a");
-        s.setWasPlaying(true);
+        s.finished(3);
 
         s.reset();
 
@@ -113,7 +128,7 @@ public class VlcSessionTest {
         assertFalse(s.hasFailed(2));
         assertEquals(0, s.altCursor(3));
         assertNull(s.playingUrlOf(player));
-        assertFalse(s.wasPlaying());
+        assertFalse(s.isFinished(3));
     }
 
     /**

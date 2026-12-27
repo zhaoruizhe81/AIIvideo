@@ -93,7 +93,7 @@ final class AppStore {
             String source = identity.isEmpty() ? "hongguo" : identity;
             // 首次启动可以直接浏览媒体库。等有真实来源后再归属旧版无来源的记录。
             if (!identity.isEmpty() && !records.migrated(LEGACY)) {
-                LibraryData.migrate(records, preferences, source);
+                LibraryData.migrate(records, preferences, SourceConfig.legacyIdentity(config, source));
                 records.mark(new MigrationFlag(LEGACY));
             }
             return work.run(records, source, config);
@@ -107,6 +107,7 @@ final class AppStore {
             Records records = db.records();
             records.resetEntries();
             records.resetSearch();
+            records.resetClaims();
             records.mark(new MigrationFlag(LEGACY));
             records.mark(new MigrationFlag(SEARCH));
         });
@@ -171,12 +172,37 @@ final class AppStore {
     }
 
     JSONObject library() {
-        return transactionWithConfig((records, source, config) -> new JSONObject()
+        return transactionWithConfig((records, source, config) -> {
+            String legacy = SourceConfig.legacyIdentity(config, source);
+            return new JSONObject()
                 .put("source", source)
                 .put("sourceName", sourceName(config))
+                .put("legacyCount", legacy.equals(source) ? 0 : records.legacyCount(legacy))
+                .put("progressCount", records.progressCount(source))
                 .put("bookmarks", LibraryData.array(records.marks(source, "bookmarks")))
                 .put("likes", LibraryData.array(records.marks(source, "likes")))
-                .put("progress", LibraryData.array(records.history(source))));
+                .put("progress", LibraryData.array(records.history(source)));
+        });
+    }
+
+    JSONObject legacyLibrary(JSONObject args) {
+        return transactionWithConfig((records, source, config) ->
+                LibraryData.legacy(records, legacySource(args, source, config)).preview());
+    }
+
+    JSONObject claimLibrary(JSONObject args) {
+        return transactionWithConfig((records, source, config) -> {
+            String legacy = legacySource(args, source, config);
+            return LibraryData.legacy(records, legacy).claim(records, legacy, source, args.getJSONArray("keys"));
+        });
+    }
+
+    private static String legacySource(JSONObject args, String source, JSONObject config) {
+        String legacy = SourceConfig.legacyIdentity(config, source);
+        if (source.equals(legacy) || !source.equals(args.opt("target"))) {
+            throw new IllegalStateException("内容源已切换，请重新读取旧记录");
+        }
+        return legacy;
     }
 
     int deleteLibraryItems(JSONObject args) {
@@ -199,16 +225,26 @@ final class AppStore {
         });
     }
 
-    private void clear(String kind) {
+    private static void checkClearSource(JSONObject args, String source) {
+        if (args != null && args.has("target") && !source.equals(args.opt("target"))) {
+            throw new IllegalStateException("内容源已切换，请重新确认清空范围");
+        }
+    }
+
+    private void clear(String kind, JSONObject args) {
         transaction((records, source) -> {
+            checkClearSource(args, source);
             records.clear(source, kind);
             return null;
         });
     }
 
-    void clearHistory() { clear("progress"); }
-    void clearBookmarks() { clear("bookmarks"); }
-    void clearLikes() { clear("likes"); }
+    void clearHistory() { clearHistory(null); }
+    void clearBookmarks() { clearBookmarks(null); }
+    void clearLikes() { clearLikes(null); }
+    void clearHistory(JSONObject args) { clear("progress", args); }
+    void clearBookmarks(JSONObject args) { clear("bookmarks", args); }
+    void clearLikes(JSONObject args) { clear("likes", args); }
 
     private static JSONArray words(Records records, String source) {
         JSONArray result = new JSONArray();
@@ -229,24 +265,28 @@ final class AppStore {
     }
 
     JSONArray migrateSearch(JSONArray history) {
-        return transaction((records, source) -> {
+        return transactionWithConfig((records, source, config) -> {
             if (!records.migrated(SEARCH)) {
+                String legacy = SourceConfig.legacyIdentity(config, source);
                 // 旧数组新词在前，排在已写入 Room 的搜索之后。
                 for (int i = 0; i < history.length() && i < 20; i++) {
                     Object value = history.opt(i);
                     if (!(value instanceof String) || ((String) value).trim().isEmpty()) continue;
-                    Search search = LibraryData.search(source, (String) value, 20 - i);
-                    if (records.searchTime(source, search.normalized) == 0) records.put(search);
+                    Search search = LibraryData.search(legacy, (String) value, 20 - i);
+                    if (records.searchTime(legacy, search.normalized) == 0) records.put(search);
                 }
-                records.trimSearch(source);
+                records.trimSearch(legacy);
                 records.mark(new MigrationFlag(SEARCH));
             }
             return words(records, source);
         });
     }
 
-    JSONArray clearSearch() {
+    JSONArray clearSearch() { return clearSearch(null); }
+
+    JSONArray clearSearch(JSONObject args) {
         return transaction((records, source) -> {
+            checkClearSource(args, source);
             records.clearSearch(source);
             records.mark(new MigrationFlag(SEARCH));
             return new JSONArray();

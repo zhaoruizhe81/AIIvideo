@@ -7,7 +7,7 @@ const vm = require('vm');
 const assert = require('assert').strict;
 const root = path.resolve(process.argv[2] || path.join(__dirname, '../app/src/main/assets'));
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const scripts = Array.from(read('app.html').matchAll(/<script src="(app[^"/]*\.js)"/g), match => match[1]);
+const scripts = Array.from(read('app.html').matchAll(/<script src="((?:app|feed-)[^"/]*\.js)"/g), match => match[1]);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function page() {
@@ -23,7 +23,7 @@ function page() {
     MutationObserver: function () { this.observe = noop; }, addEventListener: noop,
     AndroidHost: { request: noop }, localStorage: { getItem:key => storage.get(key), setItem:(k,v) => storage.set(k,v), removeItem:key => storage.delete(key) },
     HGCardTransition: { capture: () => null }, HGCover: { create: () => ({ hydrate: noop }) },
-    HGShape: { create: () => ({}) }, HGFeedPlayer: { create: () => ({}) },
+    HGShape: { create: () => ({}) },
     request(action, args, timeout) { return new Promise((resolve, reject) => pending.push({ action, args, timeout, resolve, reject })); }
   });
   w.window = w;

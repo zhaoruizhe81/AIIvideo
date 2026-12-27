@@ -38,8 +38,8 @@ function bridgeCall(action, args = {}, timeoutMs) {
     }, budget) : null;
     const finish = fn => value => { if (timer) clearTimeout(timer); fn(value); };
     callbacks.set(id, { resolve: finish(resolve), reject: finish(reject) });
-    // 片单删除必须原样传递选择时的源身份，原生事务用它防止跨源误删。
-    const passThrough = action === 'library-delete' || action.startsWith('source-file-');
+    // 片单删除和离线下载必须原样传递选择时的源身份，原生再次核对。
+    const passThrough = action === 'library-delete' || action.startsWith('source-file-') || action.startsWith('offline-');
     try { AndroidHost.request(id, action, JSON.stringify(passThrough ? args : { ...args, source: contentSource })); }
     catch (error) { if (timer) clearTimeout(timer); callbacks.delete(id); reject(error); }
   });
@@ -219,6 +219,7 @@ const state = {
   // listToken/hasMore/nextPage）。续页回调 __hgNativeFeedMore 按 listToken 找它，
   // 拉回的增量经 __hgNativeFeedAppend 交给原生，不写回 state.category/search/listing。
   feedContext: null,
+  feedResources: null, feedIndex: 0, feedReturnId: '',
   // 从竖滑「点进详情」时记下来源（{ context, index }），详情返回时前端据此续刷
   // （原生自保活是主路径，这里是前端重建的兜底）。命名固定，T3 壳/route 复用。
   feedReturnContext: null,
@@ -259,14 +260,7 @@ let toastTimer;
 let listingObserver;
 let categoryObserver;
 const screenSnapshots = {};
-let predictivePreview;
-let predictiveTimer;
-let predictiveSourceNode;
-let predictiveFrame;
-let pendingPredictiveProgress = 0;
 let detailCard;
-let bannerChanging = false;
-let bannerTimer;
 let lastDockTap = { tab: '', at: 0 };
 let appVersion = '';
 
@@ -481,135 +475,13 @@ const ERROR_ICONS = {
 
 function isRootColumn() { return ['home', 'category', 'library'].includes(state.route); }
 
-window.hgPredictiveBackStart = fromRight => {
-  clearPredictivePreview();
-  window.HGMotion?.stop();
-  if (reducedMotionQuery?.matches || document.getElementById('source-wait').open || !document.getElementById('setup-overlay').hidden || !confirmOverlay.hidden || !unlockOverlay.hidden ||
-      window.localDataPageOpen?.() || window.libraryManaging?.() || !searchHistoryPanel.hidden) return false;
-  if (state.route === 'detail' && detailCard && confirmOverlay.hidden && unlockOverlay.hidden) {
-    detailCard.fromRight = fromRight;
-    return detailCard.begin();
-  }
-  const destination = backDestination();
-  const fromDetail = state.route === 'detail' && state.previous?.route === destination && state.previous.pageNode;
-  const snapshot = fromDetail ? state.previous : screenSnapshots[destination];
-  if (!snapshot?.pageNode || snapshot.pageNode.isConnected || (!fromDetail && snapshot.source !== window.HG_SOURCE_KEY)) return false;
-  const preview = document.createElement('div');
-  preview.className = 'back-preview';
-  preview.setAttribute('aria-hidden', 'true');
-  if (state.route === 'detail' || state.route === 'settings') {
-    const header = document.querySelector('#app > .app-top').cloneNode(true);
-    const settings = header.querySelector('.header-settings');
-    settings.hidden = destination !== 'library';
-    if (destination === 'library') {
-      const input = header.querySelector('.search-input');
-      input.placeholder = '搜索历史、喜欢和收藏';
-      input.value = state.libraryQuery;
-    }
-    header.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
-    preview.appendChild(header);
-  }
-  const holder = document.createElement('div');
-  holder.style.transform = `translateY(${-snapshot.scrollTop}px)`;
-  predictiveSourceNode = snapshot.pageNode;
-  holder.appendChild(predictiveSourceNode);
-  preview.appendChild(holder);
-  document.getElementById('app').appendChild(preview);
-  preview.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
-    row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
-  });
-  document.getElementById('app').classList.add('predictive-active');
-  scroll.style.transition = 'none';
-  predictivePreview = preview;
-  predictivePreview.fromRight = fromRight;
-  return true;
-};
-
-window.hgPredictiveBackProgress = progress => {
-  if (state.route === 'detail' && detailCard?.phase === 'dragging') {
-    detailCard.predictive(Math.max(0, Math.min(1, progress)), detailCard.fromRight);
-    return;
-  }
-  if (!predictivePreview) return;
-  pendingPredictiveProgress = Math.max(0, Math.min(1, progress));
-  if (predictiveFrame) return;
-  predictiveFrame = requestAnimationFrame(() => {
-    predictiveFrame = null;
-    if (!predictivePreview) return;
-    const direction = predictivePreview.fromRight ? -1 : 1;
-    scroll.style.transform = `translate3d(${direction * pendingPredictiveProgress * 100}%,0,0)`;
-  });
-};
-
-window.hgPredictiveBackCancel = () => {
-  if (state.route === 'detail' && detailCard?.phase === 'dragging') { detailCard.cancel(); return; }
-  if (!predictivePreview) return;
-  if (predictiveFrame) cancelAnimationFrame(predictiveFrame);
-  predictiveFrame = null;
-  scroll.style.transition = 'transform 180ms ease-out';
-  scroll.style.transform = 'translate3d(0,0,0)';
-  predictiveTimer = setTimeout(clearPredictivePreview, 180);
-};
-
-window.hgPredictiveBackCommit = () => {
-  if (state.route === 'detail' && detailCard?.phase === 'dragging' && confirmOverlay.hidden && unlockOverlay.hidden) {
-    detailCard.close(); return true;
-  }
-  if (!predictivePreview) return window.hgBack();
-  if (predictiveFrame) cancelAnimationFrame(predictiveFrame);
-  predictiveFrame = null;
-  const direction = predictivePreview.fromRight ? -1 : 1;
-  scroll.style.transition = 'transform 150ms ease-out';
-  scroll.style.transform = `translate3d(${direction * 100}%,0,0)`;
-  predictiveTimer = setTimeout(() => {
-    const oldPage = content.firstElementChild;
-    if (!window.hgBack()) { clearPredictivePreview(); return; }
-    if (content.firstElementChild !== oldPage) { clearPredictivePreview(); return; }
-    // 只收自己这一手势的尾：predictivePreview 被新手势换掉后就不再动全局，
-    // 否则一次滞留的收尾会把它正在拖的预览一把清掉。
-    const previewAtCommit = predictivePreview;
-    const settleBack = () => {
-      changed.disconnect();
-      if (predictivePreview === previewAtCommit) clearPredictivePreview();
-    };
-    const changed = new MutationObserver(() => {
-      if (content.firstElementChild === oldPage) return;
-      settleBack();
-    });
-    changed.observe(content, { childList: true });
-    // 兜底断开必须挂局部定时器：predictiveTimer 是共享的，下一次手势的
-    // clearPredictivePreview 会把它清掉，这个 observer 就永远没人断开了。
-    setTimeout(settleBack, 1500);
-  }, 150);
-  return true;
-};
-
-/**
- * 分类页的静默预热。
- *
- * <p>本地实测（2026-10-19 真机）：同一个分类第二次点进来是 **14~25ms**，第一次是
- * **1679ms**。差的全部是 spider 那一趟网络。也就是说「快」和「慢」的唯一区别是
- * 缓存里有没有这份数据。
- *
- * <p>停留 2.5 秒后只预取相邻两个分类的第一页，避免长分类列表持续占用网络。
- *
- * <p>三条约束：
- * <ul>
- *   <li>只拉当前 tab 的，且跳过还新鲜的缓存；</li>
- *   <li>每拉一个停 400ms，把 spider 那条串行通道让出来 —— 用户这时候点别的，
- *       最多等一次往返，而不是排在一串预取后面；</li>
- *   <li>路线一换（切 tab、离开分类页）立刻停，已经发出去的请求会被世代机制作废。</li>
- * </ul>
- */
-let warmupTimer = 0;
-let warming = false;
-
 // 只在确认点击后请求详情，滑动、长按或取消手势不占用 Spider 宿主。
 const detailInflight = new Map();
 
 window.hgBack = () => {
   if (window.HGSetup.minimizeWait()) return true;
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
+  if (window.HGDownloads?.back()) return true;
   const setupOverlayForBack = document.getElementById('setup-overlay');
   if (setupOverlayForBack && !setupOverlayForBack.hidden) { window.HGSetup.close(); return true; }
   if (!unlockOverlay.hidden) { closeUnlock(); return true; }
@@ -648,6 +520,7 @@ window.hgBack = () => {
 };
 window.hgResume = () => {
   cover.retry(true);
+  window.HGDownloads?.refresh();
   // 从内置播放器（VlcPlayerActivity）回来：把那一场的位置收下、写回进度。
   // 放在这儿而不是只听 visibilitychange：WebView 被 Activity 盖住时
   // document.hidden 经常一直是 false，那条事件根本不发。
@@ -667,7 +540,11 @@ window.hgResume = () => {
     if (back) goDetail(back); else goHome();
     return;
   }
-  if (state.route === 'library' && !window.libraryManaging?.()) goLibrary(state.libraryTab);
+  if (state.route === 'library' && !window.libraryManaging?.()) {
+    // 下载页仍在前台时只刷新底层片单，避免重新导航让下载进度回包过期。
+    if (window.HGDownloads?.visible()) refreshLibrary();
+    else goLibrary(state.libraryTab);
+  }
   if (state.route === 'home') refreshHomeHistory();
   if (state.route === 'detail' && state.detail) {
     readDetailMarks(state.detail.id);
@@ -677,11 +554,7 @@ window.hgResume = () => {
 // ---- 竖屏沉浸流：一屏一集，上下滑切换，自动续播 ----
 // 播放器逻辑已拆到 feed-player.js；app.js 只保留路由入口，避免主文件继续膨胀。
 const feedPlayer = window.HGFeedPlayer.create({
-  state, content, api, asArray, esc, icon, toast, readCache,
-  bridgeCall,
-  // 亮度走原生（CSS 蒙黑只能变暗），清晰度要取 m3u8 文本（页面 fetch 不了）——
-  // 两件都要过桥，包一层在这里给播放器用。
-  playerCommand,
+  state, content, api, asArray, toast, bridgeCall, playerCommand,
   renderDetail, goHome, goSourceSettings: () => goSourceSettings(), updateBackEnabled
 });
 
@@ -827,7 +700,7 @@ document.addEventListener('submit', async event => {
 document.addEventListener('click', async event => {
   const campaignButton = event.target.closest('[data-open-campaign]');
   if (campaignButton) {
-    if (campaignButton.closest('.hero') && performance.now() < heroSuppressClickUntil) return;
+    if (campaignButton.closest('.hero') && bannerClickSuppressed()) return;
     const item = activeCampaigns().find(item => item.id === campaignButton.dataset.openCampaign);
     if (item) goCampaign(item);
     return;
@@ -1010,7 +883,7 @@ document.addEventListener('click', async event => {
   if (sub) { goCategory(state.tab, Number(sub.dataset.sub), !!sub.closest('#compact-category')); return; }
   const featured = event.target.closest('[data-hero-play],[data-hero-save]');
   if (featured) {
-    if (performance.now() < heroSuppressClickUntil || state.route !== 'home') return;
+    if (bannerClickSuppressed() || state.route !== 'home') return;
     const item = homeSlides()[Number(featured.closest('.hero-slide').dataset.index)];
     if (!item || String(item.id) !== featured.value) return;
     if (featured.hasAttribute('data-hero-save')) {
@@ -1023,7 +896,7 @@ document.addEventListener('click', async event => {
   }
   const card = event.target.closest('[data-open-id]');
   if (card?.dataset.openId) {
-    if (card.closest('.hero') && performance.now() < heroSuppressClickUntil) return;
+    if (card.closest('.hero') && bannerClickSuppressed()) return;
     // 刷视频模式开启：点列表/首页/分类/搜索里的卡片 → 进抖音式全屏竖滑（拉起原生），
     // 起点定位到被点的这条。开关关闭时维持现状：进详情（点开=单集/整剧连播）。
     if (feedModeEnabled()) {
@@ -1067,38 +940,7 @@ document.addEventListener('click', async event => {
   }
 });
 
-let heroTouch;
-let heroSuppressClickUntil = 0;
-content.addEventListener('touchstart', event => {
-  if (!event.target.closest('.hero') || event.touches.length !== 1) return;
-  stopBannerAuto();
-  const touch = event.touches[0];
-  heroTouch = { x: touch.clientX, y: touch.clientY, moved: false };
-}, { passive: true });
-content.addEventListener('touchmove', event => {
-  if (!heroTouch || !event.touches.length) return;
-  const touch = event.touches[0];
-  heroTouch.moved ||= Math.abs(touch.clientX - heroTouch.x) > 10 || Math.abs(touch.clientY - heroTouch.y) > 10;
-}, { passive: true });
-content.addEventListener('touchend', event => {
-  if (!heroTouch) return;
-  const touch = event.changedTouches[0];
-  const move = touch.clientX - heroTouch.x;
-  const vertical = touch.clientY - heroTouch.y;
-  if (heroTouch.moved || Math.abs(move) > 10 || Math.abs(vertical) > 10) heroSuppressClickUntil = performance.now() + 400;
-  heroTouch = null;
-  scheduleBannerAuto();
-  if (Math.abs(move) < 55 || Math.abs(move) <= Math.abs(vertical) || !isBannerRoute()) return;
-  const count = bannerSlides().length;
-  if (!count) return;
-  const direction = move < 0 ? 1 : -1;
-  changeBanner((bannerIndex() + direction + count) % count, direction);
-}, { passive: true });
-content.addEventListener('touchcancel', () => {
-  if (!heroTouch) return;
-  heroTouch = null; heroSuppressClickUntil = performance.now() + 400;
-  scheduleBannerAuto();
-}, { passive: true });
+const bannerClickSuppressed = bindBannerGestures(content);
 
 api('app-version').then(info => {
   // 2026-10-31 起返回 {version, debug}（debug 给「封面诊断」入口做显隐）。

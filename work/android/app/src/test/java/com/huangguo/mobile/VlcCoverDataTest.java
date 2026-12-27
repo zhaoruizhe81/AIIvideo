@@ -15,21 +15,21 @@ import org.junit.Test;
 public class VlcCoverDataTest {
 
     @Test public void 截取_dataURL带前缀取逗号后() {
-        assertEquals("AAAA", VlcPlayerActivity.base64PayloadOf("data:image/jpeg;base64,AAAA"));
-        assertEquals("BBBB", VlcPlayerActivity.base64PayloadOf("data:image/png;base64,BBBB"));
+        assertEquals("AAAA", VlcRail.base64PayloadOf("data:image/jpeg;base64,AAAA"));
+        assertEquals("BBBB", VlcRail.base64PayloadOf("data:image/png;base64,BBBB"));
         // 大小写/空白容错
-        assertEquals("CCCC", VlcPlayerActivity.base64PayloadOf("  DATA:image/jpeg;base64,CCCC  "));
+        assertEquals("CCCC", VlcRail.base64PayloadOf("  DATA:image/jpeg;base64,CCCC  "));
     }
 
     @Test public void 截取_裸base64原样() {
-        assertEquals("QUJD", VlcPlayerActivity.base64PayloadOf("QUJD"));
+        assertEquals("QUJD", VlcRail.base64PayloadOf("QUJD"));
     }
 
     @Test public void 截取_空与无逗号返回null() {
-        assertNull(VlcPlayerActivity.base64PayloadOf(null));
-        assertNull(VlcPlayerActivity.base64PayloadOf(""));
-        assertNull(VlcPlayerActivity.base64PayloadOf("   "));
+        assertNull(VlcRail.base64PayloadOf(null));
+        assertNull(VlcRail.base64PayloadOf(""));
+        assertNull(VlcRail.base64PayloadOf("   "));
         // data: 前缀但没有逗号 → 无效
-        assertNull(VlcPlayerActivity.base64PayloadOf("data:image/jpeg;base64"));
+        assertNull(VlcRail.base64PayloadOf("data:image/jpeg;base64"));
     }
 }

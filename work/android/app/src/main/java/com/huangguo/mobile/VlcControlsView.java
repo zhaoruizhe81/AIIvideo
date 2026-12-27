@@ -459,8 +459,8 @@ final class VlcControlsView {
         if (rightRail != null) rightRail.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
-    void setRailMark(VlcPlayerActivity.RailMark mark, boolean on, boolean animate) {
-        RailButton button = mark == VlcPlayerActivity.RailMark.LIKE ? railLikeButton : railBookmarkButton;
+    void setRailMark(VlcRail.RailMark mark, boolean on, boolean animate) {
+        RailButton button = mark == VlcRail.RailMark.LIKE ? railLikeButton : railBookmarkButton;
         if (button != null) button.setMarked(on, animate);
     }
 
@@ -688,6 +688,7 @@ final class VlcControlsView {
     /** 居中那行提示（「快进 15 秒 · 12:34 / 24:00」）。 */
     void showHint(String text) {
         if (hintView == null || text == null || text.length() == 0) return;
+        hintHandler.removeCallbacks(hideHint);
         hintView.setText(text);
         hintView.setVisibility(View.VISIBLE);
     }
@@ -699,6 +700,10 @@ final class VlcControlsView {
     /** 与 Activity 侧 hideHintSoon 语义一致：延迟 700ms 再收，立即隐藏会闪一下。 */
     void hideHintSoon() {
         hideHintAfter(700);
+    }
+
+    void close() {
+        hintHandler.removeCallbacksAndMessages(null);
     }
 
     /** 延后收提示。一律走自己的 Handler，前一条没触发的定时才能真正被取消。 */

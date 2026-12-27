@@ -39,44 +39,44 @@ public class SpiderRuntimeTest {
     /** 正常声明：原样取出来，统一小写、去掉首尾空白。 */
     @Test public void 声明的主机名统一小写并去空白() {
         assertArrayEquals(new String[]{"api.example.com", "cdn.example.com"},
-                SpiderRuntime.parseHosts("[\" API.Example.com \",\"cdn.example.com\"]"));
+                SpiderNetRequest.parseHosts("[\" API.Example.com \",\"cdn.example.com\"]"));
     }
 
     /** 空条目要丢掉 —— 留着它等于允许访问空主机名，比不放行更糟。 */
     @Test public void 空条目被丢掉() {
         assertArrayEquals(new String[]{"a.com"},
-                SpiderRuntime.parseHosts("[\"\",\"  \",\"a.com\"]"));
+                SpiderNetRequest.parseHosts("[\"\",\"  \",\"a.com\"]"));
     }
 
     /** 没声明就是空表：net 全拒。这个语义不能退化成「不限」。 */
     @Test public void 没声明就是空表() {
-        assertEquals(0, SpiderRuntime.parseHosts(null).length);
-        assertEquals(0, SpiderRuntime.parseHosts("").length);
-        assertEquals(0, SpiderRuntime.parseHosts("null").length);
-        assertEquals(0, SpiderRuntime.parseHosts("[]").length);
+        assertEquals(0, SpiderNetRequest.parseHosts(null).length);
+        assertEquals(0, SpiderNetRequest.parseHosts("").length);
+        assertEquals(0, SpiderNetRequest.parseHosts("null").length);
+        assertEquals(0, SpiderNetRequest.parseHosts("[]").length);
     }
 
     /** 回包不是 JSON 时按空白名单算：宁可拒绝，不能放行。 */
     @Test public void 解析失败按空白名单算() {
-        assertEquals(0, SpiderRuntime.parseHosts("这不是 JSON").length);
-        assertEquals(0, SpiderRuntime.parseHosts("{}").length);
+        assertEquals(0, SpiderNetRequest.parseHosts("这不是 JSON").length);
+        assertEquals(0, SpiderNetRequest.parseHosts("{}").length);
     }
 
     // ── format ────────────────────────────────────────────────────────
 
     /** 缺省必须是 form：这是加 format 之前所有源的行为，不能变。 */
     @Test public void format缺省是form() throws Exception {
-        assertEquals("form", SpiderRuntime.parseFormat(null));
-        assertEquals("form", SpiderRuntime.parseFormat(""));
-        assertEquals("form", SpiderRuntime.parseFormat("   "));
-        assertEquals("form", SpiderRuntime.parseFormat("form"));
+        assertEquals("form", SpiderNetRequest.parseFormat(null));
+        assertEquals("form", SpiderNetRequest.parseFormat(""));
+        assertEquals("form", SpiderNetRequest.parseFormat("   "));
+        assertEquals("form", SpiderNetRequest.parseFormat("form"));
     }
 
     /** 大小写和空白都由解析器吃下来，源的写法不用精确到字节。 */
     @Test public void format大小写与空白都归一成小写() throws Exception {
-        assertEquals("json", SpiderRuntime.parseFormat("JSON"));
-        assertEquals("json", SpiderRuntime.parseFormat("  Json  "));
-        assertEquals("form", SpiderRuntime.parseFormat("FORM"));
+        assertEquals("json", SpiderNetRequest.parseFormat("JSON"));
+        assertEquals("json", SpiderNetRequest.parseFormat("  Json  "));
+        assertEquals("form", SpiderNetRequest.parseFormat("FORM"));
     }
 
     /**
@@ -87,14 +87,14 @@ public class SpiderRuntimeTest {
      */
     @Test public void 不认识的format报错并带原值() {
         try {
-            SpiderRuntime.parseFormat("jsonp");
+            SpiderNetRequest.parseFormat("jsonp");
             fail("jsonp 应该被拒绝");
         } catch (IOException e) {
             assertEquals("net 失败：不认识的 format：jsonp（只认 form / json，缺省是 form）",
                     e.getMessage());
         }
         try {
-            SpiderRuntime.parseFormat("multipart");
+            SpiderNetRequest.parseFormat("multipart");
             fail("multipart 应该被拒绝");
         } catch (IOException e) {
             assertTrue(e.getMessage().startsWith("net 失败：不认识的 format："));
@@ -105,13 +105,13 @@ public class SpiderRuntimeTest {
     /** 附近似值不能靠「包含 json 就算 json」蒙混过去 —— 整个 MIME 串也是不认识的。 */
     @Test public void 只有json一个词才算json() {
         try {
-            SpiderRuntime.parseFormat("application/json");
+            SpiderNetRequest.parseFormat("application/json");
             fail("application/json 不是合法取值，应该被拒绝");
         } catch (IOException e) {
             assertTrue(e.getMessage().contains("application/json"));
         }
         try {
-            SpiderRuntime.parseFormat("text/json");
+            SpiderNetRequest.parseFormat("text/json");
             fail("text/json 应该被拒绝");
         } catch (IOException expected) {
             // 文案由上一个用例钉，这里只确认它没被当成 json。
@@ -122,47 +122,47 @@ public class SpiderRuntimeTest {
 
     /** 没传 / null / JSON 的 null 都按「不要 cookie」算，返回空表而不是 null。 */
     @Test public void keep缺省是空表() {
-        assertEquals(0, SpiderRuntime.parseKeep(null).length);
-        assertEquals(0, SpiderRuntime.parseKeep(JSONObject.NULL).length);
-        assertEquals(0, SpiderRuntime.parseKeep(new JSONArray()).length);
+        assertEquals(0, SpiderNetRequest.parseKeep(null).length);
+        assertEquals(0, SpiderNetRequest.parseKeep(JSONObject.NULL).length);
+        assertEquals(0, SpiderNetRequest.parseKeep(new JSONArray()).length);
     }
 
     /** 数组是标准写法：原样取出来，顺序保持。 */
     @Test public void keep数组原样取出来() {
         JSONArray arr = new JSONArray().put("ga").put("sid");
-        assertArrayEquals(new String[]{"ga", "sid"}, SpiderRuntime.parseKeep(arr));
+        assertArrayEquals(new String[]{"ga", "sid"}, SpiderNetRequest.parseKeep(arr));
     }
 
     /** 单个字符串也能用 —— 这种写法太自然，拒绝它只会换来「源作者以为是别的错」。 */
     @Test public void keep单个字符串当成一项() {
-        assertArrayEquals(new String[]{"ga"}, SpiderRuntime.parseKeep("ga"));
-        assertArrayEquals(new String[]{"ga"}, SpiderRuntime.parseKeep("  ga  "));
-        assertEquals(0, SpiderRuntime.parseKeep("").length);
-        assertEquals(0, SpiderRuntime.parseKeep("   ").length);
+        assertArrayEquals(new String[]{"ga"}, SpiderNetRequest.parseKeep("ga"));
+        assertArrayEquals(new String[]{"ga"}, SpiderNetRequest.parseKeep("  ga  "));
+        assertEquals(0, SpiderNetRequest.parseKeep("").length);
+        assertEquals(0, SpiderNetRequest.parseKeep("   ").length);
     }
 
     /** 空串条目要丢掉：留着它等于让 cookieOut.get("") 去命中一个不存在的键。 */
     @Test public void keep空串条目被丢掉() {
         JSONArray arr = new JSONArray().put("").put("  ").put("ga");
-        assertArrayEquals(new String[]{"ga"}, SpiderRuntime.parseKeep(arr));
+        assertArrayEquals(new String[]{"ga"}, SpiderNetRequest.parseKeep(arr));
     }
 
     /** 非字符串条目（数字/对象/内嵌 null）一律丢，不静默转成字符串。 */
     @Test public void keep非字符串条目被丢掉() {
         JSONArray arr = new JSONArray().put(7).put(JSONObject.NULL).put("ga");
-        assertArrayEquals(new String[]{"ga"}, SpiderRuntime.parseKeep(arr));
+        assertArrayEquals(new String[]{"ga"}, SpiderNetRequest.parseKeep(arr));
     }
 
     /** 重复的名字只留一份：cookieOut 那张表一个名字只有一个位置。 */
     @Test public void keep重复名字只留一份() {
         JSONArray arr = new JSONArray().put("ga").put("sid").put("ga");
-        assertArrayEquals(new String[]{"ga", "sid"}, SpiderRuntime.parseKeep(arr));
+        assertArrayEquals(new String[]{"ga", "sid"}, SpiderNetRequest.parseKeep(arr));
     }
 
     /** 认不出来的类型按「不要」算：keep 是可选参数，它写歪了不该让整次 net 失败。 */
     @Test public void keep类型不对按空表算() {
-        assertEquals(0, SpiderRuntime.parseKeep(Integer.valueOf(1)).length);
-        assertEquals(0, SpiderRuntime.parseKeep(new JSONObject()).length);
+        assertEquals(0, SpiderNetRequest.parseKeep(Integer.valueOf(1)).length);
+        assertEquals(0, SpiderNetRequest.parseKeep(new JSONObject()).length);
     }
 
     // ── cookies 回传 ──────────────────────────────────────────────────
@@ -172,7 +172,7 @@ public class SpiderRuntimeTest {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("ga", "abc123");
         jar.put("phpsession", "zzz");
-        JSONObject out = SpiderRuntime.pickCookies(jar, new String[]{"ga"});
+        JSONObject out = SpiderNetRequest.pickCookies(jar, new String[]{"ga"});
         assertNotNull(out);
         assertEquals(1, out.length());
         assertEquals("abc123", out.optString("ga", ""));
@@ -183,16 +183,16 @@ public class SpiderRuntimeTest {
     @Test public void pickCookies没收到就是null() {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("phpsession", "zzz");
-        assertNull(SpiderRuntime.pickCookies(jar, new String[]{"ga"}));
-        assertNull(SpiderRuntime.pickCookies(null, new String[]{"ga"}));
+        assertNull(SpiderNetRequest.pickCookies(jar, new String[]{"ga"}));
+        assertNull(SpiderNetRequest.pickCookies(null, new String[]{"ga"}));
     }
 
     /** keep 为空表 → null。这条是契约里「keep 为空就不带 cookies 字段」的落点。 */
     @Test public void pickCookies没要就是null() {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("ga", "abc123");
-        assertNull(SpiderRuntime.pickCookies(jar, new String[0]));
-        assertNull(SpiderRuntime.pickCookies(jar, null));
+        assertNull(SpiderNetRequest.pickCookies(jar, new String[0]));
+        assertNull(SpiderNetRequest.pickCookies(jar, null));
     }
 
     /**
@@ -204,14 +204,14 @@ public class SpiderRuntimeTest {
     @Test public void pickCookies空值不算收到() {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("ga", "");
-        assertNull(SpiderRuntime.pickCookies(jar, new String[]{"ga"}));
+        assertNull(SpiderNetRequest.pickCookies(jar, new String[]{"ga"}));
     }
 
     /** 值原样保留：base64 里的 {@code =}、引号都得一字不动还回去。 */
     @Test public void pickCookies值原样保留() {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("sid", "a=b==c");
-        JSONObject out = SpiderRuntime.pickCookies(jar, new String[]{"sid"});
+        JSONObject out = SpiderNetRequest.pickCookies(jar, new String[]{"sid"});
         assertNotNull(out);
         assertEquals("a=b==c", out.optString("sid", ""));
     }
@@ -221,7 +221,7 @@ public class SpiderRuntimeTest {
         Map<String, String> jar = new LinkedHashMap<String, String>();
         jar.put("sid", "s1");
         jar.put("ga", "g1");
-        JSONObject out = SpiderRuntime.pickCookies(jar, new String[]{"ga", "sid"});
+        JSONObject out = SpiderNetRequest.pickCookies(jar, new String[]{"ga", "sid"});
         assertNotNull(out);
         assertEquals(2, out.length());
         assertEquals("g1", out.optString("ga", ""));

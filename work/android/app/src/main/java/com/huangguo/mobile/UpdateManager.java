@@ -7,8 +7,7 @@ import android.os.Build;
 import android.util.Log;
 import java.io.File;
 import java.util.ArrayList;
-import java.util.concurrent.Callable;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -21,14 +20,27 @@ final class UpdateManager {
     private static final int MANUAL_LIMIT = 5;
     private static final long MANUAL_WINDOW_MS = 3600000L;
     private static final Pattern VERSION = Pattern.compile("\\d+\\.\\d+\\.\\d+");
-    // Activity 重建后仍共享同一个下载目录。
-    private static final AtomicBoolean DOWNLOADING = new AtomicBoolean();
+    // 互斥与进度共用进程内任务，重建 Activity 后仍能读到本次下载的目标。
+    private static final AtomicReference<Download> ACTIVE = new AtomicReference<>();
     private final Context context;
     private final SharedPreferences preferences;
     private volatile Candidate candidate;
 
     interface Progress {
         void onPercent(int percent);
+    }
+
+    private static final class Download {
+        final Candidate target;
+        volatile int percent;
+
+        Download(Candidate target) {
+            this.target = target;
+        }
+    }
+
+    interface DownloadTask {
+        File run(Progress progress) throws Exception;
     }
 
     UpdateManager(Context context) {
@@ -38,24 +50,44 @@ final class UpdateManager {
     }
 
     public boolean isDownloading() {
-        return DOWNLOADING.get();
+        return ACTIVE.get() != null;
     }
 
-    static File exclusiveDownload(Callable<File> task) throws Exception {
-        if (!DOWNLOADING.compareAndSet(false, true)) {
+    JSONObject downloadStatus() throws Exception {
+        PackageInfo self = installed();
+        return downloadStatus(candidate, installedVersionCode(self), self.versionName);
+    }
+
+    static JSONObject downloadStatus(Candidate cached, long code, String version) throws Exception {
+        Download active = ACTIVE.get();
+        if (active == null) return replayCached(cached, code, version).put("downloading", false);
+        return active.target.available(version).put("downloading", true).put("progress", active.percent);
+    }
+
+    static File exclusiveDownload(Candidate target, Progress sink, DownloadTask task) throws Exception {
+        Download active = new Download(target);
+        if (!ACTIVE.compareAndSet(null, active)) {
             throw new IllegalStateException("已有更新在下载中");
         }
         try {
-            return task.call();
+            return task.run(percent -> {
+                active.percent = percent;
+                // 旧页面失效不应触发换源，重载后的页面仍能查到进度。
+                try {
+                    if (sink != null) sink.onPercent(percent);
+                } catch (RuntimeException error) {
+                    Log.d("AIIvideo", "[update] 进度通知失败", error);
+                }
+            });
         } finally {
-            DOWNLOADING.set(false);
+            ACTIVE.set(null);
         }
     }
 
     File download(Progress progress) throws Exception {
-        return exclusiveDownload(() -> {
-            Candidate target = candidate;
-            if (target == null || target.code <= installedVersionCode(installed())) return null;
+        Candidate target = candidate;
+        if (target == null || target.code <= installedVersionCode(installed())) return null;
+        return exclusiveDownload(target, progress, tracked -> {
             File dir = new File(context.getCacheDir(), "updates");
             dir.mkdirs();
             File apk = new File(dir, target.apk);
@@ -67,7 +99,7 @@ final class UpdateManager {
                     }
                 }
             }
-            return UpdateMirror.download(UpdateMirror.pick(target.mirrors), apk, progress, target.digest);
+            return UpdateMirror.download(target, apk, tracked, UpdateMirror::open);
         });
     }
 

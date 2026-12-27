@@ -129,14 +129,15 @@ function appendLibraryBatch(view, group) {
 }
 
 function renderLibrary() {
+  const downloads = `<button type="button" class="library-downloads" data-download="open">${icon('update')}我的下载${icon('chevron')}</button>`;
   if (window.HGSetup?.unconfigured) {
     if (libraryEdit) setLibraryEdit(null);
-    content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>媒体库</h1></div>${libraryEmpty({icon:'library', title:'添加内容源后查看片单', empty:'观看记录、喜欢和收藏按内容源分别保存。'}, true)}</div>`;
+    content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>媒体库</h1></div>${downloads}${libraryEmpty({icon:'library', title:'添加内容源后查看片单', empty:'观看记录、喜欢和收藏按内容源分别保存。'}, true)}</div>`;
     return;
   }
   if (state.library?.source && state.library.source !== (window.HG_SOURCE_KEY || 'hongguo')) {
     if (libraryEdit) setLibraryEdit(null);
-    content.innerHTML = '<div class="library-page"><div class="search-feedback search-feedback--error" role="alert"><span>内容源已切换，请重新读取片单</span><button type="button" data-retry="library">重试</button></div></div>';
+    content.innerHTML = `<div class="library-page">${downloads}<div class="search-feedback search-feedback--error" role="alert"><span>内容源已切换，请重新读取片单</span><button type="button" data-retry="library">重试</button></div></div>`;
     return;
   }
   const query = state.libraryQuery.trim().toLocaleLowerCase();
@@ -159,6 +160,7 @@ function renderLibrary() {
       ${query ? '' : libraryEmpty(section)}</section>`).join('');
     content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>媒体库</h1><span class="library-edit"></span></div>
       <p class="library-count">${esc(source)}</p>
+      ${downloads}
       ${query ? '' : `<div class="segmented library-tabs" role="tablist" aria-label="我的片单分类">${tabs}</div>`}
       <div class="library-status">${status}</div><div class="library-tools" hidden><button type="button" data-lib="all">全选</button><span aria-live="polite"></span><button type="button" data-lib="delete" disabled>删除</button></div>
       ${query ? `<div class="library-results">${sections}${libraryEmpty({icon:'library', title:'没有匹配的影片', empty:'试试更短的片名，或清空搜索查看全部片单。'})}</div>` : sections}</div>`;
