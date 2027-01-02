@@ -2,8 +2,13 @@ package com.huangguo.mobile;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import com.huangguo.mobile.VlcPlaylist.MorePage;
+import com.huangguo.mobile.VlcPlaylist.MoreRequest;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -45,7 +50,7 @@ public class VlcFeedListShapeTest {
     /** feedList 全是脏数据（无 id）→ 不算 FEED_LIST，退回按 eps 判定。 */
     @Test public void 形态_feedList全脏退回其他形态() throws Exception {
         JSONObject p = new JSONObject();
-        p.put("feedList", new org.json.JSONArray("[{\"title\":\"x\"},{}]"));
+        p.put("feedList", new org.json.JSONArray("[{\"title\":\"x\"},{},{\"id\":null}]"));
         p.put("eps", new org.json.JSONArray("[1,2]"));
         assertEquals(VlcPlaylist.SHAPE_SERIES, VlcPlaylist.classifyShape(p));
     }
@@ -61,42 +66,126 @@ public class VlcFeedListShapeTest {
     }
 
     private VlcPlaylist feed() throws Exception {
-        return new VlcPlaylist(new JSONObject("{\"feedList\":[{\"id\":\"a\",\"source\":\"s\"}],\"hasMore\":true}"));
+        return new VlcPlaylist(new JSONObject("{\"feedList\":[{\"id\":\"a\",\"source\":\"s\",\"episodeCount\":8}],"
+                + "\"listToken\":\"token\",\"feedGeneration\":\"g\",\"nextPage\":2,\"hasMore\":true}"));
     }
 
-    @Test public void 续页_正常追加返回条数() throws Exception {
+    private JSONObject response(MoreRequest request, String status, String items, int next) throws Exception {
+        return new JSONObject().put("listToken", request.token).put("generation", request.generation)
+                .put("requestId", request.id).put("fromIndex", request.from).put("page", request.page)
+                .put("status", status).put("items", new JSONArray(items)).put("hasMore", next > 0)
+                .put("nextPage", next > 0 ? next : JSONObject.NULL);
+    }
+
+    @Test public void 续页_提前三条请求且只提交一次() throws Exception {
         VlcPlaylist list = feed();
+        assertEquals(8, list.pageEpisodeCount(0));
         assertTrue(list.beginMore(0));
+        assertTrue(list.moreAvailable());
         assertFalse(list.beginMore(0));
-        String json = "{\"items\":[{\"id\":\"b\",\"title\":\"B\"},{\"id\":\"c\",\"cover\":\"u\"}],\"hasMore\":true}";
-        int added = list.finishMore(json);
-        assertEquals(2, added);
-        assertEquals(3, list.pageCount());
-        assertEquals("b", list.pageVideoId(1));
-        assertEquals("c", list.pageVideoId(2));
+        MoreRequest request = list.moreRequest();
+        assertEquals("\"token\",1,\"g\",1,2", request.arguments());
+        String items = "[{\"id\":\"001\"},{\"id\":\"1\",\"episodeCount\":5,\"cover\":\"u\"},{\"id\":\"abc-002\"},{\"id\":\"d\"}]";
+        MorePage page = request.read(response(request, "added", items, 5).toString());
+        assertEquals(1, list.pageCount());
+        assertEquals(4, list.finishMore(request, page));
+        assertEquals(-1, list.finishMore(request, page));
+        assertEquals(5, list.pageCount());
+        assertEquals("001", list.pageVideoId(1));
+        assertEquals("1", list.pageVideoId(2));
+        assertEquals("abc-002", list.pageVideoId(3));
+        assertEquals(0, list.pageEpisodeCount(1));
+        assertEquals(5, list.pageEpisodeCount(2));
+        assertEquals("u", list.pageCover(2));
         assertFalse(list.beginMore(0));
         assertTrue(list.beginMore(1));
-        list.finishMore("{\"hasMore\":false}");
-        assertFalse(list.beginMore(2));
+        MoreRequest end = list.moreRequest();
+        assertEquals("\"token\",5,\"g\",2,5", end.arguments());
+        assertEquals(-1, list.finishMore(request, page));
+        assertFalse(list.beginMore(4));
+        assertEquals(0, list.finishMore(end, end.read(response(end, "end", "[]", 0).toString())));
+        assertFalse(list.moreAvailable());
+        assertFalse(list.beginMore(4));
     }
 
-    /** 空 id 的条目被丢弃，不占位。 */
-    @Test public void 续页_空id条目被丢弃() throws Exception {
+    @Test public void 续页_失败立即交回且换号重试原页() throws Exception {
         VlcPlaylist list = feed();
-        String json = "{\"items\":[{\"id\":\"\"},{\"id\":\"x\"},{}]}";
-        assertEquals(1, list.finishMore(json));
-        assertEquals(2, list.pageCount());
-        assertEquals("x", list.pageVideoId(1));
+        assertTrue(list.beginMore(0));
+        MoreRequest request = list.moreRequest();
+        String failed = response(request, "failed", "[]", 2).toString();
+        int[] calls = {0};
+        MorePage page = VlcPageBridge.pollMore(request, (script, wait) -> {
+            assertTrue(script.contains("__hgNativeFeedMore(" + request.arguments() + ")"));
+            calls[0]++;
+            return failed;
+        });
+        assertSame(MorePage.FAILED, page);
+        assertEquals(1, calls[0]);
+        assertEquals(-1, list.finishMore(request, page));
+        assertTrue(list.moreAvailable());
+        assertTrue(list.beginMore(0));
+        assertEquals("\"token\",1,\"g\",2,2", list.moreRequest().arguments());
+        assertNull(list.moreRequest().read(failed));
     }
 
-    /** 脏 JSON / 空串 / 缺 items 都不炸、返回 0。 */
-    @Test public void 续页_脏输入返回0() throws Exception {
+    @Test public void 续页_确认丢失后重读原批并重发确认() throws Exception {
         VlcPlaylist list = feed();
-        assertEquals(0, list.finishMore(""));
-        assertEquals(0, list.finishMore(null));
-        assertEquals(0, list.finishMore("not-json"));
-        assertEquals(0, list.finishMore("{\"hasMore\":true}"));
+        assertTrue(list.beginMore(0));
+        MoreRequest request = list.moreRequest();
+        String json = response(request, "added", "[{\"id\":\"x\"}]", 0).toString();
+        MorePage lost = VlcPageBridge.pollMore(request, (script, wait) -> script.contains("FeedAck") ? "" : json);
+        assertNull(lost);
+        assertEquals(-1, list.finishMore(request, lost));
         assertEquals(1, list.pageCount());
+        assertTrue(list.beginMore(0));
+        assertSame(request, list.moreRequest());
+        int[] acks = {0};
+        MorePage accepted = VlcPageBridge.pollMore(request, (script, wait) -> {
+            if (script.contains("FeedMore")) return json;
+            assertTrue(script.contains("__hgNativeFeedAck(" + request.arguments() + ")"));
+            return ++acks[0] == 1 ? "" : "ok";
+        });
+        assertEquals(2, acks[0]);
+        assertEquals(1, list.finishMore(request, accepted));
+        assertEquals(2, list.pageCount());
+        assertFalse(list.moreAvailable());
+    }
+
+    @Test public void 续页_身份不符或脏数据不确认不丢游标() throws Exception {
+        VlcPlaylist list = feed();
+        assertTrue(list.beginMore(0));
+        MoreRequest request = list.moreRequest();
+        String items = "[{\"id\":\"x\"}]";
+        for (String field : new String[]{"listToken", "generation", "requestId", "fromIndex", "page"}) {
+            String stale = response(request, "added", items, 3).put(field, 99).toString();
+            assertNull(field, request.read(stale));
+        }
+        for (String raw : new String[]{null, "", "not-json", "{}", response(request, "added", items, 2).toString(),
+                response(request, "added", "[]", 3).toString(), response(request, "end", items, 0).toString(),
+                response(request, "added", "[{\"id\":\"x\"},{}]", 3).toString(),
+                response(request, "added", "[{\"id\":\"x\"},{\"id\":\"x\"}]", 3).toString()}) {
+            assertNull(raw, request.read(raw));
+        }
+        assertEquals(-1, list.finishMore(request, null));
+        assertTrue(list.moreAvailable());
+        assertEquals(1, list.pageCount());
+    }
+
+    @Test public void 续页_取消后不再轮询且保留中断标记() throws Exception {
+        VlcPlaylist list = feed();
+        assertTrue(list.beginMore(0));
+        int[] reads = {0};
+        try {
+            assertNull(VlcPageBridge.pollMore(list.moreRequest(), (script, wait) -> {
+                reads[0]++;
+                Thread.currentThread().interrupt();
+                return "pending";
+            }));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(1, reads[0]);
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test public void 进度_保留真实集号和分条来源() throws Exception {

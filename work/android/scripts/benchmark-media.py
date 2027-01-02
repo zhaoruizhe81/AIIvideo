@@ -76,6 +76,18 @@ class MediaHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def media_file(self, path):
+        return self.server.media
+
+    def write_chunk(self, chunk):
+        self.wfile.write(chunk)
+
+    def throttle(self, deadline, size):
+        # 每个连接独立计时，按 512 kbit/s 发送，避免累积调度误差。
+        deadline += size / 64000
+        delay(deadline - time.monotonic())
+        return deadline
+
     def do_GET(self):
         path = self.path.partition("?")[0]
         if path == "/health":
@@ -90,7 +102,11 @@ class MediaHandler(BaseHTTPRequestHandler):
         slow = path.startswith("/slow/")
         if slow:
             delay(0.250)
-        size = self.server.media.stat().st_size
+        media = self.media_file(path)
+        if media is None:
+            self.send_error(404)
+            return
+        size = media.stat().st_size
         header = self.headers.get("Range")
         try:
             start, end = byte_range(header, size)
@@ -112,7 +128,7 @@ class MediaHandler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             return
 
-        with self.server.media.open("rb") as stream:
+        with media.open("rb") as stream:
             stream.seek(start)
             deadline = time.monotonic()
             while remaining:
@@ -121,10 +137,8 @@ class MediaHandler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
                 if slow:
-                    # 每个连接独立计时，按 512 kbit/s 发送，避免累积调度误差。
-                    deadline += len(chunk) / 64000
-                    delay(deadline - time.monotonic())
-                self.wfile.write(chunk)
+                    deadline = self.throttle(deadline, len(chunk))
+                self.write_chunk(chunk)
                 remaining -= len(chunk)
 
 

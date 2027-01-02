@@ -61,14 +61,15 @@ function openFeedFrom(kind, cardId) {
     toast('刷视频模式暂不可用', true);
     return;
   }
+  const target = cardId == null ? null : String(cardId).trim();
+  if (target === '') { toast('这部作品缺少编号', true); return; }
   const context = window.HGFeed.buildFeedContext(kind, state);
+  window.HGFeedPrefs?.prepare(context, target);
+  const index = target == null ? 0 : context.items.findIndex(entry => entry.id === target);
+  clearFeedReturnContext();
+  if (index < 0) { goDetail(target); return; }
   if (!context.items.length) { toast('这一类里没有可刷的视频', true); return; }
-  let index = 0;
-  if (cardId != null) {
-    const at = context.items.findIndex(entry => String(entry.id) === String(cardId));
-    if (at >= 0) index = at;
-  }
-  state.feedReturnContext = null;   // 全新进入，清掉上一次的返回上下文
+  context.origin = captureScreen();
   feedPlayer.openFeedList(context, index);
 }
 
@@ -82,12 +83,21 @@ function openFeedFrom(kind, cardId) {
  */
 function resumeFeedFromSaved(saved) {
   if (!saved || !Array.isArray(saved.items) || !saved.items.length) return false;
+  const index = saved.feedIndex;
+  if (!Number.isInteger(index) || saved.items[index]?.id !== saved.id) return false;
   const context = {
     kind: String(saved.kind || ''),
+    origin: saved.origin,
+    position: saved.position,
+    paused: saved.paused,
+    hidden: saved.hidden,
+    replayAfter: saved.replayAfter,
     items: saved.items.map(entry => ({
       id: String(entry.id || ''),
       cover: String(entry.cover || ''),
       title: String(entry.title || ''),
+      episodeCount: Number(entry.episodeCount) || 0,
+      feedPage: entry.feedPage,
       source: String(entry.source || '')
     })),
     listToken: String(saved.listToken || ''),
@@ -100,7 +110,6 @@ function resumeFeedFromSaved(saved) {
   if (saved.label) context.label = saved.label;
   if (saved.pageKind) context.pageKind = saved.pageKind;
   if (saved.categoryId != null) context.id = saved.categoryId;
-  const index = Math.max(0, Math.min(Number(saved.feedIndex) || 0, context.items.length - 1));
   feedPlayer.openFeedList(context, index);
   return true;
 }
@@ -148,118 +157,171 @@ window.HG_PLAYER = {
 // 原生反射调用这几个 window 函数（evaluateJavascript，同 hgResume 模式）。
 // 前端负责「拉页 → 交回原生」「进详情」；真正的 append/newItemRangeInserted 由原生做。
 //
-// H-2 续页：原生滑近尾且 hasMore 时调 __hgNativeFeedMore(listToken, fromIndex)。
-//   前端按 listToken 找到当前 feedContext，拉下一页 → appendFeedItems 追加（去重）
-//   → 调 __hgNativeFeedAppend(listToken, itemsJson, hasMore) 把增量交回原生。
-//   原生校验 listToken，页面按会话区分使用相同 listToken 的两次续刷。
-
-// 拉下一页原始 items[]（按来源调对应 api）。返回 { raw, nextPage }。
-async function fetchFeedNextPage(context) {
-  if (!context || context.nextPage == null) return { raw: [], nextPage: null };
-  const page = context.nextPage;
+// H-2 续页。一次打开独享 generation，详情返回仍可沿用 listToken。
+async function fetchFeedNextPage(context, page = context.nextPage) {
+  let fresh;
   if (context.kind === 'category') {
-    const fresh = await api('category', { id: context.id, page });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  if (context.kind === 'listing') {
-    const fresh = await api(context.pageKind, { page, slug: context.slug, label: context.label });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  if (context.kind === 'search') {
-    const fresh = await api('search', { query: context.query, page });
-    return { raw: asArray(fresh && fresh.items), nextPage: fresh ? fresh.nextPage : null };
-  }
-  return { raw: [], nextPage: null };
+    fresh = await api('category', { id: context.id, page });
+  } else if (context.kind === 'listing') {
+    fresh = await api(context.pageKind, { page, slug: context.slug, label: context.label });
+  } else if (context.kind === 'search') {
+    fresh = await api('search', { query: context.query, page });
+  } else return { raw: [], nextPage: null };
+  if (!Array.isArray(fresh?.items)) throw new Error('续页缺少列表');
+  const next = Number(fresh.nextPage);
+  return { raw: fresh.items, nextPage: Number.isInteger(next) && next > page && next <= 2147483647 ? next : null };
 }
 
-window.__hgNativeFeedMore = (listToken, fromIndex) => {
-  const context = state.feedContext;
-  const resources = state.feedResources;
-  // listToken 对不上 = 已经不是这次会话了（换过列表/退出过），丢弃。
-  if (!context || !resources || resources.loading || String(context.listToken) !== String(listToken)) return;
-  if (!context.hasMore || context.nextPage == null) {
-    // 没有更多了：明确告诉原生 hasMore=false，让它停止再触发。
-    if (typeof window.__hgNativeFeedAppend === 'function') {
-      window.__hgNativeFeedAppend(String(listToken), '[]', false);
-    }
-    return;
-  }
-  resources.loading = true;
-  fetchFeedNextPage(context).then(({ raw, nextPage }) => {
-    if (state.feedResources !== resources) return;
-    const added = window.HGFeed.appendFeedItems(context, raw, nextPage);
-    const itemsJson = JSON.stringify(added);
-    if (typeof window.__hgNativeFeedAppend === 'function') {
-      window.__hgNativeFeedAppend(String(listToken), itemsJson, Boolean(context.hasMore));
-    } else {
-      console.log('[feed] 原生未提供 __hgNativeFeedAppend，续页增量未送达：' + added.length + ' 条');
-    }
-  }).catch(error => {
-    console.log('[feed] 续页失败：' + (error && error.message ? error.message : error));
-  }).then(() => {
-    resources.loading = false;
-  });
-};
+function currentFeedRequest(request) {
+  return request && state.route === 'feed' && state.feedResources?.more === request && state.feedContext === request.context
+    && state.feedResources.generation === request.generation && request.context.listToken === request.listToken
+    && request.source === window.HG_SOURCE_KEY && request.scope === window.HG_CACHE_SCOPE;
+}
 
-// H-2 交回口：前端把续页增量写进 window.__hgNativeFeedQueue[listToken]，原生
-// （VlcPlayerActivity.maybeRequestMoreFeed）轮询读这个队列（读后 delete 并自解析），
-// 拿到 {items:[...], hasMore:bool} 才 append。**必须由前端实现并写队列** —— 原生
-// 不注入本函数，只读队列；写成空占位会让原生永远轮询读不到 → 滑到底不续页。
-// items 是【新增条目数组】，hasMore 是布尔；写对象（不是字符串），原生自己 JSON.stringify。
-window.__hgNativeFeedAppend = function (listToken, itemsJson, hasMore) {
+function sameFeedRequest(request, listToken, fromIndex, generation, requestId, page) {
+  return currentFeedRequest(request) && request.listToken === listToken && request.fromIndex === fromIndex
+    && request.generation === generation && request.requestId === requestId && request.page === page;
+}
+
+async function prepareFeedPage(request) {
+  const { context } = request;
+  // 只在副本上去重和跳页。未确认就离开时，详情快照仍能从原页续刷。
+  const draft = { ...context, items: context.items.slice() };
   try {
-    var items = JSON.parse(itemsJson || '[]');
-    window.__hgNativeFeedQueue = window.__hgNativeFeedQueue || {};
-    window.__hgNativeFeedQueue[String(listToken)] = { items: items, hasMore: !!hasMore };
-  } catch (e) {
-    window.__hgNativeFeedQueue = window.__hgNativeFeedQueue || {};
-    window.__hgNativeFeedQueue[String(listToken)] = { items: [], hasMore: false };
+    for (let attempt = 0; draft.hasMore && attempt < 3; attempt++) {
+      const { raw, nextPage } = await fetchFeedNextPage(draft);
+      if (!currentFeedRequest(request)) return;
+      const added = window.HGFeed.appendFeedItems(draft, raw, nextPage);
+      if (added.length) {
+        window.__hgNativeFeedAppend(request.listToken, added, draft.hasMore, request, draft.nextPage);
+        return;
+      }
+    }
+    window.__hgNativeFeedAppend(request.listToken, [], false, request, null);
+  } catch (error) {
+    if (currentFeedRequest(request)) window.__hgNativeFeedAppend(request.listToken, [], true, request, request.page, true);
   }
+}
+
+// 同一请求兼作轮询。空串仅表示在途，null 表示请求身份已失效。
+window.__hgNativeFeedMore = (listToken, fromIndex, generation, requestId, page) => {
+  const context = state.feedContext, resources = state.feedResources;
+  if (!context || !resources || context.listToken !== listToken || state.route !== 'feed') return null;
+  const previous = resources.more;
+  // 旧两参入口也走同一次准备，不能覆盖尚未确认的应答。
+  const legacy = generation === undefined && requestId === undefined && page === undefined;
+  if (legacy) {
+    generation = resources.generation;
+    const retry = previous?.confirmed || previous?.reply?.status === 'failed';
+    requestId = previous ? previous.requestId + (retry ? 1 : 0) : 1;
+    page = context.nextPage;
+  }
+  if (sameFeedRequest(previous, listToken, fromIndex, generation, requestId, page)) return previous.reply || '';
+  if ((previous && !currentFeedRequest(previous)) || (context.items[0]?.source && context.items[0].source !== window.HG_SOURCE_KEY)
+      || generation !== resources.generation || fromIndex !== context.items.length || page !== context.nextPage
+      || requestId !== (previous ? previous.requestId + 1 : 1) || !Number.isInteger(page) || page < 1
+      || (previous && !previous.confirmed && previous.reply?.status !== 'failed')) return null;
+  const request = resources.more = { context, listToken, fromIndex, generation, requestId, page, legacy,
+    source: window.HG_SOURCE_KEY, scope: window.HG_CACHE_SCOPE };
+  resources.loading = true;
+  if (window.__hgNativeFeedQueue) delete window.__hgNativeFeedQueue[listToken];
+  prepareFeedPage(request);
+  return request.reply || '';
 };
 
-// 原生同步读取头像。加载中用 null 占位，失败记空串，旧会话的回包只接触旧表。
+window.__hgNativeFeedAppend = function (listToken, items, hasMore, request, nextPage, failed = false) {
+  if (!request && state.feedResources?.more?.legacy) request = state.feedResources.more;
+  if (!currentFeedRequest(request) || request.listToken !== listToken || request.reply) return;
+  if (typeof items === 'string') {
+    try { items = JSON.parse(items); } catch (error) { items = null; }
+    if (!Array.isArray(items) || (hasMore && !(nextPage > request.page))) {
+      items = [];
+      failed = true;
+    }
+  }
+  const { generation, requestId, fromIndex, page } = request;
+  const status = failed ? 'failed' : items.length ? 'added' : 'end';
+  request.reply = { listToken, generation, requestId, fromIndex, page, status, items, hasMore, nextPage };
+  state.feedResources.loading = false;
+  window.__hgNativeFeedQueue = window.__hgNativeFeedQueue || Object.create(null);
+  window.__hgNativeFeedQueue[listToken] = request.reply;
+};
+
+// 保留最后一次应答到下一请求，确认或其返回值丢失时均可原样重发。
+window.__hgNativeFeedAck = (listToken, fromIndex, generation, requestId, page) => {
+  const request = state.feedResources?.more;
+  if (!sameFeedRequest(request, listToken, fromIndex, generation, requestId, page)) return false;
+  const { context, reply } = request;
+  if (!reply || reply.status === 'failed') return false;
+  if (!request.confirmed) {
+    if (context.items.length !== fromIndex || context.nextPage !== page) return false;
+    context.items = context.items.concat(reply.items);
+    delete context.replayAfter;
+    context.nextPage = reply.nextPage;
+    context.hasMore = reply.hasMore;
+    request.confirmed = true;
+    delete window.__hgNativeFeedQueue[listToken];
+  }
+  return true;
+};
+
+// 使用请求自身作占位。被淘汰、被重新请求或退出会话后的回包均不再插入。
 function warmFeedCover(id) {
   const covers = state.feedResources?.covers;
   const key = String(id);
-  if (!covers || covers.has(key)) return;
+  if (!covers) return;
+  if (covers.has(key)) {
+    const value = covers.get(key);
+    covers.delete(key);
+    covers.set(key, value);
+    return;
+  }
+  const capacity = window.HGFeedPrefs?.dataSaver() ? 3 : 12;
+  while (covers.size >= capacity) covers.delete(covers.keys().next().value);
   const url = state.feedContext.items.find(item => String(item.id) === key)?.cover;
   if (!url) { covers.set(key, ''); return; }
-  covers.set(key, null);
   const request = typeof cover !== 'undefined' && cover?.get ? cover.get(url) : api('cover', { url });
-  request.then(data => covers.set(key, /^data:image\//i.test(data) ? String(data) : ''))
-    .catch(() => covers.set(key, ''));
+  covers.set(key, request);
+  const finish = data => {
+    if (state.feedResources?.covers !== covers || covers.get(key) !== request) return;
+    covers.set(key, /^data:image\//i.test(data) && data.length <= 1024 * 1024 ? String(data) : '');
+  };
+  request.then(finish, () => finish(''));
 }
 
 window.__hgFeedCoverData = id => {
   warmFeedCover(id);
-  return state.feedResources?.covers.get(String(id)) || '';
+  const result = state.feedResources?.covers.get(String(id));
+  return typeof result === 'string' ? result : '';
 };
-window.__hgFeedCoverReady = id => state.feedResources?.covers.get(String(id)) != null;
+window.__hgFeedCoverReady = id => typeof state.feedResources?.covers.get(String(id)) === 'string';
 
 // 预热：起点及后若干条的封面（与 __hgFeedWarmLikes 同一起点节奏）。
 window.__hgFeedWarmCovers = function (items, startIndex) {
   const list = asArray(items);
   const start = Math.max(0, Number(startIndex) || 0);
-  const end = Math.min(list.length, start + 6);
+  const end = Math.min(list.length, start + (window.HGFeedPrefs?.dataSaver() ? 1 : 2));
   for (let i = start; i < end; i += 1) {
     if (list[i] && list[i].id != null) warmFeedCover(list[i].id);
   }
 };
 
-// H-4 进详情：原生调 hgFeedOpenDetail(id)。前端进详情，并记下来源上下文以便返回续刷。
-window.hgFeedOpenDetail = (id) => {
+window.__hgFeedHidden = (generation, ids) => {
+  if (!state.feedContext || state.feedResources?.generation !== generation || !Array.isArray(ids)) return false;
+  state.feedContext.hidden = ids.map(String);
+  return true;
+};
+
+window.hgFeedOpenDetail = (id, episode = 1, position = 0, paused = false, generation) => {
   const context = state.feedContext;
-  // 把起点 index 对齐到被点开的那条（原生可能滑到了别的条才点头像），
-  // rememberFeedReturnContext 读的是 state.feedIndex，返回续刷就回到这一条。
-  if (context && Array.isArray(context.items)) {
-    const at = context.items.findIndex(entry => String(entry.id) === String(id));
-    if (at >= 0) state.feedIndex = at;
-  }
-  // 落盘记「从竖滑进的详情」：app-route.js 的 rememberFeedReturnContext 会写
-  // state.feedReturnContext（完整快照）到 localStorage，抗 Activity/进程回收。
-  // 返回时 hgBack 的 detail 分支调 takeFeedReturnContext() 取回并续刷。
-  if (typeof rememberFeedReturnContext === 'function') rememberFeedReturnContext(id);
-  // 进详情会离开竖滑（原生保活或退出），先把 feed 态收干净再进详情。
+  if (generation !== undefined && generation !== state.feedResources?.generation) return false;
+  if (!context || state.route !== 'feed' || episode !== 1) return false;
+  const at = context.items.findIndex(entry => entry.id === String(id));
+  if (at < 0) return false;
+  state.feedIndex = at;
+  rememberFeedReturnContext(id, episode, position, paused);
   feedPlayer.cleanup();
+  if (context.origin) restoreScreen(context.origin);
   goDetail(id);
+  return true;
 };

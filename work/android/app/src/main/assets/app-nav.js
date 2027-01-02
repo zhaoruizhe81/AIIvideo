@@ -298,6 +298,7 @@ async function loadMoreListing() {
       known.add(id);
       return true;
     });
+    window.HGFeed?.notePage(added, pageNumber);
     listing.items.push(...added);
     listing.nextPage = page.items?.length && page.nextPage > pageNumber ? page.nextPage : null;
     const grid = content.querySelector('.listing-grid');

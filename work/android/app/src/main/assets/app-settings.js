@@ -417,9 +417,56 @@ function settingsRow(attributes, iconName, title, sub, chip, tone) {
   </button>`;
 }
 
+function feedPreferencesSection(feed, seg) {
+  if (!feed.source) return '<p class="settings-form-hint">添加内容源后可设置省流量、首页排序和关键词过滤。</p>';
+  const option = (key, symbol, name, hint) => `<div class="settings-row feed-option">
+    <span class="settings-icon">${icon(symbol)}</span>
+    <span class="settings-body"><strong>${name}</strong><small>${hint}</small></span>
+    ${seg(key, name, [['0', '关'], ['1', '开']], feed[key] ? '1' : '0', 'data-feed-set')}
+  </div>`;
+  return `${option('dataSaver', 'update', '省流量', '减少下一部的预加载。')}
+    ${option('homeSort', 'heart', '首页偏好排序', '未看优先，再按喜欢和收藏排序。搜索顺序不变。')}
+    <label class="settings-row is-static" for="feed-keywords">
+      <span class="settings-icon">${icon('library')}</span>
+      <span class="settings-body"><strong>关键词过滤</strong><small id="feed-keywords-hint">跳过片名含这些词的作品。手动点选仍可播放。多个词用逗号分隔。</small></span>
+    </label>
+    <div class="settings-form">
+      <input id="feed-keywords" type="text" maxlength="256" autocomplete="off" spellcheck="false"
+        aria-label="关键词过滤" aria-describedby="feed-keywords-hint" placeholder="预告，花絮" value="${esc(feed.keywords)}">
+    </div>
+    <p class="settings-form-hint">以上三项仅保存在本机，按内容源分别生效。</p>`;
+}
+
+function bindFeedPreferences(source) {
+  const input = content.querySelector('#feed-keywords');
+  if (!input) return;
+  const save = patch => {
+    if (window.HGFeedPrefs.save(source, patch)) return true;
+    toast('刷视频偏好未保存，请检查当前内容源和本机存储', true);
+    return false;
+  };
+  input.oninput = () => save({keywords:input.value});
+  content.querySelectorAll('[data-feed-set]').forEach(button => {
+    button.onclick = () => {
+      const [key, value] = button.dataset.feedSet.split(':');
+      if (!save({[key]:value === '1'})) return;
+      button.parentElement.querySelectorAll('button').forEach(choice => {
+        choice.classList.toggle('selected', choice === button);
+        choice.setAttribute('aria-checked', String(choice === button));
+      });
+    };
+  });
+}
+
+function playerCapabilityMarkup(info) {
+  return `<span class="settings-icon">${icon('check')}</span>
+    <span class="settings-body"><strong>解码库</strong><small>${info == null ? '正在检测…' : info.native ? '内置 VLC 可用（' + esc(info.abi || 'arm64-v8a') + '）' : '这个安装包没带本机架构的解码库'}</small></span>
+    <span class="settings-tail"><span class="settings-chip ${info == null ? '' : info.native ? 'is-ok' : 'is-warn'}">${info == null ? '检测中' : info.native ? '可用' : '不可用'}</span></span>`;
+}
+
 function renderPlayerSettings() {
   const prefs = playerPrefs();
-  const info = state.nativeInfo;
+  const feed = window.HGFeedPrefs.read();
   // 这一页原来有四段解释（播放内核是什么、自动和软解的区别、缓存和抖动的关系、
   // 手势怎么用），一屏全是字。现在每个开关都是一条分段控件 + 一句「这样会怎样」，
   // 说明跟着当前选中项变 —— 用户读到的是后果，不是设计背景。
@@ -429,8 +476,8 @@ function renderPlayerSettings() {
   const cacheHint = prefs.cache === 800 ? '起播最快，网络一抖就容易卡。'
     : prefs.cache === 3000 ? '最抗抖动，但拖进度条要等更久才出画面。'
       : '起播和抗抖动之间的折中，大多数情况够用。';
-  const seg = (key, name, items, current) => `<div class="settings-seg-control" role="radiogroup" aria-label="${name}">${items.map(([value, label]) =>
-    `<button type="button" role="radio" aria-checked="${current === value}" class="settings-seg-pill ${current === value ? 'selected' : ''}" data-player-set="${key}:${value}">${label}</button>`).join('')}</div>`;
+  const seg = (key, name, items, current, attr = 'data-player-set') => `<div class="settings-seg-control" role="radiogroup" aria-label="${name}">${items.map(([value, label]) =>
+    `<button type="button" role="radio" aria-checked="${current === value}" class="settings-seg-pill ${current === value ? 'selected' : ''}" ${attr}="${key}:${value}">${label}</button>`).join('')}</div>`;
 
   content.innerHTML = `<div class="settings-page">
     <button type="button" class="listing-back" data-back="1">${icon('back')} 返回设置</button>
@@ -444,6 +491,7 @@ function renderPlayerSettings() {
       <div class="settings-row is-action">
         ${seg('feedMode', '刷视频模式', [['0', '关'], ['1', '开']], feedModeEnabled() ? '1' : '0')}
       </div>
+      ${feedPreferencesSection(feed, seg)}
     </section>
 
     <section class="settings-card" aria-label="解码">
@@ -467,11 +515,7 @@ function renderPlayerSettings() {
     </section>
 
     <section class="settings-card" aria-label="解码库状态">
-      <div class="settings-row is-static">
-        <span class="settings-icon">${icon('check')}</span>
-        <span class="settings-body"><strong>解码库</strong><small>${info == null ? '正在检测…' : info.native ? '内置 VLC 可用（' + esc(info.abi || 'arm64-v8a') + '）' : '这个安装包没带本机架构的解码库'}</small></span>
-        <span class="settings-tail"><span class="settings-chip ${info == null ? '' : info.native ? 'is-ok' : 'is-warn'}">${info == null ? '检测中' : info.native ? '可用' : '不可用'}</span></span>
-      </div>
+      <div class="settings-row is-static" data-player-capability>${playerCapabilityMarkup(state.nativeInfo)}</div>
     </section>
 
     <section class="settings-card" aria-label="手势">
@@ -481,6 +525,7 @@ function renderPlayerSettings() {
       </div>
     </section>
   </div>`;
+  if (feed.source) bindFeedPreferences(feed.source);
 }
 
 function goPlayerSettings() {
@@ -489,8 +534,13 @@ function goPlayerSettings() {
   state.playerReturn = captureScreen();
   setRoute('player-settings');
   renderPlayerSettings();
-  // 页面先用「正在检测…」渲染出来，探测结果回来再补一次 —— 不让这一页等 so 加载。
-  nativePlayerInfo().then(() => { if (state.route === 'player-settings') renderPlayerSettings(); });
+  // 探测完成时只更新状态行，避免打断关键词输入和中文输入法组词。
+  const token = routeToken;
+  nativePlayerInfo().then(info => {
+    if (token !== routeToken || state.route !== 'player-settings') return;
+    const row = content.querySelector('[data-player-capability]');
+    if (row) row.innerHTML = playerCapabilityMarkup(info);
+  });
 }
 
 // ── 封面诊断（方案 §4.5，2026-10-31）─────────────────────────────────

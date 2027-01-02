@@ -533,6 +533,7 @@ window.hgResume = () => {
   // goDetail 会把当前屏幕抓成 state.previous，若不先归位，残页会顶掉真正的
   // 返回目标，返回时还原出一屏 boot 残页，和选集来回死循环。
   if (state.route === 'feed' && !document.querySelector('.feed')) {
+    if (state.feedListMode) { feedPlayer.close(); return; }
     feedPlayer.cleanup();
     const back = state.feedReturnId || state.detail?.id;
     if (back && restorePlayerDetail(back, pending)) return;
@@ -916,6 +917,7 @@ document.addEventListener('click', async event => {
   const episode = event.target.closest('[data-episode]');
   if (episode) { feedFrom(state.detail?.id ?? state.sourceItem?.id, Number(episode.dataset.episode)); return; }
   if (event.target.closest('[data-play]')) { playDetailDefault(); return; }
+  if (event.target.closest('[data-preview-start]')) { playDetailPreview(); return; }
   const mark = event.target.closest('[data-like]') ? like : event.target.closest('[data-bookmark]') ? bookmark : null;
   if (mark) {
     if (!state.detail) return;

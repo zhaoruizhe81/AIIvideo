@@ -1,19 +1,13 @@
 /*
- * AIIvideo —— 刷视频模式（抖音式竖滑）前端映射层（模块 8）
+ * AIIvideo —— 刷视频模式（竖滑选片）前端映射层（模块 9）
  *
- * 这一层只做三件事，全部是**纯函数**（不碰 DOM、不碰网络、不在加载期读 state）：
- *   1. 把卡片 item 映射成原生竖滑要的 feed 条目 {id, cover, title, source}；
- *   2. 过滤掉不该进竖滑的卡片（非数字 id、无封面、疑似图文/合集）；
+ * 这一层不碰 DOM 和网络，不在加载期读 state。
+ *   1. 把卡片映射成带字符串 ID、标题、封面、源和集数的条目；
+ *   2. 过滤空 ID 和疑似图文、合集；
  *   3. 把某个浏览入口（首页/分类/列表/搜索）当前的 items 组成「feed 上下文」，
  *      并生成 listToken，供后续续页 append 归属。
  *
- * 为什么单独一层：映射规则改起来最频繁（过滤条件、字段改名），而它又是能用
- * node 直接离线回归的部分（scripts/feed-map-check.js 就是干这个的）。放在这里
- * 而不是塞进 app.js（已 3400 行），既好测也不会再撑大主文件。
- *
- * 契约见 docs/刷视频模式-roadmap.md「接口契约」：feedList 条目只有四个字段
- * {id, cover, title, source}；hasMore 只有分类/搜索这类有分页的才可能为 true，
- * 首页本期不做无限流（hasMore=false）。
+ * 首页为有限列表。分页追加只更新会话副本，普通浏览顺序不变。
  *
  * 挂载：classic script，函数落在全局作用域（和 model.js/adapters.js 一样）。
  * 末尾挂 window.HGFeed，node 的 vm 沙箱塞个 window 壳就能拿到同一份逻辑。
@@ -21,10 +15,13 @@
 (function () {
   'use strict';
 
-  // 疑似「图文 / 合集 / 专题」的关键词。命中就跳过 —— 这类卡片没有单集可播的
-  // 视频地址，塞进竖滑只会一闪而过。判据是**尽力而为**：接口没有稳定的 type 字段，
-  // 真到播放层还会由原生「取不到地址就跳过」兜底（契约 H-3），这里只是尽量少放垃圾。
+  // 未显式标记为视频时，用分类和标签辅助识别合集。解析失败时原生页允许重试。
   var AGGREGATE_RE = /(合集|专题|系列集合|播放列表|片单|榜单)/;
+  // 记录普通浏览时已经追加的页码，不把临时字段写回片库和卡片缓存。
+  const sourcePages = new WeakMap();
+  function notePage(items, page) {
+    for (const item of items) if (item && typeof item === 'object') sourcePages.set(item, page);
+  }
 
   function str(value) {
     return value === undefined || value === null ? '' : String(value);
@@ -39,16 +36,14 @@
   function toFeedEntry(item, source) {
     if (!item || typeof item !== 'object') return null;
     var id = str(item.id).trim();
-    // 原生 __hgNativeEpisode(id, ep) 只认纯数字 id（见 feed-player.js 的 note），
-    // 非数字 id 到了原生那边解析不出地址，直接不进流。
-    if (!/^\d+$/.test(id)) return null;
+    if (!id) return null;
     var cover = str(item.cover).trim();
-    if (!cover) return null;                    // 无封面：竖滑页没视觉，跳过（图文/占位条目多半无封面）
     var episodeCount = Number(item.episodeCount);
-    var hasEpisodeHint = episodeCount > 0 || str(item.episodeLabel).trim().length > 0;
+    if (!Number.isSafeInteger(episodeCount) || episodeCount < 0) episodeCount = 0;
+    var hasEpisodeHint = episodeCount > 0 || str(item.episodeLabel).trim().length > 0 || item.type === 'video';
     if (!hasEpisodeHint) return null;           // 既没集数也没「共 N 集」——疑似图文/无剧集
     var blob = str(item.category) + ' ' + (Array.isArray(item.tags) ? item.tags.join(' ') : '');
-    if (AGGREGATE_RE.test(blob)) return null;   // 合集/专题等
+    if (['article', 'collection', 'playlist'].includes(item.type) || (item.type !== 'video' && AGGREGATE_RE.test(blob))) return null;
     var effectiveSource = source !== undefined
       ? str(source)
       : str(typeof window !== 'undefined' && window.HG_SOURCE_KEY);
@@ -56,6 +51,7 @@
       id: id,
       cover: cover,
       title: str(item.title),
+      episodeCount: episodeCount,
       source: effectiveSource
     };
   }
@@ -72,6 +68,7 @@
       var entry = toFeedEntry(list[i], source);
       if (!entry) continue;
       if (seen[entry.id]) continue;
+      if (sourcePages.has(list[i])) entry.feedPage = sourcePages.get(list[i]);
       seen[entry.id] = true;
       out.push(entry);
     }
@@ -167,13 +164,20 @@
    */
   function appendFeedItems(ctx, rawItems, nextPage) {
     if (!ctx) return [];
+    if (ctx.replayAfter) {
+      const index = rawItems.findIndex(item => str(item?.id).trim() === ctx.replayAfter);
+      if (index < 0) throw new Error('列表已变化，请重新打开');
+      rawItems = rawItems.slice(index + 1);
+      delete ctx.replayAfter;
+    }
     var existing = Object.create(null);
     for (var i = 0; i < ctx.items.length; i += 1) existing[ctx.items[i].id] = true;
     var fresh = toFeedList(rawItems);
     var added = [];
     for (var j = 0; j < fresh.length; j += 1) {
-      if (existing[fresh[j].id]) continue;
+      if (existing[fresh[j].id] || (window.HGFeedPrefs && !window.HGFeedPrefs.allow(fresh[j]))) continue;
       existing[fresh[j].id] = true;
+      fresh[j].feedPage = ctx.nextPage;
       ctx.items.push(fresh[j]);
       added.push(fresh[j]);
     }
@@ -183,6 +187,7 @@
   }
 
   var HGFeed = {
+    notePage: notePage,
     toFeedEntry: toFeedEntry,
     toFeedList: toFeedList,
     buildFeedContext: buildFeedContext,

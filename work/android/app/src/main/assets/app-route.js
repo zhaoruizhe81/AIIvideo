@@ -163,26 +163,17 @@ function applyImmersiveShell(on) {
   app.classList.toggle('feed-immersive', Boolean(on));
 }
 
-// 刷视频态的「进详情」记录。T2 的 hgFeedOpenDetail(id) 进详情前调一次；返回时
-// （hgResume / returnFromDetail 兜底）凭它判断「是不是从竖滑进的详情、要不要续刷」。
-//
-// 存哪：localStorage 的一份**落盘快照**，不是只在 state 上——进详情后 goDetail 会
-// 深度克隆整页、随后 Activity 还可能在进详情的路上被系统回收；放内存里的 state
-// 会随重建页面/进程一起丢，返回时就续不回去了。序列化只留重建 payload 要用的
-// 那几样（id/cover/title/source + listToken + 续页游标），feedContext.items 太大
-// 不整个落盘——续刷时若原生自保活（推荐）根本用不上它；只有在原生没保活、需要
-// 前端重建时才用 items，那种情况退回「重新取第一页」即可（见 T2 的兜底）。
+// 详情往返只记临时预览点。内存保留当前列表，持久化时排除 DOM 和长列表。
 const FEED_RETURN_KEY = 'hgfeed:returnContext';
 const FEED_RETURN_TTL = 30 * 60 * 1000;   // 半小时内回来才算「续刷」，过期当普通返回
 
-function rememberFeedReturnContext(id) {
+function rememberFeedReturnContext(id, episode = 1, position = 0, paused = false) {
+  clearFeedReturnContext();
   try {
     const ctx = state.feedContext;
     const items = ctx && Array.isArray(ctx.items) ? ctx.items : [];
-    if (!items.length) { state.feedReturnContext = null; try { localStorage.removeItem(FEED_RETURN_KEY); } catch (e) {} return; }
-    const idx = Math.max(0, Number(state.feedIndex) || 0);
-    // 只挑重建 payload 必需的最小字段，避免把整份列表塞进 localStorage。
-    const slim = items.map(it => ({ id: String(it.id || ''), cover: String(it.cover || ''), title: String(it.title || ''), source: String(it.source || '') }));
+    const idx = items.findIndex(item => item.id === String(id));
+    if (idx < 0 || episode !== 1) return;
     const saved = {
       at: Date.now(),
       source: window.HG_SOURCE_KEY || '',
@@ -190,14 +181,28 @@ function rememberFeedReturnContext(id) {
       listToken: String(ctx.listToken || ''),
       kind: String(ctx.kind || ''),
       hasMore: Boolean(ctx.hasMore),
+      replayAfter: ctx.replayAfter,
       nextPage: ctx.nextPage == null ? null : Number(ctx.nextPage),
       query: ctx.query || '', slug: ctx.slug || '', label: ctx.label || '', pageKind: ctx.pageKind || '', categoryId: ctx.id || '',
       feedIndex: idx,
-      items: slim
+      episode, position: Number.isSafeInteger(position) && position > 0 ? position : 0,
+      paused: Boolean(paused), hidden: Array.isArray(ctx.hidden) ? ctx.hidden.slice() : []
     };
-    state.feedReturnContext = saved;
-    try { localStorage.setItem(FEED_RETURN_KEY, JSON.stringify(saved)); } catch (e) {}
-  } catch (error) { state.feedReturnContext = null; }
+    state.feedReturnContext = { ...saved, items, origin: ctx.origin };
+    // 从当前项之前最多留 8 条。若余下条目较多，恢复时从截断处所在页重新取，
+    // 直到遇到快照最后一条才开始追加。避免用末页游标直接跳过中段。
+    const from = Math.max(0, idx - 8);
+    const windowItems = items.slice(from, from + 32);
+    const disk = { ...saved, items: windowItems, feedIndex: idx - from };
+    if (from + windowItems.length < items.length) {
+      const anchor = windowItems[windowItems.length - 1];
+      disk.nextPage = ctx.kind === 'home' ? null : anchor.feedPage || 1;
+      disk.hasMore = disk.nextPage != null;
+      if (disk.hasMore) disk.replayAfter = anchor.id;
+    }
+    const raw = JSON.stringify(disk);
+    if (raw.length <= 65536) localStorage.setItem(FEED_RETURN_KEY, raw);
+  } catch (error) { /* 存储空间不足时仍可从内存返回。 */ }
 }
 
 // 返回时取回「从竖滑进的详情」那份记录；过期或没有就返回 null（当普通返回处理）。
@@ -211,11 +216,11 @@ function takeFeedReturnContext() {
   try { localStorage.removeItem(FEED_RETURN_KEY); } catch (e) {}
   if (!saved || !Array.isArray(saved.items) || !saved.items.length) return null;
   // 进程重建后，只有来源和详情都对得上的快照才可以续刷。
-  const source = saved.source || saved.items[0]?.source;
-  if (!inMemory && (!source || !window.HG_SOURCE_KEY)) return null;
-  if (source && window.HG_SOURCE_KEY && source !== window.HG_SOURCE_KEY) return null;
+  const source = saved.source ?? saved.items[0]?.source ?? '';
+  if ((!inMemory && !source) || source !== (window.HG_SOURCE_KEY || '')) return null;
   if (saved.id !== String(state.detail?.id ?? state.sourceItem?.id)) return null;
-  if (Date.now() - Number(saved.at || 0) > FEED_RETURN_TTL) return null;
+  if (saved.items[saved.feedIndex]?.id !== saved.id || saved.episode !== 1) return null;
+  if (!Number.isFinite(saved.at) || saved.at > Date.now() || Date.now() - saved.at > FEED_RETURN_TTL) return null;
   return saved;
 }
 

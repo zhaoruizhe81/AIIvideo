@@ -62,9 +62,12 @@ public class VlcSessionTest {
 
     @Test public void 自动翻页不回到失败或刚播完的邻居() {
         VlcSession s = new VlcSession();
+        assertFalse(s.maySkip(1, 1, 0, 2));
+        assertTrue(s.maySkip(1, 0, 0, 3));
         assertEquals(-1, s.skipTarget(0, 1));
         assertEquals(1, s.skipTarget(2, 3));
         s.markFailed(1);
+        assertFalse("中间隐藏一页仍按可见邻居计算连续失败", s.maySkip(3, 0, 1, 4));
         assertEquals(2, s.skipTarget(1, 3));
         s.markFailed(2);
         assertEquals(-1, s.skipTarget(2, 3));

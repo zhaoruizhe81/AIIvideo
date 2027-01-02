@@ -185,7 +185,30 @@ async function catalogDom() {
   console.log('首页重挂、分类长列表、详情复用、列表校正、空态和分页重试检查通过');
 }
 
+async function previewProgress() {
+  const {w, state, content, opened, calls} = page();
+  w.FEED_RETURN_TTL = 30 * 60 * 1000;
+  w.fresh = {...detail, episodes:[{number:1},{number:2}]};
+  w.rows = [progress(2, 5)];
+  const saved = state.feedReturnContext = {id, source:w.HG_SOURCE_KEY, episode:1, position:12345, at:Date.now()};
+  await w.goDetail(id); await tick();
+  assert.match(content.innerHTML, /续播第 2 集/);
+  assert.match(content.innerHTML, /从预览处继续第 1 集 · 0:12/);
+  saved.source = 'other';
+  assert.equal(w.detailPreviewPoint([1,2]), 0);
+  saved.source = w.HG_SOURCE_KEY;
+  saved.at -= w.FEED_RETURN_TTL + 1;
+  w.playDetailPreview(); await tick();
+  assert.equal(opened.length, 0);
+  saved.at = Date.now();
+  w.playDetailPreview(); await tick();
+  assert.equal(opened[0].episode, 1);
+  assert.equal(opened[0].start, 12345);
+  assert(!calls.includes('progress'));
+}
+
 async function run() {
+  await previewProgress();
   await incrementalProgress();
   if (process.env.DETAIL_DOM === '1') await catalogDom();
   const {w, state, content, calls, opened} = page();

@@ -225,6 +225,11 @@ final class VlcSession {
 
     boolean hasFailed(int pos) { return failed.contains(pos); }
 
+    /** 点击的起始项留下重试入口。自动跳过一次后，下一条再失败就停下。 */
+    boolean maySkip(int pos, int initial, int previous, int next) {
+        return pos != initial && next > pos && !hasFailed(previous) && !hasFailed(next) && !isFinished(next);
+    }
+
     /** 自动跳页只选未失败的邻居。手动滑入和点击重试仍可清除该页的失败记录。 */
     int skipTarget(int pos, int count) {
         if (pos + 1 < count) return hasFailed(pos + 1) ? -1 : pos + 1;

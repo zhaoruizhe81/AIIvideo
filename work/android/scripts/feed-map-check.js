@@ -23,7 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const FEED_PATH = path.resolve(__dirname, '../app/src/main/assets/app-feed.js');
+const FEED_PATH = path.join(process.argv[2] || path.resolve(__dirname, '../app/src/main/assets'), 'app-feed.js');
 
 function fail(message) {
   console.error('✗ ' + message);
@@ -72,9 +72,9 @@ check('合法卡片 → 条目', () => {
   return e && e.id === '123' && e.cover && e.title === '剧123' && e.source === 'src';
 }, HGFeed.toFeedEntry(card('123'), 'src'));
 
-check('非数字 id → null', () => HGFeed.toFeedEntry(card('abc')) === null, 'abc');
+check('保留字符串编号', () => HGFeed.toFeedEntry(card('abc')).id === 'abc', 'abc');
 check('空 id → null', () => HGFeed.toFeedEntry(card('')) === null, '');
-check('无 cover → null', () => HGFeed.toFeedEntry(card('9', { cover: '' })) === null, 'no cover');
+check('缺封面仍可播放', () => HGFeed.toFeedEntry(card('9', { cover: '' })).cover === '', 'no cover');
 check('图文（无集数无 label）→ null', () => {
   const e = HGFeed.toFeedEntry(card('9', { episodeCount: 0, episodeLabel: '' }));
   return e === null;
@@ -99,7 +99,7 @@ check('无 source 参数时回落到 window（沙箱里是空串）', () => {
 // ---- toFeedList：保序去重 + 过滤 ----
 check('toFeedList 保序去重（同 id 只留首次）', () => {
   const list = HGFeed.toFeedList([card('1'), card('2'), card('1'), card('bad'), card('3')]);
-  return list.length === 3 && list[0].id === '1' && list[1].id === '2' && list[2].id === '3';
+  return list.map(e => e.id).join(',') === '1,2,bad,3';
 }, HGFeed.toFeedList([card('1'), card('2'), card('1'), card('bad'), card('3')]).map(e => e.id));
 
 check('toFeedList 非数组输入 → 空数组', () => HGFeed.toFeedList(null).length === 0, 'null');

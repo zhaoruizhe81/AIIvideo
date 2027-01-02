@@ -1,46 +1,48 @@
 package com.huangguo.mobile;
 
 import android.os.Handler;
-import java.util.Map;
+import android.widget.ImageView;
 import org.json.JSONObject;
 
 /** 刷视频右栏。缓存和请求令牌只在主线程访问，工作线程只负责读取和解码。 */
 final class VlcRail {
     private final VlcControlsView controls;
     private final Handler ui;
-    private final VlcPageBridge bridge;
+    private final VlcFeedCovers covers;
     private String currentId = "";
     private boolean closed;
 
     VlcRail(VlcControlsView controls, Handler ui, VlcPageBridge bridge) {
         this.controls = controls;
         this.ui = ui;
-        this.bridge = bridge;
+        covers = new VlcFeedCovers(ui, controls.dp(48), controls::setRailCover, id -> {
+            // 同一次脚本读取数据及就绪状态，避免两次请求间图片刚好就绪却被判作无图。
+            return bridge.askPageOnce("(function(id){try{var data=window.__hgFeedCoverData(id);"
+                    + "if(data)return String(data);"
+                    + "if(!window.__hgFeedCoverReady(id))return '?';}catch(e){}return '';})("
+                    + JSONObject.quote(id) + ")");
+        });
     }
 
     void close() {
         closed = true;
         railRequests.clear();
-        coverCache.clear();
+        covers.close();
     }
 
     void bind(String id) {
+        if (closed) return;
         currentId = id;
+        covers.avatar(id);
         for (RailMark mark : RailMark.values()) {
             controls.setRailMark(mark, false, false);
             requestMark(mark, false);
         }
-        refreshRailCover();
     }
 
-    private final java.util.LinkedHashMap<String, android.graphics.Bitmap> coverCache =
-            new java.util.LinkedHashMap<String, android.graphics.Bitmap>(16, 0.75f, true) {
-                @Override protected boolean removeEldestEntry(Map.Entry<String, android.graphics.Bitmap> e) {
-                    return size() > 120;
-                }
-            };
-    /** 某条封面正在后台取：去重，避免连续 activate 同条重复反射。 */
-    private final java.util.Set<String> coverLoading = new java.util.HashSet<String>();
+    /** 仅负责图片绑定，封面与首帧的显隐由分页器管理。空 ID 解绑。 */
+    void cover(String id, ImageView target) { covers.bind(id, target); }
+
     enum RailMark {
         LIKE("Like"), BOOKMARK("Bookmark");
 
@@ -85,63 +87,6 @@ final class VlcRail {
                 android.util.Log.w("HG.Vlc", mark + " 回调格式错误", e);
             }
         });
-    }
-
-    private void refreshRailCover() {
-        String id = currentId;
-        android.graphics.Bitmap cached = coverCache.get(id);
-        if (cached != null && !cached.isRecycled()) {
-            controls.setRailCover(cached);
-            return;
-        }
-        controls.setRailCover(null);
-        if (id.isEmpty() || !coverLoading.add(id)) return;
-        new Thread(() -> {
-            android.graphics.Bitmap bmp = readCover(id);
-            ui.post(() -> {
-                if (closed) return;
-                coverLoading.remove(id);
-                if (bmp != null) coverCache.put(id, bmp);
-                if (id.equals(currentId)) controls.setRailCover(bmp);
-            });
-        }, "vlc-feed-cover").start();
-    }
-
-    private android.graphics.Bitmap readCover(String id) {
-        android.graphics.Bitmap bmp = decodeCoverData(readCoverData(id));
-        if (bmp != null) return bmp;
-        String ready = bridge.askPageOnce("(function(){try{var f=window.__hgFeedCoverReady;"
-                + "return (typeof f==='function')?String(!!f(" + JSONObject.quote(id) + ")):'true';"
-                + "}catch(e){return 'true';}})()");
-        if (parseBool(ready, true)) return null;
-        try { Thread.sleep(300); } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
-        return decodeCoverData(readCoverData(id));
-    }
-
-    /** 读取 window.__hgFeedCoverData(id)，失败时返回空字符串。 */
-    private String readCoverData(String id) {
-        return bridge.askPageOnce("(function(){try{var f=window.__hgFeedCoverData;"
-                + "return (typeof f==='function')?(String(f(" + JSONObject.quote(id) + ")||'')):'';"
-                + "}catch(e){return '';}})()");
-    }
-
-    /**
-     * 把前端给的 data URL / 裸 base64 解成 Bitmap。空串/解不出返回 null（调用方兜纯色圆）。
-     * 包内可见：单测可直接喂脏数据验证不崩、以及 base64 载荷截取。
-     */
-    static android.graphics.Bitmap decodeCoverData(String data) {
-        try {
-            String b64 = base64PayloadOf(data);
-            if (b64 == null || b64.length() == 0) return null;
-            byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
-            if (bytes == null || bytes.length == 0) return null;
-            return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-        } catch (Throwable e) {
-            return null;
-        }
     }
 
     /**

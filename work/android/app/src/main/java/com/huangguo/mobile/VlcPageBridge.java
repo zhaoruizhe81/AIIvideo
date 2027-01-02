@@ -1,7 +1,10 @@
 package com.huangguo.mobile;
 
 import android.os.Handler;
+import com.huangguo.mobile.VlcPlaylist.MorePage;
+import com.huangguo.mobile.VlcPlaylist.MoreRequest;
 import java.util.ArrayList;
+import java.util.function.BiFunction;
 import org.json.JSONObject;
 
 /** 当前播放会话与主页面之间的异步交接。等待 WebView 回包只能在工作线程进行。 */
@@ -50,7 +53,8 @@ final class VlcPageBridge {
                 + "})()";
         long until = android.os.SystemClock.elapsedRealtime() + CatalogBudget.PLAYBACK_MS;
         long left;
-        while (!closed && (left = until - android.os.SystemClock.elapsedRealtime()) > 0) {
+        while (!closed && !Thread.currentThread().isInterrupted()
+                && (left = until - android.os.SystemClock.elapsedRealtime()) > 0) {
             EpisodeResolution parsed = parseEpisodeResolution(askPageOnce(script, Math.min(left, 5000)));
             if (parsed != null) return parsed;
             left = until - android.os.SystemClock.elapsedRealtime();
@@ -60,11 +64,12 @@ final class VlcPageBridge {
                 return null;
             }
         }
-        return closed ? null : PARSE_TIMEOUT;
+        return closed || Thread.currentThread().isInterrupted() ? null : PARSE_TIMEOUT;
     }
 
     private static final EpisodeResolution PARSE_TIMEOUT = new EpisodeResolution("", null, 0);
     private static final EpisodeResolution PARSE_PROXY = new EpisodeResolution("", null, 0);
+    private static final EpisodeResolution PARSE_FAILED = new EpisodeResolution("", null, 0);
 
     static String resolutionError(int number, EpisodeResolution result) {
         if (result == PARSE_PROXY) return "系统代理连接失败，请检查代理设置后重试。";
@@ -114,6 +119,7 @@ final class VlcPageBridge {
                 JSONObject obj = new JSONObject(text);
                 if ("timeout".equals(obj.optString("error"))) return PARSE_TIMEOUT;
                 if ("proxy".equals(obj.optString("error"))) return PARSE_PROXY;
+                if ("failed".equals(obj.optString("error"))) return PARSE_FAILED;
                 Object urlValue = obj.opt("url");
                 if (!(urlValue instanceof String)) return null;
                 String url = (String) urlValue;
@@ -178,53 +184,68 @@ final class VlcPageBridge {
             if (raw == null || raw.length() < 2) return "";
             Object value = new org.json.JSONTokener(raw.trim()).nextValue();
             return value instanceof String ? (String) value : "";
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return "";
         } catch (Throwable e) {
             android.util.Log.w("HG.Vlc", "读取页面数据失败", e);
             return "";
         }
     }
     void requestMore(VlcPlaylist list, int pos, java.util.function.BiConsumer<Integer,Integer> inserted) {
-        if (!list.beginMore(pos)) return;
-        String token = list.listToken;
-        int fromIndex = list.pageCount();
+        if (closed || !list.beginMore(pos)) return;
+        MoreRequest request = list.moreRequest();
         new Thread(() -> {
-            String result = pollMore(token, fromIndex);
+            MorePage result = pollMore(request, (script, wait) -> closed ? "stale" : askPageOnce(script, wait));
             ui.post(() -> {
-                if (closed) return;
-                int added = list.finishMore(result);
-                if (added > 0) inserted.accept(fromIndex, added);
+                if (closed || list.moreRequest() != request) return;
+                inserted.accept(request.from, list.finishMore(request, result));
             });
         }, "vlc-feed-more").start();
     }
 
-    private String pollMore(String token, int fromIndex) {
-        // ① 叫前端去拉（幂等：前端自己有 loading 互斥）。
-        askPageOnce("(function(){try{var f=window.__hgNativeFeedMore;"
-                + "if(typeof f==='function')f(" + JSONObject.quote(token) + "," + fromIndex + ");"
-                + "}catch(e){}return 'ok';})()");
-        // ② 轮询读前端写进来的队列（最多 ~12s，和 resolveViaJs 一个量级）。
-        for (int attempt = 0; !closed && attempt < 30; attempt++) {
-            final String payloadJson = askPageOnce(
-                    "(function(){try{var q=window.__hgNativeFeedQueue||{};"
-                    + "var t=" + JSONObject.quote(token) + ";"
-                    + "if(q[t]){var v=q[t];delete q[t];return (typeof v==='string')?v:JSON.stringify(v);}"
-                    + "}catch(e){}return '';})()");
-            if (!payloadJson.isEmpty()) return payloadJson;
-            try { Thread.sleep(400); } catch (InterruptedException e) {
+    static MorePage pollMore(MoreRequest request, BiFunction<String, Long, String> ask) {
+        String args = request.arguments();
+        String read = "(function(){try{var v=window.__hgNativeFeedMore(" + args + ");"
+                + "return v===''?'pending':JSON.stringify(v);}catch(e){return 'stale';}})()";
+        String ack = "(function(){try{return window.__hgNativeFeedAck(" + args + ")===true?'ok':'stale';}"
+                + "catch(e){return 'stale';}})()";
+        // 最多三次目录请求，桥调用耗时也计入等待上限。页面明确失败时无需等到超时。
+        long until = System.nanoTime() / 1_000_000 + 3L * CatalogBudget.TOTAL_MS + 1000;
+        long left;
+        int misses = 0;
+        while (!Thread.currentThread().isInterrupted() && (left = until - System.nanoTime() / 1_000_000) > 0) {
+            String raw = ask.apply(read, Math.min(1500L, left));
+            if (raw.isEmpty()) {
+                if (++misses >= 3) return null;
+            } else if ("pending".equals(raw)) {
+                misses = 0;
+            } else {
+                MorePage page = request.read(raw);
+                if (page == null || page == MorePage.FAILED) return page;
+                // 确认丢失时重复确认，只有页面提交成功才让适配器看到已接收的条目。
+                for (int i = 0; i < 3 && !Thread.currentThread().isInterrupted(); i++) {
+                    String result = ask.apply(ack, 1500L);
+                    if (!result.isEmpty()) return "ok".equals(result) ? page : null;
+                }
+                return null;
+            }
+            try { Thread.sleep(250); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             }
         }
-        return "";
+        return null;
     }
 
-    void openDetail(String id, Runnable leave) {
+    void openDetail(String id, int episode, long position, boolean paused, String generation, Runnable leave) {
         if (id == null || id.isEmpty()) return;
         new Thread(() -> {
-            askPageOnce("(function(){try{var f=window.hgFeedOpenDetail;"
-                    + "if(typeof f==='function')f(" + JSONObject.quote(id) + ");"
-                    + "}catch(e){}return 'ok';})()");
-            ui.post(() -> { if (!closed) leave.run(); });
+            String result = askPageOnce("(function(){try{var f=window.hgFeedOpenDetail;"
+                    + "if(typeof f==='function' && f(" + JSONObject.quote(id) + "," + episode + ","
+                    + position + "," + paused + "," + JSONObject.quote(generation)
+                    + ")===true)return 'ok';}catch(e){}return '';})()");
+            if ("ok".equals(result)) ui.post(() -> { if (!closed) leave.run(); });
         }, "vlc-open-detail").start();
     }
 

@@ -1,7 +1,10 @@
 package com.huangguo.mobile;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
+import org.json.JSONException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 /** 一次启动对应一份列表。单集保留原始集号，多集使用实际集号，跨视频列表每条从第 1 集开始。 */
@@ -14,6 +17,8 @@ final class VlcPlaylist {
     final String listToken;
     private boolean hasMore;
     private boolean pending;
+    private int nextPage, requestId = 1;
+    private MoreRequest request;
 
     VlcPlaylist(JSONObject payload) {
         this.payload = payload;
@@ -22,6 +27,7 @@ final class VlcPlaylist {
         feedListMode = shape == SHAPE_FEED_LIST;
         listToken = payload.optString("listToken", "");
         hasMore = feedListMode && payload.optBoolean("hasMore", false);
+        nextPage = payload.optInt("nextPage", 0);
         if (feedListMode) append(feedList, payload.optJSONArray("feedList"));
         org.json.JSONArray raw = payload.optJSONArray("eps");
         eps = new int[shape == SHAPE_SERIES ? raw.length() : 0];
@@ -29,23 +35,80 @@ final class VlcPlaylist {
         initialPosition = clampIndex(payload.optInt("index", 0), pageCount());
     }
 
+    boolean moreAvailable() { return hasMore; }
+
     boolean beginMore(int position) {
-        if (!hasMore || pending || position < pageCount() - 2) return false;
+        if (!hasMore || pending || position < 0 || position >= pageCount() || position < pageCount() - 4) return false;
+        // 桥超时后复用原请求号。只有明确失败或已确认的批次才能换号。
+        if (request == null) request = new MoreRequest(listToken, payload.optString("feedGeneration", ""),
+                requestId, pageCount(), nextPage);
         pending = true;
         return true;
     }
 
-    int finishMore(String json) {
-        pending = false;
-        if (json == null || json.isEmpty()) return 0;
-        try {
-            JSONObject obj = new JSONObject(json);
-            hasMore = obj.optBoolean("hasMore", false);
-            return append(feedList, obj.optJSONArray("items"));
-        } catch (org.json.JSONException invalid) {
-            hasMore = false;
-            return 0;
+    MoreRequest moreRequest() { return request; }
+
+    /** 工作线程只读本次请求，在确认前把整批转成原生条目，避免部分接收造成两端下标偏移。 */
+    static final class MoreRequest {
+        final String token, generation;
+        final int id, from, page;
+
+        MoreRequest(String token, String generation, int id, int from, int page) {
+            this.token = token;
+            this.generation = generation;
+            this.id = id;
+            this.from = from;
+            this.page = page;
         }
+
+        String arguments() {
+            return JSONObject.quote(token) + "," + from + "," + JSONObject.quote(generation) + "," + id + "," + page;
+        }
+
+        MorePage read(String json) {
+            if (json == null || json.isEmpty()) return null;
+            try {
+                JSONObject obj = new JSONObject(json);
+                if (!token.equals(obj.opt("listToken")) || !generation.equals(obj.opt("generation"))
+                        || obj.optInt("requestId", -1) != id || obj.optInt("fromIndex", -1) != from
+                        || obj.optInt("page", -1) != page) return null;
+                String status = obj.optString("status");
+                if ("failed".equals(status)) return MorePage.FAILED;
+                JSONArray items = obj.getJSONArray("items");
+                boolean more = obj.getBoolean("hasMore");
+                int next = more ? obj.getInt("nextPage") : 0;
+                if (more && next <= page) return null;
+                if (items.length() == 0) {
+                    if (more || !"end".equals(status)) return null;
+                } else if (!"added".equals(status)) return null;
+                MorePage result = new MorePage(next);
+                if (append(result.items, items) != items.length()) return null;
+                return result;
+            } catch (JSONException invalid) {
+                return null;
+            }
+        }
+    }
+
+    static final class MorePage {
+        static final MorePage FAILED = new MorePage(0);
+        final int next;
+        final List<FeedItem> items = new ArrayList<>();
+        private MorePage(int next) { this.next = next; }
+    }
+
+    /** 只在主线程提交。null 表示桥未确认，同一批可重读，明确失败则从原页重新请求。 */
+    int finishMore(MoreRequest current, MorePage result) {
+        if (!pending || current != request) return -1;
+        pending = false;
+        if (result == null) return -1;
+        request = null;
+        requestId++;
+        if (result == MorePage.FAILED) return -1;
+        nextPage = result.next;
+        hasMore = nextPage > 0;
+        feedList.addAll(result.items);
+        return result.items.size();
     }
 
     private static final class FeedItem {
@@ -53,8 +116,10 @@ final class VlcPlaylist {
         final String title;
         final String cover;
         final String source;
-        FeedItem(String id, String title, String cover, String source) {
+        final int episodeCount;
+        FeedItem(String id, String title, String cover, String source, int episodeCount) {
             this.id = id; this.title = title; this.cover = cover; this.source = source;
+            this.episodeCount = Math.max(0, episodeCount);
         }
     }
 
@@ -74,7 +139,7 @@ final class VlcPlaylist {
             // 至少要有一个带 id 的条目才算 FEED_LIST —— 全是脏数据的数组当没有。
             for (int i = 0; i < list.length(); i++) {
                 org.json.JSONObject one = list.optJSONObject(i);
-                if (one != null && one.optString("id", "").trim().length() > 0) return SHAPE_FEED_LIST;
+                if (one != null && !one.isNull("id") && !one.optString("id", "").trim().isEmpty()) return SHAPE_FEED_LIST;
             }
         }
         org.json.JSONArray epsRaw = payload.optJSONArray("eps");
@@ -108,6 +173,11 @@ final class VlcPlaylist {
         if (!feedMode) return payload.optInt("episode", 1);
         if (feedListMode) return 1;
         return (pos >= 0 && pos < eps.length) ? eps[pos] : 1;
+    }
+
+    int pageEpisodeCount(int pos) {
+        if (!feedListMode) return eps.length;
+        return pos >= 0 && pos < feedList.size() ? feedList.get(pos).episodeCount : 0;
     }
 
     /** 这一页标题。 */
@@ -144,13 +214,14 @@ final class VlcPlaylist {
         if (target == null) return 0;
         if (items == null) return 0;
         int before = target.size();
+        HashSet<String> seen = new HashSet<>();
         for (int i = 0; i < items.length(); i++) {
             org.json.JSONObject one = items.optJSONObject(i);
             if (one == null) continue;
-            String id = one.optString("id", "").trim();
-            if (id.length() == 0) continue;
+            String id = one.isNull("id") ? "" : one.optString("id", "").trim();
+            if (id.length() == 0 || !seen.add(id)) continue;
             target.add(new FeedItem(id, one.optString("title", ""),
-                    one.optString("cover", ""), one.optString("source", "")));
+                    one.optString("cover", ""), one.optString("source", ""), one.optInt("episodeCount", 0)));
         }
         return target.size() - before;
     }

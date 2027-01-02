@@ -14,6 +14,28 @@ public class VlcEventGateTest {
     private final Object a = new Object();
     private final Object b = new Object();
 
+    @Test public void 首帧须有本次装载的输出和新纹理且表面重建后重新等待() {
+        VlcEventGate.Binding binding = gate.bind(a, 0, 1);
+        Object old = new Object(), fresh = new Object();
+        binding.attach(old, 123);
+        assertFalse(binding.update(old, 124));
+        binding.outputReady();
+        assertFalse(binding.update(old, 123));
+        assertFalse(binding.update(fresh, 124));
+        assertTrue(binding.update(old, 124));
+        assertFalse(binding.update(old, 125));
+        assertTrue(binding.hasFrame(old));
+        binding.attach(fresh, 125);
+        assertFalse(binding.hasFrame(old));
+        assertFalse(binding.hasFrame(fresh));
+        assertFalse(binding.update(old, 130));
+        assertTrue(binding.update(fresh, 126));
+        VlcEventGate.Binding replacement = gate.bind(a, 0, 1);
+        replacement.attach(fresh, 126);
+        assertFalse(replacement.hasFrame(fresh));
+        assertFalse(replacement.update(fresh, 127));
+    }
+
     @Test public void 快滑等地址时旧播放器仍为活动实例也不得驱动新页() {
         VlcEventGate.Binding old = gate.bind(a, 0, 1);
         assertEquals(ACTIVE, gate.feedRoute(old, a, 0, 1, a, 0, -1, -1));

@@ -76,6 +76,16 @@
     min-height:50px;
     border-radius:12px;
 }
+.detail-page [data-preview-start] {
+    font-size: 14px;
+    color: var(--muted);
+    min-height: 44px;
+    padding: 0 4px;
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+}
+.detail-page [data-preview-start][hidden] { display: none; }
+
 html .detail-page .detail-buttons button.detail-play {
     display:flex;
     align-items:center;

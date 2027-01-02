@@ -88,6 +88,12 @@ https://github.com/user-attachments/assets/3fa98eaa-2be7-4261-a9d7-29cf4319ffe2
 
 <p align="center"><sub>播放截图取自本地播放的 <a href="https://media.w3.org/2010/05/bunny/trailer.mp4">Big Buck Bunny 预告片</a>，© 2008 Blender Foundation · <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>。</sub></p>
 
+### 刷视频选片（3.0.3 更新）
+
+在「我的 → 设置 → 播放器」开启「刷视频模式」，点列表里的作品即可预览，上下滑动切换作品。点「看全集」进入详情，返回时会保留预览位置和暂停状态。想接着预览看，可以点「从预览处继续」。正常追剧仍按原进度续播。
+
+长按画面可在本次列表隐藏作品，也可以撤销。在设置里可以按内容源开启省流量、设置片名过滤词或调整首页排序。搜索结果保留原顺序。详见[刷视频优化与测试记录](docs/刷视频模式优化方案.md)。
+
 ### 离线下载（3.0.2 起）
 
 在详情页点「选集」旁的「下载」，勾选一集或多集。默认仅通过 Wi-Fi 下载视频，解析剧集地址仍需联网。内容源提供多档清晰度时可以选择画质。

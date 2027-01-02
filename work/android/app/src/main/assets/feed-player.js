@@ -60,10 +60,10 @@
       if (source) source.onclick = () => { if (current()) { close(); deps.goSourceSettings(); } };
     }
 
-    async function openAt(attempt, id, episode) {
+    async function openAt(attempt, id, episode, previewStart) {
       const { alive } = attempt;
       const fail = (error, target = episode) => {
-        showFailure(attempt, error, () => { urlForget(id, target); open(id, target); }, state.detail ? '返回选集' : '返回', target);
+        showFailure(attempt, error, () => { urlForget(id, target); open(id, target, previewStart); }, state.detail ? '返回选集' : '返回', target);
       };
       content.innerHTML = '<div class="feed-boot play-pending"><span role="status">正在准备播放…</span><button type="button" data-play-back>取消</button></div>';
       const cancel = content.querySelector?.('[data-play-back]');
@@ -93,7 +93,8 @@
         if (!alive()) return;
       }
       const index = episodes.indexOf(ep);
-      const start = (memory && memory.ep === ep && !memory.completed && memory.position > 5000 && memory.position < memory.duration)
+      const start = ep === 1 && episode === 1 && Number.isSafeInteger(previewStart) && previewStart > 0 ? previewStart
+        : (memory && memory.ep === ep && !memory.completed && memory.position > 5000 && memory.position < memory.duration)
         ? Math.round(memory.position) : 0;
 
       let resolved;
@@ -130,15 +131,15 @@
       }
     }
 
-    async function open(videoId, episode) {
+    async function open(videoId, episode, previewStart) {
       const id = videoId ?? state.detail?.id ?? state.sourceItem?.id;
       if (id == null) { toast('缺少剧集信息', true); return; }
       const attempt = begin(String(id));
       if (!attempt) return;
       try {
-        await openAt(attempt, String(id), Number(episode) > 0 ? Number(episode) : 0);
+        await openAt(attempt, String(id), Number(episode) > 0 ? Number(episode) : 0, previewStart);
       } catch (error) {
-        showFailure(attempt, error, () => open(id, episode), '返回选集', episode);
+        showFailure(attempt, error, () => open(id, episode, previewStart), '返回选集', episode);
       } finally { attempt.finish(); }
     }
 
@@ -148,9 +149,8 @@
      * 与 openAt 的区别：
      *   · openAt 是**一部剧内**竖滑切集（payload.eps = 该剧集号）。
      *   · 这里是**跨视频**竖滑（payload.feedList = 多部剧，每部只播第 1 集）。
-     * 契约见 docs/刷视频模式-roadmap.md H-1：feedList 非空即 FEED_LIST 形态；
-     * 首条地址不必带（原生按 id 现取 __hgNativeEpisode(id,1)）；listToken 是本次
-     * 会话身份，原生续页回调 __hgNativeFeedMore(listToken, fromIndex) 靠它归属。
+     * 首条地址由原生通过 __hgNativeEpisode(id,1) 获取。续刷可复用 listToken，
+     * 每次拉起都生成独立的 feedGeneration，隔离迟到的续页和详情回调。
      *
      * @param feedContext app-feed.js 的 buildFeedContext 产物（items/listToken/hasMore）
      * @param startIndex  用户点的是第几条（原生从这条起）
@@ -179,10 +179,17 @@
       const first = feedContext.items[index];
       return {
         feedList: feedContext.items.map(entry => ({
-          id: entry.id, cover: entry.cover, title: entry.title, source: entry.source || ''
+          id: entry.id, cover: entry.cover, title: entry.title, source: entry.source || '',
+          episodeCount: Number(entry.episodeCount) || 0
         })),
         index,
         listToken: feedContext.listToken,
+        feedGeneration: state.feedResources.generation,
+        nextPage: feedContext.nextPage ?? null,
+        start: Math.max(0, Number(feedContext.position) || 0),
+        previewPaused: Boolean(feedContext.paused),
+        hidden: Array.isArray(feedContext.hidden) ? feedContext.hidden : [],
+        dataSaver: Boolean(window.HGFeedPrefs?.dataSaver()),
         hasMore: Boolean(feedContext.hasMore),
         // 起点条目的 id/集号：原生据此先把第 index 条播起来；没有 url 也行（现取）。
         id: first.id,

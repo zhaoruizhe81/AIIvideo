@@ -213,7 +213,7 @@
     const age = Date.now() - failure?.at;
     if (age >= 0 && age < RESOLVE_FAIL_TTL_MS) {
       if (failure.proxy) return { error: 'proxy' };
-      return failure.timeout ? { error: 'timeout' } : '';
+      return { error: failure.timeout ? 'timeout' : 'failed' };
     }
     resolveEpisode(api, id, ep).catch(error => { if (failed[key]) onError(error); });
     return '';

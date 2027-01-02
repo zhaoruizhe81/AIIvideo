@@ -14,10 +14,24 @@ function feedCleanup() { feedPlayer.cleanup(); }
 
 function feedClose() { return feedPlayer.close(); }
 
-function feedFrom(videoId, episode) {
+function feedFrom(videoId, episode, previewStart) {
   if (state.route !== 'detail' || state.detailLoading || !detailEpisodes().includes(Number(episode))) return;
   state.playerDetail = { id: String(videoId), source: window.HG_SOURCE_KEY, top: scroll.scrollTop };
-  feedPlayer.open(videoId, episode);
+  feedPlayer.open(videoId, episode, previewStart);
+}
+
+function detailPreviewPoint(episodes) {
+  const saved = state.feedReturnContext;
+  if (!saved || saved.id !== String(state.detail?.id) || saved.source !== (window.HG_SOURCE_KEY || '')
+      || saved.episode !== 1 || !episodes.includes(1) || !Number.isSafeInteger(saved.position) || saved.position < 1000
+      || !(saved.at <= Date.now() && Date.now() - saved.at <= FEED_RETURN_TTL)) return 0;
+  return saved.position;
+}
+
+function playDetailPreview() {
+  const start = detailPreviewPoint(detailEpisodes());
+  if (!start) { toast('预览记录已过期，请重新选集'); renderDetail(); return; }
+  feedFrom(state.detail.id, 1, start);
 }
 
 function detailEpisodes(data = state.detail) {
@@ -139,6 +153,7 @@ async function loadMoreCategory() {
       existing.add(itemId);
       return true;
     });
+    window.HGFeed?.notePage(added, next);
     category.items.push(...added);
     category.nextPage = page.items?.length && page.nextPage > next ? page.nextPage : null;
     const grid = content.querySelector('.category-grid');

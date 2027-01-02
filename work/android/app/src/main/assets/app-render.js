@@ -157,6 +157,9 @@ function renderDetail() {
     : episodes.length ? detailTarget(episodes) : null;
   const next = { loading, rows: data.episodes, episodes, target, progress, cover: data.cover || '' };
   const busy = loading || Boolean(state.detailProgressRequest);
+  const preview = !loading && state.feedReturnContext ? detailPreviewPoint(episodes) : 0;
+  const point = Math.floor(preview / 1000);
+  const previewLabel = preview ? `从预览处继续第 1 集 · ${Math.floor(point / 60)}:${String(point % 60).padStart(2, '0')}` : '';
   const label = loading ? '正在加载…' : !target ? '暂无选集' : `${target.action}第 ${target.episode} 集`;
   const info = loading ? '正在获取内容…' : String(data.episodeLabel ?? '').trim();
   next.score = loading ? '' : String(data.score ?? '').trim();
@@ -173,6 +176,11 @@ function renderDetail() {
     patchText(page.querySelector('.detail-description'), data.description);
     const play = page.querySelector('.detail-play');
     patchText(play, label);
+    const resumePreview = page.querySelector('[data-preview-start]');
+    if (resumePreview) {
+      resumePreview.hidden = !preview;
+      patchText(resumePreview, previewLabel);
+    }
     if (play.disabled !== (busy || !target)) play.disabled = busy || !target;
     for (const [selector, on] of [['[data-like]', state.liked], ['[data-bookmark]', state.bookmarked]]) {
       const button = page.querySelector(selector);
@@ -194,6 +202,7 @@ function renderDetail() {
       <button class="bookmark-button" type="button" data-like="1" aria-label="喜欢" aria-pressed="${Boolean(state.liked)}" ${loading ? 'disabled' : ''}>${icon('heart')}</button>
       <button class="bookmark-button" type="button" data-bookmark="1" aria-label="收藏" aria-pressed="${Boolean(state.bookmarked)}" ${loading ? 'disabled' : ''}>${icon('star')}</button>
     </div>
+    <button type="button" data-preview-start ${preview ? '' : 'hidden'}>${previewLabel}</button>
     <div class="detail-choices">${detailChoices(loading, episodes, target)}</div></div></div>`;
   if (content.firstElementChild?.classList?.contains('detail-page')) content.firstElementChild.detailView = next;
   cover.hydrate();

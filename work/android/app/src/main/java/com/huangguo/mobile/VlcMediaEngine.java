@@ -26,6 +26,9 @@ final class VlcMediaEngine {
         this.payload = payload;
         ArrayList<String> options = new ArrayList<String>();
         options.add("--no-video-title-show");
+        // Android 模拟器的 Fontconfig 建库会卡住预览首帧。真机及正片仍使用原有字幕渲染。
+        if (payload.has("feedList") && ("ranchu".equals(android.os.Build.HARDWARE)
+                || "goldfish".equals(android.os.Build.HARDWARE))) options.add("--text-renderer=none");
         options.add("--audio-time-stretch");
         options.add("--network-caching=" + payload.optInt("cache", 1500));
 

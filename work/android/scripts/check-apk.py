@@ -31,6 +31,8 @@ REQUIRED = [
     "assets/downloads.css",
     "assets/feed-episodes.js",
     "assets/feed-session.js",
+    "assets/app-feed.js",
+    "assets/app-feed-prefs.js",
     "assets/feed-player.js",
     "assets/app-predictive-back.js",
     "assets/app-reconcile.js",

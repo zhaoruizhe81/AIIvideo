@@ -85,7 +85,9 @@ async function checkNativeRoundTrip() {
   assert.equal(state.feedContext, context);
   assert.equal(state.feedListMode, true);
   assert.equal(opened.length, 4);
-  assert.deepEqual(opened[3], {...options, ...items[1], feedList:items, episode:1, index:1, listToken:'列表', hasMore:true});
+  assert.deepEqual(opened[3], {...options, ...items[1], feedList:items.map(item => ({...item,episodeCount:0})),
+    episode:1, index:1, listToken:'列表', hasMore:true, feedGeneration:state.feedResources.generation,
+    nextPage:null, start:0, previewPaused:false, hidden:[], dataSaver:false});
   await returnFrom('feedList', 1, 24000, false);
   assert.equal(state.feedListMode, false);
   assert.equal(writes.length, 4);
@@ -274,10 +276,16 @@ async function checkNativeEpisodeLines() {
   await tick();
   assert.equal(window.__hgNativeEpsFailed[key].at, now);
   assert.equal(window.__hgNativeEpsFailed[key].timeout, false);
-  assert.equal(window.__hgNativeEpisode(id, 2), '');
+  assert.equal(window.__hgNativeEpisode(id, 2).error, 'failed');
   assert.equal(calls.length, 6);
+  respond = () => ({lines:[]});
+  assert.equal(window.__hgNativeEpisode(id, 4), '');
+  await tick();
+  assert.equal(window.__hgNativeEpisode(id, 4).error, 'failed');
   forget();
   assert.equal(window.__hgNativeEpsFailed[key], undefined);
+  assert.equal(window.__hgNativeEpisode(id, 4).error, 'failed', '重试第 2 集不清除第 4 集的失败');
+  assert.equal(calls.length, 7);
 
   const pending = [];
   respond = () => new Promise((resolve, reject) => pending.push({resolve, reject}));

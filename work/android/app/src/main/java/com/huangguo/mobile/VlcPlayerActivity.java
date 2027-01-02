@@ -1,6 +1,7 @@
 package com.huangguo.mobile;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -12,10 +13,12 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.MediaPlayer;
 
+import java.util.ArrayList;
 import java.util.Locale;
 
 /** 内置播放器。每次启动更换整份播放列表和页面桥，按播放形态管理 libVLC 生命周期。 */
@@ -40,6 +43,8 @@ public class VlcPlayerActivity extends Activity {
     private VlcPlaylist list;
     private VlcPageBridge bridge;
     private VlcRail rail;
+    private AlertDialog previewMenu;
+    private final ArrayList<String> hiddenPreviews = new ArrayList<>();
     private final VlcSession session = new VlcSession();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -132,6 +137,11 @@ public class VlcPlayerActivity extends Activity {
         locked = false;
         errorText = "";
         list = new VlcPlaylist(payload);
+        hiddenPreviews.clear();
+        JSONArray hidden = payload.optJSONArray("hidden");
+        if (list.feedListMode && hidden != null) {
+            for (int i = 0; i < hidden.length(); i++) hiddenPreviews.add(hidden.optString(i));
+        }
         // 剧内滑动仍可能切到在线集。下载页单集无需读取当前源。
         if (list.feedMode || !OfflinePlayback.isUrl(payload.optString("url"))) {
             try { VlcRelay.setSourceProfile(SiteProfile.current(this)); }
@@ -194,6 +204,7 @@ public class VlcPlayerActivity extends Activity {
 
     /** 先读取进度，再解绑回调，最后释放播放器和共享引擎。 */
     private void closeSession() {
+        if (previewMenu != null) previewMenu.dismiss();
         playback.persist();
         playback.close();
         rail.close();
@@ -262,11 +273,58 @@ public class VlcPlayerActivity extends Activity {
         @Override public void onScrubEnd() { scheduleHide(); }
         @Override public int durationMs() { return (int) currentDuration(); }
         @Override public void onLockToggle() { setLocked(!locked); }
+        @Override public int gesturePosition() {
+            int pos = playback.position();
+            if (playback instanceof VlcFeedPlayback && !((VlcFeedPlayback) playback).pager.settledAt(pos)) return -1;
+            return pos;
+        }
+        @Override public void onFeedMenu() { showPreviewMenu(gesturePosition()); }
         @Override public void onOpenDetail() {
-            if (list.feedListMode) bridge.openDetail(list.pageVideoId(playback.position()), VlcPlayerActivity.this::leaveToWebDetail);
+            int pos = gesturePosition();
+            if (list.feedListMode && pos >= 0 && playback instanceof VlcFeedPlayback) {
+                VlcFeedPlayback feed = (VlcFeedPlayback) playback;
+                bridge.openDetail(list.pageVideoId(pos), list.pageEpisode(pos), feed.previewPosition(),
+                        feed.previewPaused(), payload.optString("feedGeneration"), VlcPlayerActivity.this::leaveToWebDetail);
+            }
         }
         @Override public void onToggleBookmark() { rail.requestMark(VlcRail.RailMark.BOOKMARK, true); }
         @Override public void onToggleLike() { rail.requestMark(VlcRail.RailMark.LIKE, true); }
+    }
+
+    private void showPreviewMenu(int pos) {
+        if (pos < 0 || !list.feedListMode || locked || !resumed || previewMenu != null
+                || !(playback instanceof VlcFeedPlayback)) return;
+        VlcFeedPlayback feed = (VlcFeedPlayback) playback;
+        String id = list.pageVideoId(pos);
+        boolean canHide = feed.pager.skipTarget(pos, 1) >= 0;
+        if (!canHide && hiddenPreviews.isEmpty()) {
+            controls.showHint("列表中只剩这一部");
+            controls.hideHintSoon();
+            return;
+        }
+        ArrayList<String> labels = new ArrayList<>();
+        if (canHide) labels.add("本次隐藏这部作品");
+        if (!hiddenPreviews.isEmpty()) labels.add("撤销上次隐藏");
+        previewMenu = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(list.pageTitle(pos))
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (!resumed || playback != feed || !feed.pager.settledAt(pos) || feed.position() != pos) return;
+                    if (canHide && which == 0) {
+                        hiddenPreviews.add(id);
+                        feed.setHidden(id, true);
+                        feed.skipPreview(1);
+                    } else {
+                        feed.setHidden(hiddenPreviews.remove(hiddenPreviews.size() - 1), false);
+                        controls.showHint("已恢复上次隐藏的作品");
+                        controls.hideHintSoon();
+                    }
+                    MainActivity host = MainActivity.host;
+                    if (host != null) host.evaluateScript("window.__hgFeedHidden && window.__hgFeedHidden("
+                            + JSONObject.quote(payload.optString("feedGeneration")) + "," + new JSONArray(hiddenPreviews) + ")");
+                })
+                .setNegativeButton("取消", null).create();
+        previewMenu.setOnDismissListener(dialog -> previewMenu = null);
+        previewMenu.show();
     }
 
     /**
@@ -320,6 +378,7 @@ public class VlcPlayerActivity extends Activity {
 
         // 控制层：顶栏/底栏/进度条/倍速面板/提示/错误块 —— 全在 VlcControlsView。
         controls.attach(root, payload.optString("title", ""), !list.feedMode, gestures::onRootTouch);
+        if (list.feedListMode) controls.setPreview(list.pageTitle(list.initialPosition), list.pageEpisodeCount(list.initialPosition));
         controls.setSpeedLabel(trimRate(playbackRate) + "×");
         setContentView(root);
         controls.setVisible(true);
@@ -360,7 +419,10 @@ public class VlcPlayerActivity extends Activity {
 
     private void togglePlay() {
         MediaPlayer player = currentPlayer();
-        if (player == null) return;
+        if (player == null) {
+            if (playback instanceof VlcFeedPlayback) playback.toggle(false);
+            return;
+        }
         boolean wasPlaying = player.isPlaying();
         playback.toggle(wasPlaying);
         if (currentPlayer() == null) return;

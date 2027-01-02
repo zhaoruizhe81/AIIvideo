@@ -162,6 +162,9 @@ button.settings-row:active { background:var(--surface); }
     background:transparent;
 }
 .settings-seg-pill.selected { background:var(--accent); color:#171307; }
+.feed-option .settings-seg-control { flex:none; width:104px; }
+.feed-option .settings-body { min-width:6em; }
+.settings-row.feed-option { flex-wrap:wrap; }
 
 /* 源名称与地址可以压缩，备注、删除始终保留完整触区。 */
 .settings-card .source-list { padding:0 var(--row-inset); margin:0; gap:8px; }

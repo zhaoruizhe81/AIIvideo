@@ -9,11 +9,31 @@ final class VlcEventGate {
     static final class Binding {
         final int pos;
         final int session;
+        private Object surface;
+        private long initialTimestamp;
+        private boolean vout;
+        private boolean frame;
 
         private Binding(int pos, int session) {
             this.pos = pos;
             this.session = session;
         }
+
+        void attach(Object token, long timestamp) {
+            surface = token;
+            initialTimestamp = timestamp;
+            frame = false;
+        }
+
+        void outputReady() { vout = true; }
+
+        boolean update(Object token, long timestamp) {
+            if (!vout || surface == null || token != surface || timestamp == initialTimestamp || frame) return false;
+            frame = true;
+            return true;
+        }
+
+        boolean hasFrame(Object token) { return frame && token == surface; }
     }
 
     private final IdentityHashMap<Object, Binding> bindings = new IdentityHashMap<>();

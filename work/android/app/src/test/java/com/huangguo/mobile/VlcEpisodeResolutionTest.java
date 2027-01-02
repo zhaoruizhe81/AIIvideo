@@ -21,6 +21,17 @@ import org.junit.Test;
  * 「解析回来的备选优先于初始 payload 备选」的选择规则。
  */
 public class VlcEpisodeResolutionTest {
+    @Test public void 空线路立即结束轮询且区别于超时() {
+        assertNull(VlcPageBridge.parseEpisodeResolution(""));
+        VlcPageBridge.EpisodeResolution failure = VlcPageBridge.parseEpisodeResolution("{\"error\":\"failed\"}");
+        assertNotNull(failure);
+        assertEquals("", failure.url);
+        assertEquals("第 2 集取不到播放地址，滑到别的集再回来试试", VlcPageBridge.resolutionError(2, failure));
+        VlcPageBridge.EpisodeResolution timeout = VlcPageBridge.parseEpisodeResolution("{\"error\":\"timeout\"}");
+        assertEquals(true, VlcPageBridge.resolutionError(2, timeout).contains(CatalogBudget.PLAYBACK_TIMEOUT));
+        assertEquals(15000, CatalogBudget.PLAYBACK_MS);
+    }
+
     @Test public void proxyRejectionStopsPollingAndNeverBecomesAUrl() {
         VlcPageBridge.EpisodeResolution failure = VlcPageBridge.parseEpisodeResolution("{\"error\":\"proxy\"}");
         assertNotNull(failure);

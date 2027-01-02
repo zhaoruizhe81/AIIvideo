@@ -163,7 +163,7 @@ function feedMarkState(mark, id) {
 }
 function warmFeedMarks(mark, items, startIndex) {
   const start = Math.max(0, Number(startIndex) || 0);
-  asArray(items).slice(start, start + 6).forEach(item => {
+  asArray(items).slice(start, start + 2).forEach(item => {
     if (item?.id != null) feedMarkState(mark, item.id);
   });
 }

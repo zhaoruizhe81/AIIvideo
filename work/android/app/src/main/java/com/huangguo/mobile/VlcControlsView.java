@@ -13,6 +13,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.util.AttributeSet;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -21,6 +22,8 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
+
+import androidx.recyclerview.widget.RecyclerView;
 
 /**
  * 播放器的控制层 —— 顶栏、底栏、进度条、倍速面板、提示、错误块，以及那套
@@ -62,6 +65,7 @@ final class VlcControlsView {
         void onScrubStart();
         void onScrubEnd();
         int durationMs();
+        int gesturePosition();
         /** 用户点了锁。锁的状态归宿主，这里只管画。 */
         void onLockToggle();
         /** 右侧「进主页/合集」被点（刷视频形态下由宿主反射调 hgFeedOpenDetail）。 */
@@ -99,6 +103,11 @@ final class VlcControlsView {
     LinearLayout rightRail;
     CoverAvatarView railDetailButton;
     RailButton railLikeButton, railBookmarkButton;
+    private LinearLayout footer, preview;
+    private TextView previewTitle, previewAction;
+    private boolean feedList;
+    private int scrubPage = -1;
+    private int width, height;
 
     private final Runnable hideHint = new Runnable() {
         @Override public void run() { if (hintView != null) hintView.setVisibility(View.GONE); }
@@ -199,6 +208,8 @@ final class VlcControlsView {
 
     // 宿主旋转时保留原视图，按实际窗口尺寸切换排布。
     private void adaptLayout(int width, int height) {
+        this.width = width;
+        this.height = height;
         boolean wide = width >= dp(520);
         int inset = dp(wide ? 28 : 12);
         topBar.setPadding(inset, dp(wide ? 8 : 14), inset, dp(6));
@@ -207,7 +218,24 @@ final class VlcControlsView {
         timeGroup.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         separator.setVisibility(stacked ? View.GONE : View.VISIBLE);
         // 短边不足以容纳竖排按钮时，避开底部拖动区。
-        rightRail.setOrientation(height < dp(416) ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        boolean shortWindow = height < dp(480);
+        rightRail.setOrientation(shortWindow ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        FrameLayout.LayoutParams rail = (FrameLayout.LayoutParams) rightRail.getLayoutParams();
+        rail.gravity = Gravity.END | (shortWindow ? Gravity.TOP : Gravity.CENTER_VERTICAL);
+        rail.setMargins(0, shortWindow ? dp(8) : 0, inset, 0);
+        rightRail.setLayoutParams(rail);
+        if (preview == null) return;
+        boolean inline = shortWindow && width >= dp(420);
+        preview.setOrientation(inline ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        preview.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        preview.setPadding(inset + dp(6), 0, shortWindow ? inset : inset + dp(64),
+                isBarVisible() ? 0 : dp(shortWindow ? 10 : 22));
+        previewTitle.setMaxLines(shortWindow ? 1 : 2);
+        previewTitle.setTextSize(shortWindow ? 17 : 20);
+        LinearLayout.LayoutParams title = new LinearLayout.LayoutParams(
+                inline ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, inline ? 1 : 0);
+        title.setMargins(0, 0, inline ? dp(12) : 0, inline ? 0 : dp(4));
+        previewTitle.setLayoutParams(title);
     }
 
     /** 顶栏：返回 + 标题 + 编码信息。 */
@@ -317,19 +345,25 @@ final class VlcControlsView {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         bottomBar.addView(row);
-        root.addView(bottomBar, new FrameLayout.LayoutParams(
+        footer = new LinearLayout(activity);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.addView(bottomBar);
+        root.addView(footer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
         // 进度条拖动：拖动期间不跟着播放头跳，松手才 seek。
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (!fromUser) return;
+                if (!fromUser || (feedList && scrubPage < 0)) return;
                 long duration = host.durationMs();
                 if (duration > 0) displayClock(fmt(duration * progress / 1000) + " / " + fmt(duration));
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { host.onScrubStart(); }
             @Override public void onStopTrackingTouch(SeekBar bar) {
-                host.onSeekTo(bar.getProgress());
+                if (!feedList || (scrubPage >= 0 && scrubPage == host.gesturePosition() && !locked)) {
+                    host.onSeekTo(bar.getProgress());
+                }
+                scrubPage = -1;
                 // 松手要把自动隐藏的计时重新开起来：onStartTrackingTouch 里停掉了它，
                 // 少了这一句，拖过一次进度条之后控制栏就一直挂在那儿不收了。
                 host.onScrubEnd();
@@ -426,13 +460,13 @@ final class VlcControlsView {
         rightRail.setVisibility(View.GONE);
 
         railDetailButton = new CoverAvatarView(activity);
-        railDetailButton.setContentDescription("进主页/合集");
+        railDetailButton.setContentDescription("查看详情");
         railDetailButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { host.onOpenDetail(); }
         });
         railDetailButton.setFocusable(true);
         rightRail.addView(railDetailButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        railLikeButton = addRailButton(IconButton.HEART, "点赞", v -> host.onToggleLike());
+        railLikeButton = addRailButton(IconButton.HEART, "喜欢", v -> host.onToggleLike());
         railBookmarkButton = addRailButton(IconButton.STAR, "收藏", v -> host.onToggleBookmark());
 
         FrameLayout.LayoutParams railParams = new FrameLayout.LayoutParams(
@@ -440,8 +474,6 @@ final class VlcControlsView {
                 Gravity.END | Gravity.CENTER_VERTICAL);
         railParams.setMargins(0, 0, dp(12), 0);
         root.addView(rightRail, railParams);
-        // 显式提到最前 + 抬 elevation：确保浮在 pager 之上、点击不被下面的 RecyclerView 抢走。
-        rightRail.bringToFront();
     }
 
     private RailButton addRailButton(int icon, String label, View.OnClickListener click) {
@@ -456,7 +488,67 @@ final class VlcControlsView {
 
     /** 宿主：刷视频形态下才显右侧竖排；退出刷视频/单集隐藏。 */
     void showRightRail(boolean visible) {
-        if (rightRail != null) rightRail.setVisibility(visible ? View.VISIBLE : View.GONE);
+        feedList = visible;
+        if (rightRail != null) rightRail.setVisibility(visible && !locked ? View.VISIBLE : View.GONE);
+        if (preview != null) preview.setVisibility(visible && !locked ? View.VISIBLE : View.GONE);
+    }
+
+    boolean isFeedList() { return feedList; }
+
+    /** 预览信息随选片保留，底部播放控件收起时自然落到底边。 */
+    void setPreview(String title, int episodes) {
+        if (footer == null) return;
+        if (preview == null) {
+            titleView.setVisibility(View.GONE);
+            metaView.setVisibility(View.GONE);
+            preview = new LinearLayout(activity);
+            previewTitle = new TextView(activity);
+            previewTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            previewTitle.setTextColor(0xFFFFFFFF);
+            previewTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            previewTitle.setShadowLayer(dp(4), 0, dp(1), 0xBB000000);
+            preview.addView(previewTitle);
+
+            previewAction = new TextView(activity);
+            previewAction.setTextColor(0xFF191713);
+            previewAction.setTypeface(medium);
+            previewAction.setTextSize(14);
+            previewAction.setSingleLine();
+            previewAction.setGravity(Gravity.CENTER);
+            previewAction.setMinWidth(dp(92));
+            previewAction.setPadding(dp(18), 0, dp(18), 0);
+            previewAction.setBackground(new android.graphics.drawable.InsetDrawable(
+                    feedback(ACCENT, 18), 0, dp(6), 0, dp(6)));
+            previewAction.setOnClickListener(v -> host.onOpenDetail());
+            // SeekBar 收到 CANCEL 也会回调 onStopTrackingTouch，不能把取消当作松手定位。
+            seekBar.setOnTouchListener((view, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    scrubPage = host.durationMs() > 0 ? host.gesturePosition() : -1;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    scrubPage = -1;
+                }
+                return false;
+            });
+            preview.addView(previewAction, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+            footer.addView(preview, 0);
+            FrameLayout root = (FrameLayout) footer.getParent();
+            for (int i = 0; i < root.getChildCount(); i++) {
+                if (root.getChildAt(i) instanceof RecyclerView) {
+                    RecyclerView pager = (RecyclerView) root.getChildAt(i);
+                    VlcGestures.passSwipes(rightRail, pager);
+                    VlcGestures.passSwipes(footer, pager);
+                    break;
+                }
+            }
+            // 渐变随实际标题行数与控制区高度变化，锁定时与整块底栏一起消失。
+            bottomScrim.setVisibility(View.GONE);
+            footer.setBackground(bottomScrim.getBackground());
+            footer.setPadding(0, dp(64), 0, 0);
+            if (width > 0) adaptLayout(width, height);
+        }
+        showRightRail(true);
+        previewTitle.setText(title == null || title.trim().isEmpty() ? "未命名作品" : title);
+        previewAction.setText(episodes > 1 ? "看全集" : "查看详情");
     }
 
     void setRailMark(VlcRail.RailMark mark, boolean on, boolean animate) {
@@ -470,7 +562,7 @@ final class VlcControlsView {
     }
 
     /**
-     * 圆形裁切显示封面 Bitmap，右下角叠「+」小角标（纯装饰，
+     * 圆形裁切显示封面 Bitmap，右下角叠详情箭头（纯装饰，
      * 不单独响应点击 —— 点整个圈都是进详情）。无图时画纯色圆兜底，不崩。
      */
     static final class CoverAvatarView extends View {
@@ -536,9 +628,10 @@ final class VlcControlsView {
             canvas.drawCircle(bx, by, badgeR, paint);
             paint.setColor(0xFF151515);
             paint.setStrokeWidth(Math.max(1.5f, badgeR * 0.28f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStyle(Paint.Style.STROKE);
-            canvas.drawLine(bx - badgeR * 0.5f, by, bx + badgeR * 0.5f, by, paint);
-            canvas.drawLine(bx, by - badgeR * 0.5f, bx, by + badgeR * 0.5f, paint);
+            canvas.drawLine(bx - badgeR * .18f, by - badgeR * .42f, bx + badgeR * .23f, by, paint);
+            canvas.drawLine(bx - badgeR * .18f, by + badgeR * .42f, bx + badgeR * .23f, by, paint);
             paint.setStyle(Paint.Style.FILL);
         }
     }
@@ -608,10 +701,13 @@ final class VlcControlsView {
             fadeOut(lockButton);
             if (lockChip != null) fadeOut(lockChip);
             if (rightRail != null) rightRail.setVisibility(View.GONE);
+            if (preview != null) footer.setVisibility(View.GONE);
         } else {
             // 解锁：把控制栏叫回来（宿主自动隐藏计时会接着收它），锁按钮归位为普通控件。
             hintHandler.removeCallbacks(hideLockPrompt);
             if (lockChip != null) { lockChip.setAlpha(1f); lockChip.setVisibility(View.GONE); }
+            if (preview != null) footer.setVisibility(View.VISIBLE);
+            showRightRail(feedList);
             setVisible(true);
         }
     }
@@ -703,6 +799,7 @@ final class VlcControlsView {
     }
 
     void close() {
+        feedList = false;
         hintHandler.removeCallbacksAndMessages(null);
     }
 
@@ -736,6 +833,10 @@ final class VlcControlsView {
         }
         animateBar(topBar, visible);
         animateBar(bottomBar, visible);
+        if (preview != null) {
+            preview.setPadding(preview.getPaddingLeft(), 0, preview.getPaddingRight(),
+                    visible ? 0 : dp(height < dp(480) ? 10 : 22));
+        }
         // 渐变跟着走：它是给控件垫底的，控件收了它还挂着就是两道死黑带。
         if (topScrim != null) topScrim.animate().alpha(visible ? 1f : 0f).setDuration(180).start();
         if (bottomScrim != null) bottomScrim.animate().alpha(visible ? 1f : 0f).setDuration(180).start();
@@ -1043,6 +1144,7 @@ final class VlcControlsView {
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setColor(icon == PLAY || icon == PAUSE ? 0xFF191713
+                    : icon == HEART && isSelected() ? 0xFFFF5576
                     : icon == LOCK || isSelected() ? ACCENT : 0xFFFFFFFF);
             if (icon == PAUSE) {
                 for (int side = -1; side <= 1; side += 2) {
